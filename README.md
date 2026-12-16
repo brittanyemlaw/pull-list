@@ -32,7 +32,7 @@ On upgrade, Pull List matches previous test assignments or an agent reservation 
 
 ## What it shows
 
-Per pull request: number, title, repo, whether it's yours or assigned to you, then a row of chips.
+Each pull request shows its number, title, repository and whether you opened it or were assigned to it. The main pill shows the current step, such as `fix conflicts` or `review requested`. A smaller pill can show work running in parallel, like a Codespace test. [Check lanes](#check-lanes) appear separately when there’s room.
 
 - **ci** counts only the checks your base branch requires, read from branch protection, the ref update rule, then repository rulesets. If none resolve, every check counts. Cancelled, skipped, stale and neutral runs are ignored. Required checks a big pr has too many of to fetch in one request are looked up by name. A required check that has never run on the commit is ignored once github's own rollup is green, since that's usually a renamed job. When every required check passes but an optional one failed, it reads `passing all required`.
 
