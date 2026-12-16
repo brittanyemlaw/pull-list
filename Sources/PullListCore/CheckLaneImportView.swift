@@ -1,0 +1,74 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct CheckLaneImportView: View {
+    let state: AppState
+    @State private var choosingFile = false
+    @State private var preview: CheckLaneImport?
+    @State private var message: String?
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Check lanes").font(.headline)
+            Text("Show selected checks separately from CI or hide them. Import a JSON file shared by your team.")
+                .font(.callout).foregroundStyle(.secondary)
+            Button("Import Check Lanes…") {
+                message = nil
+                choosingFile = true
+            }
+            if let message { Text(message).font(.callout) }
+            if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
+        }
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.json]) { result in
+            do {
+                let url = try result.get()
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                failure = nil
+                preview = try state.previewLanes(Data(contentsOf: url))
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+        .sheet(item: $preview) { proposal in
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Import check lanes").font(.title2.bold())
+                Text("Matching checks across all repositories will no longer count toward CI or block “ready to ship” in Pull List. This does not change GitHub’s merge rules.")
+                    .fixedSize(horizontal: false, vertical: true)
+                List(proposal.incoming) { lane in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: "\(lane.label) (\(lane.id))").bold()
+                        Text("Check name contains: \(lane.match)")
+                        Text(lane.hidden == true ? "Hidden from the board" : "Shown as a separate chip")
+                        if proposal.replaced.contains(lane.id) {
+                            Text("Replaces an existing lane").foregroundStyle(.orange)
+                        }
+                        if let link = lane.link {
+                            Text(verbatim: "Fallback link: \(link)").foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                HStack {
+                    if state.isLoading { Text("Waiting for board refresh…").foregroundStyle(.secondary) }
+                    Spacer()
+                    Button("Cancel") { preview = nil }.keyboardShortcut(.cancelAction)
+                    Button("Import") {
+                        do {
+                            try state.importLanes(proposal)
+                            let count = proposal.incoming.count
+                            message = count == 1 ? "Imported 1 check lane." : "Imported \(count) check lanes."
+                        } catch {
+                            failure = error.localizedDescription
+                        }
+                        preview = nil
+                    }
+                    .disabled(state.isLoading)
+                }
+            }
+            .padding(20)
+            .frame(width: 540, height: 440)
+        }
+    }
+}

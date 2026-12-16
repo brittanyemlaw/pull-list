@@ -1,0 +1,940 @@
+import CryptoKit
+import Foundation
+import Hummingbird
+import HummingbirdTLS
+import NIOCore
+import NIOSSL
+import Observation
+import SystemConfiguration
+
+enum WebNetwork {
+    static func allows(_ address: SocketAddress?) -> Bool {
+        guard let ip = address?.ipAddress else { return false }
+        if ip.contains(":") { return allowsV6(ip.lowercased()) }
+        let parts = ip.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        switch (parts[0], parts[1]) {
+        case (127, _), (10, _), (192, 168), (169, 254): return true
+        case (172, 16...31): return true
+        default: return false
+        }
+    }
+
+    private static func allowsV6(_ ip: String) -> Bool {
+        if ip == "::1" { return true }
+        if ip.hasPrefix("::ffff:") { return allows(try? SocketAddress(ipAddress: String(ip.dropFirst(7)), port: 0)) }
+        if ip.hasPrefix("fd7a:115c:a1e0:") { return false }
+        return ip.hasPrefix("fe80:") || ip.hasPrefix("fc") || ip.hasPrefix("fd")
+    }
+
+    static var bonjourName: String? {
+        SCDynamicStoreCopyLocalHostName(nil) as String?
+    }
+
+    static func lanAddresses() -> [String] {
+        var found: [String] = []
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return [] }
+        defer { freeifaddrs(head) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let entry = cursor?.pointee {
+            defer { cursor = entry.ifa_next }
+            guard let addr = entry.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET),
+                  String(cString: entry.ifa_name).hasPrefix("en")
+            else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = String(cString: host)
+            if allows(try? SocketAddress(ipAddress: ip, port: 0)), !ip.hasPrefix("127."), !ip.hasPrefix("169.254.") {
+                found.append(ip)
+            }
+        }
+        return found
+    }
+}
+
+enum WebCertificate {
+    static let folder: URL = {
+        let url = Storage.directory.appendingPathComponent("web", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return url
+    }()
+
+    static var certURL: URL { folder.appendingPathComponent("cert.pem") }
+    static var keyURL: URL { folder.appendingPathComponent("key.pem") }
+
+    struct Failure: Error {
+        let message: String
+    }
+
+    static func ensure() throws {
+        let manager = FileManager.default
+        guard !manager.fileExists(atPath: certURL.path) || !manager.fileExists(atPath: keyURL.path) else { return }
+        let names = ["DNS:localhost", "IP:127.0.0.1"] + (WebNetwork.bonjourName.map { ["DNS:\($0).local"] } ?? []) + WebNetwork.lanAddresses().map { "IP:\($0)" }
+        try run([
+            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve", "-nodes",
+            "-keyout", keyURL.path, "-out", certURL.path, "-days", "825",
+            "-subj", "/CN=Pull List", "-addext", "subjectAltName=" + names.joined(separator: ","),
+        ])
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
+    }
+
+    static func fingerprint() -> String? {
+        guard let pem = try? String(contentsOf: certURL, encoding: .utf8) else { return nil }
+        let base64 = pem.split(separator: "\n").filter { !$0.hasPrefix("-----") }.joined()
+        guard let der = Data(base64Encoded: base64) else { return nil }
+        return SHA256.hash(data: der).map { String(format: "%02X", $0) }.joined(separator: ":")
+    }
+
+    static func regenerate() throws {
+        try? FileManager.default.removeItem(at: certURL)
+        try? FileManager.default.removeItem(at: keyURL)
+        try ensure()
+    }
+
+    static func tlsConfiguration() throws -> TLSConfiguration {
+        try ensure()
+        let chain = try NIOSSLCertificate.fromPEMFile(certURL.path).map { NIOSSLCertificateSource.certificate($0) }
+        let key = try NIOSSLPrivateKey(file: keyURL.path, format: .pem)
+        return TLSConfiguration.makeServerConfiguration(certificateChain: chain, privateKey: .privateKey(key))
+    }
+
+    private static func run(_ args: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+        process.arguments = args
+        let err = Pipe()
+        process.standardError = err
+        process.standardOutput = Pipe()
+        try process.run()
+        let errors = err.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw Failure(message: "openssl: " + (String(data: errors, encoding: .utf8) ?? "failed"))
+        }
+    }
+}
+
+struct WebDevice: Codable, Hashable, Sendable, Identifiable {
+    let id: UUID
+    let name: String
+    let tokenHash: String
+    let pairedAt: Date
+    var lastSeen: Date?
+}
+
+actor WebAuth {
+    static let shared = WebAuth()
+
+    private struct Pairing {
+        let code: String
+        let expires: Date
+        var attemptsLeft: Int
+    }
+
+    private var pairing: Pairing?
+    private var devices: [WebDevice]
+    private let url = Storage.directory.appendingPathComponent("web-devices.json")
+
+    init() {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        devices = (try? Data(contentsOf: Storage.directory.appendingPathComponent("web-devices.json")))
+            .flatMap { try? decoder.decode([WebDevice].self, from: $0) } ?? []
+    }
+
+    func newPairingCode() -> (code: String, expires: Date) {
+        let code = String(format: "%06d", Int.random(in: 0...999_999))
+        let expires = Date().addingTimeInterval(300)
+        pairing = Pairing(code: code, expires: expires, attemptsLeft: 5)
+        return (code, expires)
+    }
+
+    func pairingActive() -> Bool {
+        pairing.map { $0.expires > Date() } ?? false
+    }
+
+    func cancelPairing() {
+        pairing = nil
+    }
+
+    func pair(code: String, name: String) -> String? {
+        guard var current = pairing, current.expires > Date() else {
+            pairing = nil
+            return nil
+        }
+        guard code.trimmingCharacters(in: .whitespaces) == current.code else {
+            current.attemptsLeft -= 1
+            pairing = current.attemptsLeft > 0 ? current : nil
+            return nil
+        }
+        pairing = nil
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return nil }
+        let token = Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let label = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+        devices.append(WebDevice(id: UUID(), name: label.isEmpty ? "unnamed device" : label, tokenHash: Self.hash(token), pairedAt: Date()))
+        save()
+        return token
+    }
+
+    func device(for token: String?) -> WebDevice? {
+        guard let token, !token.isEmpty else { return nil }
+        let hash = Self.hash(token)
+        guard let index = devices.firstIndex(where: { $0.tokenHash == hash }) else { return nil }
+        if (devices[index].lastSeen ?? .distantPast).timeIntervalSinceNow < -300 {
+            devices[index].lastSeen = Date()
+            save()
+        }
+        return devices[index]
+    }
+
+    func list() -> [WebDevice] {
+        devices
+    }
+
+    func revoke(_ id: UUID) {
+        devices.removeAll { $0.id == id }
+        save()
+    }
+
+    private static func hash(_ token: String) -> String {
+        SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func save() {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(devices) else { return }
+        try? data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}
+
+struct WebRow: Sendable {
+    let key: String
+    let repo: String
+    let number: Int
+    let title: String
+    let url: String
+    let emoji: String
+    let isIssue: Bool
+    let priority: String
+    let pill: PillDisplay?
+    let needsYou: Bool
+    let lanes: [String]
+}
+
+struct WebContext: RequestContext, RemoteAddressRequestContext {
+    var coreContext: CoreRequestContextStorage
+    let remoteAddress: SocketAddress?
+
+    init(source: ApplicationRequestContextSource) {
+        coreContext = .init(source: source)
+        remoteAddress = source.channel.remoteAddress
+    }
+}
+
+struct LocalNetworkOnly: RouterMiddleware {
+    typealias Context = WebContext
+
+    func handle(_ request: Request, context: Context, next: (Request, Context) async throws -> Response) async throws -> Response {
+        guard WebNetwork.allows(context.remoteAddress) else {
+            return Response(status: .forbidden)
+        }
+        var response = try await next(request, context)
+        response.headers[.contentSecurityPolicy] = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'"
+        response.headers[.cacheControl] = "no-store"
+        response.headers[.init("X-Content-Type-Options")!] = "nosniff"
+        response.headers[.init("Referrer-Policy")!] = "same-origin"
+        return response
+    }
+}
+
+@MainActor
+@Observable
+final class WebServer {
+    static let shared = WebServer()
+    static let enabledKey = "webServerEnabled"
+    static let portKey = "webServerPort"
+
+    @ObservationIgnored private var task: Task<Void, Never>?
+    private(set) var running = false
+    private(set) var lastError: String?
+
+    var port: Int {
+        let saved = UserDefaults.standard.integer(forKey: Self.portKey)
+        return (1024...65535).contains(saved) ? saved : 8443
+    }
+
+    var urls: [String] {
+        return ["https://localhost:\(port)"] + (WebNetwork.bonjourName.map { ["https://\($0).local:\(port)"] } ?? []) + WebNetwork.lanAddresses().map { "https://\($0):\(port)" }
+    }
+
+    func startIfEnabled() {
+        if UserDefaults.standard.bool(forKey: Self.enabledKey) { start() }
+    }
+
+    func start() {
+        guard task == nil else { return }
+        let port = port
+        do {
+            let tls = try WebCertificate.tlsConfiguration()
+            let router = Router(context: WebContext.self)
+            router.add(middleware: LocalNetworkOnly())
+            Self.routes(router)
+            let app = Application(
+                router: router,
+                server: try .tls(.http1(), tlsConfiguration: tls),
+                configuration: .init(address: .hostname("0.0.0.0", port: port), serverName: "Pull List")
+            )
+            lastError = nil
+            running = true
+            Self.log("starting on port \(port)")
+            task = Task.detached {
+                do {
+                    try await app.runService(gracefulShutdownSignals: [])
+                } catch {
+                    WebServer.log("stopped: \(error)")
+                    await MainActor.run {
+                        WebServer.shared.lastError = "\(error)"
+                    }
+                }
+                await MainActor.run {
+                    WebServer.shared.running = false
+                    WebServer.shared.task = nil
+                }
+            }
+        } catch {
+            lastError = (error as? WebCertificate.Failure)?.message ?? "\(error)"
+            Self.log("couldn't start: \(lastError ?? "")")
+            running = false
+        }
+    }
+
+    nonisolated static func log(_ line: String) {
+        let url = WebCertificate.folder.appendingPathComponent("server.log")
+        let entry = "\(Date().formatted(.iso8601)) \(line)\n"
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(Data(entry.utf8))
+            try? handle.close()
+        } else {
+            try? entry.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        running = false
+    }
+
+    nonisolated private static let cookie = "pl_session"
+
+    nonisolated private static func routes(_ router: Router<WebContext>) {
+        router.get("/") { request, _ -> Response in
+            guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
+                return redirect("/pair")
+            }
+            let (rows, auto, pool, autoOnAllowed) = await MainActor.run { (AppState.shared.webRows(), AppState.shared.autoMode, AppState.shared.codespaceUsage, AppState.shared.webCanTurnAutoOn) }
+            let error = await MainActor.run { AppState.shared.errorMessage }
+            let refused = request.uri.queryParameters["refused"].map(String.init)
+            let notice: String? = refused == "auto" ? AppState.autoOnRefusal
+                : refused != nil ? AppState.macTextRefusal
+                : request.uri.queryParameters["stale"] != nil ? "That had already changed, so nothing was done. Here's the current list." : error
+            return html(WebPages.list(rows, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice))
+        }
+        router.get("/pair") { _, _ -> Response in
+            html(WebPages.pair(error: nil))
+        }
+        router.post("/pair") { request, _ -> Response in
+            let body = try await request.body.collect(upTo: 4096)
+            let form = WebPages.form(String(buffer: body))
+            guard let token = await WebAuth.shared.pair(code: form["code"] ?? "", name: form["name"] ?? "") else {
+                return html(WebPages.pair(error: "That code didn't work. Make a new one in Pull List › Settings › Web."), status: .unauthorized)
+            }
+            var response = redirect("/")
+            response.headers[.setCookie] = "\(cookie)=\(token); Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Strict"
+            return response
+        }
+        router.post("/act") { request, _ -> Response in
+            guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
+                WebServer.log("act refused: not paired")
+                return redirect("/pair")
+            }
+            if let origin = request.headers[.origin], let host = request.head.authority, origin != "https://\(host)" {
+                WebServer.log("act refused: origin \(origin) for host \(host)")
+                return html(WebPages.message("That request didn't come from this page, so nothing was done."), status: .forbidden)
+            }
+            let body = try await request.body.collect(upTo: 4096)
+            let form = WebPages.form(String(buffer: body))
+            let key = form["key"] ?? "", action = form["action"] ?? ""
+            if form.keys.contains(where: { $0 != "key" && $0 != "action" }) {
+                WebServer.log("act refused: extra fields on \(key)")
+                return redirect("/?refused=text")
+            }
+            let done = await MainActor.run { AppState.shared.performFromWeb(key: key, action: action) }
+            WebServer.log("act \(action) on \(key): \(done ? "done" : "stale")")
+            return redirect(done ? "/#\(WebPages.anchor(key))" : "/?stale=1")
+        }
+        router.get("/item") { request, _ -> Response in
+            guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
+                return redirect("/pair")
+            }
+            let key = request.uri.queryParameters["key"].map(String.init) ?? ""
+            let pane = request.uri.queryParameters["pane"].flatMap { DetailSheet(rawValue: String($0)) }
+                ?? (request.uri.queryParameters["chat"] != nil ? .chat : nil)
+            guard let item = await MainActor.run(body: { AppState.shared.webItem(key: key, pane: pane) }) else { return redirect("/?stale=1") }
+            return html(WebPages.detail(item))
+        }
+        router.get("/actions") { request, _ -> Response in
+            guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
+                return redirect("/pair")
+            }
+            let key = request.uri.queryParameters["key"].map(String.init) ?? ""
+            guard let item = await MainActor.run(body: { AppState.shared.webItem(key: key) }) else { return redirect("/?stale=1") }
+            return html(WebPages.actions(item))
+        }
+        router.post("/panel") { request, _ -> Response in
+            if let refusal = await refuse(request) { return refusal }
+            let body = try await request.body.collect(upTo: 262_144)
+            let fields = WebPages.form(String(buffer: body))
+            let key = fields["key"] ?? ""
+            let next = await MainActor.run { AppState.shared.panelFromWeb(key: key, fields: fields) }
+            WebServer.log("panel \(fields["cmd"] ?? "") on \(key): \(next.map { $0.hasPrefix("/?refused") ? "refused" : "done" } ?? "stale")")
+            return redirect(next ?? "/?stale=1")
+        }
+        router.post("/menu") { request, _ -> Response in
+            if let refusal = await refuse(request) { return refusal }
+            let body = try await request.body.collect(upTo: 65_536)
+            let form = WebPages.form(String(buffer: body))
+            let key = form["key"] ?? "", command = form["cmd"] ?? ""
+            let next = await MainActor.run { AppState.shared.runFromWeb(key: key, command: command, fields: form) }
+            WebServer.log("menu \(command) on \(key): \(next.map { $0.hasPrefix("/?refused") ? "refused" : "done" } ?? "stale")")
+            return redirect(next ?? "/?stale=1")
+        }
+        router.post("/auto") { request, _ -> Response in
+            if let refusal = await refuse(request) { return refusal }
+            let body = try await request.body.collect(upTo: 256)
+            let on = WebPages.form(String(buffer: body))["on"] == "1"
+            if on, !(await MainActor.run { AppState.shared.webCanTurnAutoOn }) {
+                WebServer.log("auto on refused from the web")
+                return redirect("/?refused=auto")
+            }
+            await MainActor.run { AppState.shared.autoMode = on }
+            WebServer.log("auto turned \(on ? "on" : "off") from the web")
+            return redirect("/")
+        }
+        router.get("/logo.svg") { _, _ -> Response in
+            Response(status: .ok, headers: [.contentType: "image/svg+xml", .cacheControl: "max-age=86400"], body: .init(byteBuffer: ByteBuffer(string: WebLogo.svg())))
+        }
+        router.get("/apple-touch-icon.png") { _, _ -> Response in
+            Response(status: .ok, headers: [.contentType: "image/png", .cacheControl: "max-age=86400"], body: .init(byteBuffer: ByteBuffer(bytes: WebLogo.touchIcon)))
+        }
+        router.get("/app.js") { _, _ -> Response in
+            Response(status: .ok, headers: [.contentType: "text/javascript; charset=utf-8"], body: .init(byteBuffer: ByteBuffer(string: WebPages.script)))
+        }
+    }
+
+    nonisolated private static func refuse(_ request: Request) async -> Response? {
+        guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else { return Response(status: .unauthorized) }
+        if let origin = request.headers[.origin], let host = request.head.authority, origin != "https://\(host)" {
+            return Response(status: .forbidden)
+        }
+        return nil
+    }
+
+    nonisolated private static func html(_ page: String, status: HTTPResponse.Status = .ok) -> Response {
+        Response(status: status, headers: [.contentType: "text/html; charset=utf-8"], body: .init(byteBuffer: ByteBuffer(string: page)))
+    }
+
+    nonisolated private static func redirect(_ path: String) -> Response {
+        Response(status: .seeOther, headers: [.location: path])
+    }
+}
+
+enum WebPages {
+    static func escape(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
+    }
+
+    static func form(_ body: String) -> [String: String] {
+        var fields: [String: String] = [:]
+        for pair in body.split(separator: "&") {
+            let parts = pair.split(separator: "=", maxSplits: 1).map {
+                String($0).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? ""
+            }
+            if let key = parts.first { fields[key] = parts.count > 1 ? parts[1] : "" }
+        }
+        return fields
+    }
+
+    static let style = """
+    <style>
+    :root { color-scheme: light dark; --accent: #8250df; --line: rgba(128,128,128,.22); }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body { font: 16px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    header { position: sticky; top: 0; z-index: 1; display: flex; justify-content: flex-start; align-items: center; gap: 12px; min-height: calc(52px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 14px 0; background: Canvas; border-bottom: 1px solid var(--line); }
+    h1 { display: flex; align-items: center; margin: 0; font-size: 17px; font-weight: 600; white-space: nowrap; }
+    h1 .logo { width: 20px; height: 20px; margin-right: 7px; }
+    header form { margin: 0; }
+    header span.auto { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line); font-size: 14px; font-weight: 600; opacity: .6; }
+    .item p.note { font-size: 14px; opacity: .7; font-style: italic; }
+    header .pool { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; opacity: .7; white-space: nowrap; }
+    header .pool.full { color: #e0823d; opacity: 1; }
+    header .pool .icon { width: 13px; height: 13px; fill: currentColor; }
+    html, body { overscroll-behavior-y: none; }
+    #ptr { height: 0; overflow: hidden; display: flex; align-items: flex-end; justify-content: center; font-size: 13px; opacity: .7; transition: height .15s; }
+    button.auto { min-height: 36px; border-radius: 999px; padding: 6px 14px; background: transparent; color: inherit; font-size: 14px; font-weight: 600; }
+    button.auto.on { background: #e0823d; border-color: #e0823d; color: white; }
+    header button { min-height: 36px; }
+    main { container-type: inline-size; padding: 0 0 24px; }
+    ul { list-style: none; padding: 0; margin: 0; }
+    li { display: grid; grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; column-gap: 10px; row-gap: 6px; padding: 10px 14px 10px 11px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; break-inside: avoid; }
+    li.you { border-left-color: var(--accent); background: rgba(130,80,223,.07); }
+    li.dim { opacity: .55; }
+    .board > li { padding-left: calc(11px + min(var(--depth), 4) * 12px); }
+    .board > li[hidden] { display: none; }
+    .board .disclosure { display: flex; align-items: center; justify-content: center; gap: 3px; width: 38px; min-height: 38px; padding: 0; margin: 0 -2px; font-size: 13px; color: inherit; background: transparent; border: 0; }
+    .disclosure::before { content: "›"; font-size: 20px; transform: rotate(90deg); }
+    .disclosure[aria-expanded=false]::before { transform: none; }
+    .board > li.group-heading:not([hidden]) { display: flex; align-items: center; padding-block: 2px; font-size: 13px; font-weight: 500; opacity: .7; break-after: avoid; }
+    .emoji { grid-area: emoji; font-size: 24px; line-height: 30px; text-align: center; }
+    .main { grid-area: main; min-width: 0; }
+    .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: inherit; text-decoration: none; padding: 2px 0; }
+    .title.high { font-weight: 700; }
+    .meta { font-size: 13px; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .num { font: 600 13px ui-monospace, monospace; opacity: .7; margin-right: 6px; }
+    .pillcell { grid-area: pill; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow: hidden; font-size: 13px; font-weight: 500; padding: 4px 10px; border-radius: 999px; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) 13%, transparent); border: 1px solid color-mix(in srgb, var(--c) 25%, transparent); }
+    form.act { display: inline; margin: 0; }
+    button.pill, a.pill { font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; text-decoration: none; min-height: 32px; -webkit-tap-highlight-color: transparent; }
+    button.pill:active, a.pill:active { filter: brightness(.85); }
+    .pill.dashed { border-style: dashed; border-color: color-mix(in srgb, var(--c) 45%, transparent); }
+    .pill.companion { opacity: .85; background: color-mix(in srgb, var(--c) 9%, transparent); }
+    .pill .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .pill .icon { flex: none; width: 13px; height: 13px; fill: currentColor; }
+    .pill .trail { display: inline-flex; opacity: .8; }
+    .pill .trail .icon { width: 12px; height: 12px; }
+    .pill .spin { flex: none; width: 11px; height: 11px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--c) 30%, transparent); border-top-color: var(--c); animation: spin .9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .t-red { --c: #e5534b; } .t-orange { --c: #e0823d; } .t-yellow { --c: #c69026; } .t-green { --c: #3fb950; }
+    .t-mint { --c: #2fbf9a; } .t-cyan { --c: #39c5cf; } .t-teal { --c: #20a7a0; } .t-blue { --c: #4493f8; }
+    .t-indigo { --c: #6e6ee8; } .t-purple { --c: #a371f7; } .t-gray { --c: #8b949e; }
+    @container (min-width: 560px) {
+      li { grid-template-columns: 34px minmax(0, 1fr) auto 36px; grid-template-areas: "emoji main pill more"; align-items: center; }
+      .title { -webkit-line-clamp: 1; }
+      .pillcell { justify-self: end; justify-content: flex-end; max-width: 360px; }
+    }
+    @container (min-width: 1100px) {
+      ul { columns: 2; column-gap: 0; column-rule: 1px solid var(--line); }
+    }
+    @media (horizontal-viewport-segments: 2) {
+      main { container-type: normal; }
+      ul { columns: 2; column-gap: calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0)); }
+      li { grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; }
+    }
+    a.more { grid-area: more; align-self: start; display: flex; align-items: center; justify-content: center; width: 36px; height: 32px; border-radius: 8px; color: inherit; opacity: .6; text-decoration: none; font-size: 20px; line-height: 1; -webkit-tap-highlight-color: transparent; }
+    a.more:active { background: var(--line); }
+    @container (min-width: 560px) { a.more { align-self: center; } }
+    .item { padding: 6px 16px 24px; }
+    .item .top { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
+    .item .top h2 { flex: 1; min-width: 0; margin: 0; font-size: 17px; overflow-wrap: anywhere; }
+    .item, .item * { min-width: 0; overflow-wrap: anywhere; }
+    .layer { position: fixed; inset: 0; z-index: 10; overflow-y: auto; overscroll-behavior: contain; background: Canvas; box-shadow: -8px 0 24px rgba(0,0,0,.18); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    @media (horizontal-viewport-segments: 2) { .layer { left: 50%; left: env(viewport-segment-left 1 0); padding-left: 0; } }
+    header a.back { color: inherit; text-decoration: none; font-size: 17px; font-weight: 600; }
+    header a.more { margin-left: auto; }
+    .item h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; opacity: .6; margin: 18px 0 8px; }
+    .item .pillcell { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; }
+    .item ul.menu { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+    .item ul.menu li { display: block; padding: 0; border-bottom: 1px solid var(--line); border-left: 0; }
+    .item ul.menu li:last-child { border-bottom: 0; }
+    .item ul.menu form { margin: 0; }
+    .item ul.menu button, .item ul.menu a { display: flex; width: 100%; justify-content: space-between; align-items: center; min-height: 46px; padding: 10px 14px; border: 0; border-radius: 0; background: transparent; color: inherit; text-align: left; text-decoration: none; font-size: 16px; }
+    .item ul.menu button:active, .item ul.menu a:active { background: var(--line); }
+    .item .prio { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .item .prio form { margin: 0; }
+    .item .prio button { width: 100%; padding: 10px 2px; background: transparent; color: inherit; font-size: 15px; overflow-wrap: normal; white-space: nowrap; }
+    .item .prio button.on { background: var(--accent); border-color: var(--accent); color: white; }
+    .item form.text { display: grid; gap: 8px; margin: 0; }
+    .item textarea { font: inherit; font-size: 16px; min-height: 96px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: inherit; }
+    .item form.text button { justify-self: end; background: var(--accent); border-color: var(--accent); color: white; font-weight: 600; }
+    .item .finding { padding: 10px 0; border-bottom: 1px solid var(--line); }
+    .item .finding b { display: block; }
+    .item .finding .tag { font-size: 12px; opacity: .7; text-transform: uppercase; letter-spacing: .03em; }
+    .item .finding p, .item .detail { padding: 0; margin: 4px 0 0; font-size: 15px; white-space: pre-wrap; }
+    .item ol { padding-left: 22px; margin: 6px 0; }
+    .item form.panel { display: grid; gap: 10px; margin: 0; }
+    .item .finding.open { border-left: 3px solid var(--accent); padding-left: 10px; }
+    .item .finding textarea { width: 100%; min-height: 44px; margin-top: 8px; }
+    .item form.panel > textarea { width: 100%; }
+    .item .tag.ok { color: #3fb950; opacity: 1; display: inline-block; margin-top: 6px; }
+    .item .answer { opacity: .8; border-left: 2px solid var(--line); padding-left: 8px; }
+    .item .choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .item label.choice { display: inline-flex; align-items: center; min-height: 34px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); font-size: 14px; font-weight: 600; cursor: pointer; }
+    .item label.choice input { position: absolute; opacity: 0; pointer-events: none; }
+    .item label.choice:has(input:checked) { background: var(--accent); border-color: var(--accent); color: white; }
+    .item .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+    .item .buttons button { background: transparent; color: inherit; font-size: 15px; }
+    .item .buttons button.primary { background: var(--accent); border-color: var(--accent); color: white; font-weight: 600; }
+    .item .buttons button:disabled { opacity: .4; }
+    .item pre.log { white-space: pre-wrap; font-size: 13px; opacity: .8; }
+    .item ul.sources { padding-left: 18px; }
+    .item ul.sources li { display: list-item; padding: 2px 0; border: 0; font-size: 14px; }
+    .item .chat { display: grid; gap: 8px; margin-bottom: 10px; }
+    .item .msg { max-width: 85%; padding: 9px 12px; border-radius: 14px; white-space: pre-wrap; font-size: 15px; background: color-mix(in srgb, CanvasText 8%, transparent); justify-self: start; }
+    .item .msg.me { justify-self: end; background: color-mix(in srgb, var(--accent) 18%, transparent); }
+    .item .msg.error { color: #e5534b; }
+    .item .msg .spin { display: inline-block; width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--line); border-top-color: currentColor; animation: spin .9s linear infinite; vertical-align: -1px; }
+    .item ol li { display: list-item; padding: 3px 0; border: 0; font-size: 15px; }
+    form.pair { display: grid; gap: 14px; padding: 0 14px; max-width: 420px; }
+    form.pair label { display: grid; gap: 6px; }
+    input, button { font: inherit; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); }
+    input[name=code] { font: 600 24px ui-monospace, monospace; letter-spacing: 4px; }
+    p { padding: 0 14px; }
+    .error { color: #cf222e; }
+    .notice { margin: 0; padding: 10px 14px; background: rgba(210,153,34,.15); border-bottom: 1px solid var(--line); font-size: 14px; }
+    </style>
+    """
+
+    static func message(_ text: String) -> String {
+        """
+        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title>\(style)</head><body>
+        <header><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1></header><p>\(escape(text))</p><p><a href="/">Back to the list</a></p></body></html>
+        """
+    }
+
+    static func pair(error: String?) -> String {
+        """
+        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pair · Pull List</title>\(style)</head><body>
+        <header><h1><img class="logo" src="/logo.svg" alt="">Pair with Pull List</h1></header>
+        <p>In Pull List on the Mac, open Settings › Web and click Pair a Device, then enter the code here.</p>
+        \(error.map { "<p class=\"error\">\(escape($0))</p>" } ?? "")
+        <form class="pair" method="post" action="/pair">
+        <label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required autofocus></label>
+        <label>Device name <input name="name" maxlength="60" placeholder="Living room iPad"></label>
+        <button type="submit">Pair</button>
+        </form></body></html>
+        """
+    }
+
+    static func anchor(_ key: String) -> String {
+        key.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : "-" }.joined()
+    }
+
+    static func pillCell(_ pill: PillDisplay, key: String, url: String) -> String {
+        ([pill] + pill.extras).map { pillHTML($0, key: key, url: url) }.joined()
+            + (pill.companion.map { pillHTML($0, key: key, url: url).replacingOccurrences(of: "class=\"pill ", with: "class=\"pill companion ") } ?? "")
+    }
+
+    static func pillHTML(_ pill: PillDisplay, key: String, url: String) -> String {
+        let icon = pill.symbol == PillDisplay.progress ? "<span class=\"spin\" aria-hidden=\"true\"></span>" : Octicons.svg(for: pill.symbol)
+        let trail = pill.trailing.map { "<span class=\"trail\">\(Octicons.svg(for: $0))</span>" } ?? ""
+        let label = "\(icon)<span class=\"text\">\(escape(pill.text))</span>\(trail)"
+        let classes = "pill t-\(pill.tint.rawValue)\(pill.dashed ? " dashed" : "")"
+        if let action = pill.perform {
+            return "<form class=\"act\" method=\"post\" action=\"/act\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><input type=\"hidden\" name=\"action\" value=\"\(action.rawValue)\"><button type=\"submit\" class=\"\(classes)\">\(label)</button></form>"
+        }
+        if pill.opensPR, pill.opens != .chat {
+            return "<a class=\"\(classes)\" href=\"\(escape(url))\" target=\"_blank\" rel=\"noopener noreferrer\">\(label)</a>"
+        }
+        if let opens = pill.opens {
+            return "<a class=\"\(classes)\" href=\"/item?key=\(query(key))&amp;pane=\(opens.rawValue)\">\(label)</a>"
+        }
+        return "<span class=\"\(classes)\">\(label)</span>"
+    }
+
+    static let script = """
+    (() => {
+      const onList = location.pathname === '/';
+      const layers = () => [...document.querySelectorAll('.layer')];
+      const top = () => layers().pop();
+
+      const updateGroups = () => {
+        let hiddenBelow = null;
+        for (const row of document.querySelectorAll('.board > li')) {
+          const depth = Number(row.dataset.depth);
+          if (hiddenBelow !== null && depth <= hiddenBelow) hiddenBelow = null;
+          row.hidden = hiddenBelow !== null;
+          const toggle = row.querySelector('.disclosure');
+          if (!toggle || row.hidden) continue;
+          const collapsed = localStorage.getItem(toggle.dataset.group) === 'closed';
+          toggle.setAttribute('aria-expanded', String(!collapsed));
+          if (collapsed) hiddenBelow = depth;
+        }
+      };
+      if (onList) updateGroups();
+
+      const swap = html => {
+        const next = new DOMParser().parseFromString(html, 'text/html');
+        const y = scrollY;
+        document.body.replaceChildren(...next.body.childNodes);
+        updateGroups();
+        scrollTo(0, y);
+      };
+
+      const fill = (layer, href, html) => {
+        const page = new DOMParser().parseFromString(html, 'text/html');
+        if (!page.querySelector('main.item')) return false;
+        const y = layer.scrollTop;
+        layer.replaceChildren(...page.body.querySelectorAll('header, main'));
+        layer.dataset.href = href;
+        layer.scrollTop = y;
+        return true;
+      };
+
+      setInterval(async () => {
+        const layer = top();
+        if (!layer || document.hidden || !layer.querySelector('main[data-poll]')) return;
+        const typing = [...layer.querySelectorAll('textarea')].some(t => t.value || t === document.activeElement);
+        if (typing || layer.style.transform) return;
+        try {
+          const response = await fetch(layer.dataset.href, { credentials: 'same-origin' });
+          if (response.ok) fill(layer, layer.dataset.href, await response.text());
+        } catch (e) {}
+      }, 3000);
+
+      const open = async href => {
+        try {
+          const response = await fetch(href, { credentials: 'same-origin' });
+          const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+          if (!page.querySelector('main.item')) return location.assign(href);
+          const layer = document.createElement('div');
+          layer.className = 'layer';
+          layer.dataset.href = href;
+          layer.append(...page.body.querySelectorAll('header, main'));
+          layer.style.transform = 'translateX(100%)';
+          document.body.append(layer);
+          layer.getBoundingClientRect();
+          layer.style.transition = 'transform .22s ease-out';
+          layer.style.transform = '';
+        } catch (error) {
+          location.assign(href);
+        }
+      };
+
+      const close = layer => {
+        layer.style.transition = 'transform .2s ease-in';
+        layer.style.transform = 'translateX(100%)';
+        setTimeout(() => {
+          layer.remove();
+        }, 190);
+      };
+
+      if (onList) {
+        let start = null, pull = 0;
+        const limit = 70;
+        const bar = () => document.getElementById('ptr');
+        addEventListener('touchstart', e => { if (scrollY <= 0 && !top()) start = e.touches[0].clientY; }, { passive: true });
+        addEventListener('touchmove', e => {
+          if (start === null) return;
+          pull = Math.max(0, e.touches[0].clientY - start);
+          bar().style.height = Math.min(pull / 2, limit) + 'px';
+          bar().textContent = pull > limit * 2 ? 'Release to reload' : 'Pull to reload';
+        }, { passive: true });
+        addEventListener('touchend', () => {
+          if (start === null) return;
+          start = null;
+          if (pull > limit * 2) {
+            bar().textContent = 'Reloading…';
+            location.reload();
+          } else {
+            bar().style.height = '0px';
+          }
+          pull = 0;
+        });
+
+        setInterval(async () => {
+          if (document.hidden || top()) return;
+          try {
+            const response = await fetch('/', { credentials: 'same-origin' });
+            if (response.ok && new URL(response.url).pathname === '/') swap(await response.text());
+          } catch (e) {}
+        }, 60000);
+      }
+
+      let from = null, dx = 0, dragged = null;
+      addEventListener('touchstart', e => {
+        const x = e.touches[0].clientX;
+        dragged = x < 28 ? top() : null;
+        from = dragged ? x : null;
+        dx = 0;
+        if (dragged) dragged.style.transition = 'none';
+      }, { passive: true });
+      addEventListener('touchmove', e => {
+        if (!dragged) return;
+        dx = Math.max(0, e.touches[0].clientX - from);
+        dragged.style.transform = `translateX(${dx}px)`;
+      }, { passive: true });
+      addEventListener('touchend', () => {
+        if (!dragged) return;
+        const layer = dragged;
+        dragged = null;
+        if (dx > 90) {
+          close(layer);
+        } else {
+          layer.style.transition = 'transform .18s';
+          layer.style.transform = '';
+        }
+      });
+
+      document.addEventListener('click', e => {
+        const toggle = e.target.closest('button.disclosure');
+        if (toggle) {
+          if (toggle.getAttribute('aria-expanded') === 'true') localStorage.setItem(toggle.dataset.group, 'closed');
+          else localStorage.removeItem(toggle.dataset.group);
+          updateGroups();
+          return;
+        }
+        const back = e.target.closest('a.back');
+        if (back) {
+          e.preventDefault();
+          const layer = back.closest('.layer');
+          if (layer) close(layer); else location.replace('/');
+          return;
+        }
+        const link = e.target.closest('a[href^="/item"], a[href^="/actions"]');
+        if (link && onList) { e.preventDefault(); open(link.getAttribute('href')); }
+      });
+
+      document.addEventListener('submit', async e => {
+        const form = e.target;
+        if (!form.matches('form.act, header form')) return;
+        e.preventDefault();
+        const data = new FormData(form);
+        if (e.submitter && e.submitter.name) data.set(e.submitter.name, e.submitter.value);
+        const button = e.submitter || form.querySelector('button');
+        if (button) button.disabled = true;
+        try {
+          const response = await fetch(form.getAttribute('action'), { method: 'POST', body: new URLSearchParams(data), credentials: 'same-origin' });
+          const url = new URL(response.url);
+          if (url.pathname === '/pair') return location.assign(url);
+          const html = await response.text();
+          const layer = form.closest('.layer');
+          if (layer && url.pathname !== '/' && fill(layer, url.pathname + url.search, html)) return;
+          if (!onList) return location.replace(response.url);
+          swap(html);
+        } catch (error) {
+          form.submit();
+        }
+      });
+    })();
+    """
+
+    static func query(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+    }
+
+    private static func menuForm(_ key: String, _ command: String, _ label: String, trailing: String = "") -> String {
+        "<form class=\"act\" method=\"post\" action=\"/menu\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><input type=\"hidden\" name=\"cmd\" value=\"\(escape(command))\"><button type=\"submit\">\(escape(label))<span>\(trailing)</span></button></form>"
+    }
+
+    static func actions(_ item: WebItem) -> String {
+        let row = item.row
+        let key = row.key
+        var menu: [String] = []
+        var forms: [String] = []
+        for entry in item.menu {
+            switch entry.opens {
+            case .agent? where item.run != nil, .test? where item.test != nil:
+                menu.append("<li><a href=\"/item?key=\(query(key))&amp;pane=\(entry.opens?.rawValue ?? "agent")\">\(escape(entry.title.replacingOccurrences(of: "…", with: "")))<span>›</span></a></li>")
+            case .chat?:
+                if item.chat.map({ !$0.messages.isEmpty }) == true {
+                    menu.append("<li><a href=\"/item?key=\(query(key))&amp;pane=chat\">Ask Copilot conversation<span>›</span></a></li>")
+                }
+                forms.append("<h3>Ask Copilot</h3>" + (item.chatText
+                    ? "<form class=\"act text\" method=\"post\" action=\"/panel\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><textarea name=\"text\" placeholder=\"Ask anything about this \(item.row.isIssue ? "issue" : "pull request")\" required></textarea><button type=\"submit\" name=\"cmd\" value=\"send\"\(item.chat?.isRunning == true ? " disabled" : "")>Send</button></form>"
+                    : macNote))
+            case .notes? where !item.notesEditable:
+                forms.append("<h3>Autofix notes</h3>" + (item.notes.isEmpty ? "<p class=\"detail\">None.</p>" : "<p class=\"detail\">\(escape(item.notes))</p>") + macNote)
+            case .askAutofix? where !item.askAutofix:
+                forms.append("<h3>Ask Autofix</h3>" + macNote)
+            case .notes?:
+                forms.append("<h3>Autofix notes</h3><form class=\"act text\" method=\"post\" action=\"/menu\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><input type=\"hidden\" name=\"cmd\" value=\"notes\"><textarea name=\"text\" placeholder=\"Standing guidance added to every autofix run on this pull request\">\(escape(item.notes))</textarea><button type=\"submit\">Save Notes</button></form>")
+            case .askAutofix?:
+                forms.append("<h3>Ask Autofix</h3><form class=\"act text\" method=\"post\" action=\"/menu\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><input type=\"hidden\" name=\"cmd\" value=\"askAutofix\"><textarea name=\"text\" placeholder=\"What should autofix change?\" required></textarea><button type=\"submit\">Start</button></form>")
+            case nil:
+                let mark = entry.checked.map { $0 ? "✓ on" : "off" } ?? ""
+                menu.append("<li>\(menuForm(key, entry.command.rawValue, entry.title, trailing: mark))</li>")
+            default:
+                break
+            }
+        }
+        let priorities = Priority.allCases.map { priority in
+            "<form class=\"act\" method=\"post\" action=\"/menu\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><input type=\"hidden\" name=\"cmd\" value=\"priority:\(priority.rawValue)\"><button type=\"submit\"\(row.priority == priority.rawValue ? " class=\"on\" aria-pressed=\"true\"" : "")>\(escape(priority.label))</button></form>"
+        }.joined()
+        return """
+        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="Canvas"><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>#\(row.number) · Pull List</title>\(style)</head><body>
+        <header><a class="back" href="/">‹ Pull List</a></header>
+        <main class="item page"><div class="top"><span class="emoji">\(escape(row.emoji))</span><h2>#\(row.number) \(escape(row.title))</h2></div>
+        <div class="meta">\(escape(row.repo))</div>
+        <div class="pillcell">\(row.pill.map { pillCell($0, key: key, url: row.url) } ?? "")</div>
+        <h3>Priority</h3><div class="prio">\(priorities)</div>
+        <h3>Actions</h3><ul class="menu"><li><a href="\(escape(row.url))" target="_blank" rel="noopener noreferrer">Open on GitHub<span>↗</span></a></li>\(menu.joined())</ul>
+        \(forms.joined())</main><script src="/app.js"></script></body></html>
+        """
+    }
+
+    private static func autoControl(auto: Bool, onAllowed: Bool) -> String {
+        guard auto || onAllowed else {
+            return "<span class=\"auto\" title=\"\(escape(AppState.autoOnRefusal))\">⚡ Auto off</span>"
+        }
+        let next = auto ? "0" : "1"
+        let state = auto ? "on" : "off"
+        let classes = auto ? "auto on" : "auto"
+        return "<form method=\"post\" action=\"/auto\"><input type=\"hidden\" name=\"on\" value=\"\(next)\"><button type=\"submit\" class=\"\(classes)\" aria-pressed=\"\(auto)\">⚡ Auto \(state)</button></form>"
+    }
+
+    private static func poolHTML(_ pool: (inUse: Int, total: Int, queued: Int)?) -> String {
+        guard let pool else { return "" }
+        let queued = pool.queued > 0 ? " · \(pool.queued) queued" : ""
+        let label = "\(pool.inUse) of \(pool.total) codespaces in use, \(pool.queued) tests queued"
+        return "<span class=\"pool\(pool.inUse == pool.total ? " full" : "")\" aria-label=\"\(label)\">\(Octicons.svg(for: "shippingbox"))\(pool.inUse)/\(pool.total)\(queued)</span>"
+    }
+
+    static func list(_ rows: [BoardEntry<WebRow>], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil) -> String {
+        let items = rows.map { entry -> String in
+            let depth = "data-depth=\"\(entry.depth)\" style=\"--depth:\(entry.depth)\""
+            let row: WebRow
+            let childCount: Int
+            switch entry.content {
+            case .heading(let title):
+                return """
+                <li class="group-heading" \(depth)><button type="button" class="disclosure" data-group="collapsed:\(escape(entry.id))" aria-expanded="true" aria-label="\(escape(title))"></button>\
+                <span role="heading" aria-level="\(entry.depth + 2)">\(escape(title))</span></li>
+                """
+            case .item(let item, let count):
+                row = item
+                childCount = count
+            }
+            let classes = [row.needsYou ? "you" : nil, row.priority == "low" || row.priority == "blocked" ? "dim" : nil].compactMap { $0 }.joined(separator: " ")
+            let lanes = row.lanes.map { " · \(escape($0))" }.joined()
+            let disclosure = childCount == 0 ? "" : """
+            <button type="button" class="disclosure" data-group="collapsed:\(escape(row.key))" aria-expanded="true" aria-label="\(childCount) items under #\(row.number)"></button>
+            """
+            return """
+            <li id="\(anchor(row.key))" class="\(classes)" \(depth)><div class="emoji">\(escape(row.emoji))\(disclosure)</div><div class="main">\
+            <a class="title\(row.priority == "high" ? " high" : "")" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num">#\(row.number)</span>\(escape(row.title))</a>\
+            <div class="meta">\(escape(row.repo))\(row.isIssue ? " · issue" : "")\(row.priority == "normal" ? "" : " · \(escape(row.priority))")\(lanes)</div></div>\
+            <div class="pillcell">\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>\
+            <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></li>
+            """
+        }.joined(separator: "\n")
+        return """
+        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="60"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title>\(style)</head><body>
+        <header><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(autoControl(auto: auto, onAllowed: autoOnAllowed))\(poolHTML(pool))</header>
+        <div id="ptr" aria-live="polite"></div>
+        \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main><ul class="board">\(items)</ul></main><script src="/app.js"></script></body></html>
+        """
+    }
+}

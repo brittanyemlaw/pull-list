@@ -1,0 +1,108 @@
+import Foundation
+import Testing
+@testable import PullListCore
+
+struct AgentPromptTests {
+    private func pullRequest(_ repo: String, base: String, head: String) -> WorkItem {
+        WorkItem(
+            id: repo, kind: .pullRequest, number: 7, title: "Example", repo: repo,
+            url: "https://github.com/\(repo)/pull/7", isDraft: true, updatedAt: .distantPast,
+            checks: .none, review: .none, copilot: .absent, lastFeedbackAt: nil, mergeable: nil,
+            lanes: [:], queueState: nil, queuePosition: nil, headOid: nil, checksDeferred: false,
+            headCommittedAt: nil, copilotReviewedAt: nil, relations: [], baseRef: base, headRef: head
+        )
+    }
+
+    @Test func generalInstructionsCanBeReplacedClearedAndRestoredIndependently() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pr = pullRequest("team/tool", base: "release/2", head: "fix/output")
+        defaults.set("Build {repo} from {plan}", forKey: AgentPrompt.buildKey)
+        func render() -> String {
+            AgentPrompt.render(for: pr, kind: .build, plan: "the agreed steps", defaults: defaults)
+        }
+
+        let build = "Build team/tool from the agreed steps"
+        let original = render()
+        #expect(original == AgentPrompt.defaultGeneralPrompt + "\n\n" + build)
+        #expect(defaults.object(forKey: AgentPrompt.generalKey) == nil)
+
+        defaults.set("Target {base}", forKey: AgentPrompt.generalKey)
+        #expect(render() == "Target release/2\n\n" + build)
+        defaults.set("", forKey: AgentPrompt.generalKey)
+        #expect(render() == build)
+        defaults.removeObject(forKey: AgentPrompt.generalKey)
+        #expect(render() == original)
+    }
+
+    @Test func defaultsUseRepositoryContextAndActualBase() throws {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let pr = pullRequest("team/tool", base: "release/2", head: "fix/output")
+        for kind in AgentKind.allCases {
+            let prompt = AgentPrompt.render(for: pr, kind: kind, defaults: defaults)
+            #expect(prompt.hasPrefix(AgentPrompt.defaultGeneralPrompt + "\n\n"))
+            #expect(prompt.contains(pr.url))
+            #expect(!prompt.contains("github/"))
+        }
+
+        let plan = AgentPrompt.render(for: pr, kind: .plan, defaults: defaults)
+        #expect(plan.contains("configured checkouts"))
+        #expect(plan.hasSuffix(AgentPrompt.planContract))
+
+        let test = AgentPrompt.renderTest(for: pr, codespace: "test-box", stack: [], defaults: defaults)
+        #expect(test.contains("base (release/2)"))
+        #expect(test.contains("head (fix/output)"))
+        #expect(test.contains("assigned Codespace test-box"))
+        #expect(test.contains("leave the PR description untouched"))
+        #expect(test.contains("isolated worktrees"))
+        #expect(test.contains("never stop a previously running Codespace"))
+        #expect(test.hasSuffix(AgentPrompt.testContract))
+    }
+
+    @Test func stackKeepsCustomInstructionsAndAddsPerPRContextAndSafeguards() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("Context: {repo}", forKey: AgentPrompt.generalKey)
+        defaults.set("Run {head} against {base} in {codespace}", forKey: AgentPrompt.testKey)
+        let pr = pullRequest("team/tool", base: "release/2", head: "fix/output")
+        let other = pullRequest("team/lib", base: "stable", head: "format")
+        let prompt = AgentPrompt.renderTest(for: pr, codespace: "test-box", stack: [pr, other], alreadyRunning: true, defaults: defaults)
+
+        #expect(prompt.contains("Context: team/tool\n\nRun fix/output against release/2 in test-box"))
+        #expect(prompt.contains("\(pr.key) \(pr.url) (base release/2, branch fix/output"))
+        #expect(prompt.contains("\(other.key) \(other.url) (base stable, branch format"))
+        #expect(prompt.contains("only if relevant"))
+        #expect(prompt.contains("Never discard existing work"))
+        #expect(prompt.contains("Stop it only if you started it"))
+        #expect(prompt.contains("Leave this already-running Codespace running."))
+        let root = "\(CodespaceRunner.root)/tests/"
+        let directory = try #require(prompt.split(separator: " ").first { $0.hasPrefix(root) })
+        let next = AgentPrompt.renderTest(for: pr, codespace: "test-box", stack: [pr], defaults: defaults)
+        #expect(next.contains(root))
+        #expect(!next.contains(String(directory)))
+        #expect(!next.contains(other.url))
+        #expect(next.hasSuffix(AgentPrompt.testContract))
+        #expect(prompt.hasSuffix(AgentPrompt.stackTestContract))
+    }
+
+    @Test func fixesIncludeAllTriggersAndRespectApprovalRounds() throws {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let pr = pullRequest("team/tool", base: "release/2", head: "fix/output")
+        for kind in [AgentKind.autofix, .fixhelp] {
+            let prompt = AgentPrompt.render(for: pr, kind: kind, humanInput: "Check the exit code", notes: "Keep compatibility", defaults: defaults)
+            for item in ["people", "Copilot", "required CI", "merge conflicts", "release/2", "test findings", "Check the exit code", "Keep compatibility"] {
+                #expect(prompt.contains(item))
+            }
+            #expect(prompt.contains(AgentPrompt.fixhelpReview) == (kind == .fixhelp))
+            #expect(prompt.hasSuffix(AgentPrompt.contract))
+        }
+        let followUp = AgentPrompt.render(for: pr, kind: .fixhelp, lastRound: "Prior proposals", humanInput: "Accept the first", defaults: defaults)
+        #expect(followUp.contains("Prior proposals"))
+        #expect(followUp.contains("Accept the first"))
+        #expect(followUp.contains(AgentPrompt.fixhelpApply))
+        #expect(!followUp.contains(AgentPrompt.fixhelpReview))
+        #expect(followUp.hasSuffix(AgentPrompt.contract))
+    }
+}

@@ -1,0 +1,6 @@
+# one plugin per line: <module> <location>
+# location is a git url (built from main) or a local path to the plugin's package
+# copy to plugins.txt, which is gitignored
+#
+# PullListExample https://github.com/someone/pull-list-example.git
+# PullListExample ../pull-list-example

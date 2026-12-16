@@ -1,0 +1,1826 @@
+import Foundation
+import Observation
+import AppKit
+
+struct CodespaceSnapshot: Sendable {
+    let probedAt: Date
+    let checkouts: [CLIRunner.CodespaceCheckout]
+}
+
+@MainActor
+@Observable
+public final class AppState {
+    var pullRequests: [WorkItem] = []
+    var annotations: [String: Annotation] = [:]
+    var sortMode: SortMode = .custom {
+        didSet { UserDefaults.standard.set(sortMode.rawValue, forKey: "sortMode") }
+    }
+    public var redacted = false {
+        didSet { UserDefaults.standard.set(redacted, forKey: "redacted") }
+    }
+    var workflow: WorkflowPreferences {
+        didSet { workflow.save(to: .standard) }
+    }
+    var autoMode = false {
+        didSet {
+            UserDefaults.standard.set(autoMode, forKey: "autoMode")
+            if autoMode { runAuto() }
+        }
+    }
+    private var autoFired: [String: String] = [:]
+    private var autoAutofixRuns: [String: Int] = [:]
+    var lastAuto: [String: String] = [:]
+
+    public private(set) var isLoading = false
+    public var errorMessage: String?
+    var lastRefreshed: Date?
+    var recentEmoji: [String] = []
+    var requestingCopilot: Set<String> = []
+    var rerunningChecks: Set<String> = []
+    var signedIn = Auth.token() != nil
+    var agentRuns: [String: AgentRun] = [:]
+    var codespaceTests: [String: CodespaceTest] = [:]
+    var chats: [String: ChatThread] = [:]
+    var sheet: SheetRequest?
+    let codespaces = CodespacePools()
+    private var testedOn: [String: String] = UserDefaults.standard.dictionary(forKey: "testedOn") as? [String: String] ?? [:]
+    private var copilotRequestedAt: [String: Date] = [:]
+    private var remoteSyncedAt: [String: Date] = [:]
+    private let chatStore = ChatStore()
+    private let testStore = CodespaceTestStore()
+    private(set) var agentDisabled: Set<String> = []
+    private(set) var buildDisabled: Set<String> = []
+    private(set) var testsDisabledRepos: Set<String> = []
+    private let agentStore = AgentStore()
+    private var agentPoller: Task<Void, Never>?
+    var signIn: SignInProgress?
+    private var signInTask: Task<Void, Never>?
+    public static let shared = AppState()
+    private(set) var installed: [any PullListPlugin] = []
+    private var disabledPlugins: Set<String> = [] {
+        didSet { UserDefaults.standard.set(Array(disabledPlugins).sorted(), forKey: "disabledPlugins") }
+    }
+    private var userLanes: [LaneSpec] = []
+    private var hasSyncedThisLaunch = false
+
+    private let storeURL: URL
+    private let cacheURL: URL
+    private let lanesURL: URL
+
+    init() {
+        let base = Storage.directory
+        workflow = WorkflowPreferences.load(defaults: .standard, directory: base)
+        AgentDispatch.migrate()
+        storeURL = base.appendingPathComponent("annotations.json")
+        cacheURL = base.appendingPathComponent("pull-requests.json")
+        lanesURL = base.appendingPathComponent("lanes.json")
+
+        if let raw = UserDefaults.standard.string(forKey: "sortMode"),
+           let mode = SortMode(rawValue: raw) {
+            sortMode = mode
+        }
+        recentEmoji = UserDefaults.standard.stringArray(forKey: "recentEmoji") ?? defaultEmoji
+        agentDisabled = Set(UserDefaults.standard.stringArray(forKey: "agentDisabled") ?? [])
+        buildDisabled = Set(UserDefaults.standard.stringArray(forKey: "buildDisabled") ?? [])
+        testsDisabledRepos = Set(UserDefaults.standard.stringArray(forKey: "testsDisabledRepos") ?? [])
+        redacted = UserDefaults.standard.bool(forKey: "redacted")
+        autoMode = UserDefaults.standard.bool(forKey: "autoMode")
+        autoFired = UserDefaults.standard.dictionary(forKey: "autoFired") as? [String: String] ?? [:]
+        autoAutofixRuns = UserDefaults.standard.dictionary(forKey: "autoAutofixRuns") as? [String: Int] ?? [:]
+        disabledPlugins = Set(UserDefaults.standard.stringArray(forKey: "disabledPlugins") ?? [])
+        load()
+        loadLanes()
+        loadCache()
+        agentRuns = agentStore.load().filter { $0.value.error != "the agent cancelled" }
+        sweepInterruptedCLIRuns()
+        codespaceTests = testStore.load()
+        chats = chatStore.load()
+        for (key, test) in codespaceTests where test.status == .running && test.base == nil {
+            codespaceTests[key]?.status = .interrupted
+            codespaceTests[key]?.summary = CLIRunner.interrupted
+        }
+        for (key, chat) in chats where chat.base != nil && !CLIRunner.isAlive(chat.base!) && CLIRunner.outcome(chat.base!) == nil {
+            chats[key]?.base = nil
+            chats[key]?.messages.append(.init(role: .error, text: CLIRunner.interrupted, date: Date()))
+        }
+    }
+
+    public func install(_ plugins: [any PullListPlugin]) {
+        installed = plugins
+        for plugin in plugins { plugin.attach(to: self) }
+        let cached = pullRequests
+        let enabled = self.plugins
+        Task {
+            for plugin in enabled { await plugin.refreshed(cached, details: [:]) }
+        }
+    }
+
+    var plugins: [any PullListPlugin] {
+        installed.filter { !disabledPlugins.contains($0.id) }
+    }
+
+    func isEnabled(_ plugin: any PullListPlugin) -> Bool {
+        !disabledPlugins.contains(plugin.id)
+    }
+
+    func setEnabled(_ plugin: any PullListPlugin, _ enabled: Bool) {
+        guard isEnabled(plugin) != enabled else { return }
+        if enabled { disabledPlugins.remove(plugin.id) } else { disabledPlugins.insert(plugin.id) }
+        Task { await refresh() }
+    }
+
+    var lanes: [LaneSpec] {
+        let overridden = Set(userLanes.map(\.id))
+        return plugins.flatMap(\.lanes).filter { !overridden.contains($0.id) } + userLanes
+    }
+
+    var visibleLanes: [LaneSpec] {
+        lanes.filter { $0.hidden != true }
+    }
+
+    var redactionTerms: [String] {
+        plugins.flatMap(\.redactionTerms) + lanes.flatMap { $0.redact ?? [] }
+    }
+
+    var isShowingCache: Bool {
+        lastRefreshed != nil && !pullRequests.isEmpty && !hasSyncedThisLaunch
+    }
+
+    func rememberEmoji(_ emoji: String) {
+        guard !emoji.isEmpty else { return }
+        var updated = recentEmoji.filter { $0 != emoji }
+        updated.insert(emoji, at: 0)
+        recentEmoji = Array(updated.prefix(20))
+        UserDefaults.standard.set(recentEmoji, forKey: "recentEmoji")
+    }
+
+    var sorted: [WorkItem] {
+        switch sortMode {
+        case .custom:
+            return pullRequests.sorted {
+                let a = annotation(for: $0).order
+                let b = annotation(for: $1).order
+                return a == b ? $0.key < $1.key : a < b
+            }
+        case .priority:
+            return pullRequests.sorted {
+                let a = annotation(for: $0).priority.rank
+                let b = annotation(for: $1).priority.rank
+                return a == b ? $0.updatedAt > $1.updatedAt : a < b
+            }
+        case .repository:
+            return pullRequests.sorted {
+                $0.repo == $1.repo ? $0.number < $1.number : $0.repo < $1.repo
+            }
+        case .updated:
+            return pullRequests.sorted { $0.updatedAt > $1.updatedAt }
+        }
+    }
+
+    public func annotation(for pr: WorkItem) -> Annotation {
+        annotations[pr.key] ?? Annotation(order: Int.max / 2)
+    }
+
+    public func update(_ pr: WorkItem, _ mutate: (inout Annotation) -> Void) {
+        var current = annotation(for: pr)
+        mutate(&current)
+        annotations[pr.key] = current
+        save()
+    }
+
+    func reviewDisplay(for pr: WorkItem) -> ReviewDisplay {
+        if pr.isDraft { return .draft }
+        if reviewRequested(for: pr) != nil { return .requested }
+        return .state(pr.review)
+    }
+
+    func canRequestReview(_ pr: WorkItem) -> Bool {
+        !pr.isDraft && pr.review == .reviewRequired
+    }
+
+    func reviewRequested(for pr: WorkItem) -> Date? {
+        guard !pr.isDraft, pr.review == .reviewRequired else { return nil }
+        return annotation(for: pr).reviewRequestedAt
+    }
+
+    func toggleReviewRequested(_ pr: WorkItem) {
+        guard canRequestReview(pr) else { return }
+        update(pr) { $0.reviewRequestedAt = $0.reviewRequestedAt == nil ? Date() : nil }
+    }
+
+    func move(_ rows: [BoardRow], from offsets: IndexSet, to destination: Int) {
+        guard let first = offsets.first, case .item = rows[first].content else { return }
+        var items = sorted
+        BoardRow.move(&items, visible: rows, from: offsets, to: destination)
+        for (index, pr) in items.enumerated() {
+            var current = annotation(for: pr)
+            current.order = index
+            annotations[pr.key] = current
+        }
+        sortMode = .custom
+        save()
+    }
+
+    public func refresh() async {
+        guard signedIn, !isLoading else { return }
+        refreshCodespacePool()
+        isLoading = true
+        errorMessage = nil
+        do {
+            let fetched = try await GitHubClient.fetch(lanes: lanes, hiddenIssueTypes: workflow.hiddenTypeNames)
+            if let warning = fetched.warnings.first {
+                errorMessage = "github hid some results: \(warning)"
+            }
+            pullRequests = fetched.items
+            seedOrdering(for: pullRequests)
+            for plugin in plugins { await plugin.refreshed(pullRequests, details: fetched.details) }
+            clearSettledReviewRequests(for: pullRequests)
+            clearStaleWorking(for: pullRequests)
+            lastRefreshed = Date()
+            hasSyncedThisLaunch = true
+            saveCache()
+            retryQueuedReruns()
+            runAuto()
+        } catch is SignedOut {
+            signOut()
+        } catch {
+            errorMessage = GitHubClient.friendlyMessage(error)
+        }
+        isLoading = false
+    }
+
+    func beginSignIn() {
+        signInTask?.cancel()
+        signIn = .starting
+        signInTask = Task { [weak self] in
+            do {
+                let code = try await Auth.startDeviceFlow()
+                guard let self, !Task.isCancelled else { return }
+                self.signIn = .waiting(code: code.user_code, url: code.verification_uri)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(code.user_code, forType: .string)
+                if let url = URL(string: code.verification_uri) { NSWorkspace.shared.open(url) }
+
+                let token = try await Auth.waitForToken(code)
+                guard !Task.isCancelled else { return }
+                try Auth.store(token)
+                self.signIn = nil
+                self.signedIn = true
+                await self.refresh()
+            } catch is CancellationError {
+                self?.signIn = nil
+            } catch {
+                self?.signIn = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func useToken(_ raw: String) async throws {
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { return }
+        cancelSignIn()
+        _ = try await Auth.validate(token)
+        try Auth.store(token)
+        signedIn = true
+        await refresh()
+    }
+
+    func cancelSignIn() {
+        signInTask?.cancel()
+        signInTask = nil
+        signIn = nil
+    }
+
+    func signOut() {
+        Auth.signOut()
+        signedIn = false
+        pullRequests = []
+        lastRefreshed = nil
+        hasSyncedThisLaunch = false
+        errorMessage = nil
+        try? FileManager.default.removeItem(at: cacheURL)
+    }
+
+    func isWorking(on pr: WorkItem) -> Bool {
+        Attention.isWorking(
+            on: pr,
+            annotation: annotation(for: pr),
+            externalWork: pluginWork(pr) || agentRuns[pr.key]?.isActive == true
+        )
+    }
+
+    private func pluginWork(_ pr: WorkItem) -> Bool {
+        plugins.contains { $0.isWorking(on: pr) }
+    }
+
+    func toggleWorking(_ pr: WorkItem) {
+        if isWorking(on: pr) {
+            update(pr) { $0.workingMarker = nil; $0.workingSince = nil }
+        } else {
+            update(pr) { $0.workingMarker = pr.progressMarker; $0.workingSince = Date() }
+        }
+    }
+
+    func workingSince(_ pr: WorkItem) -> Date? {
+        guard isWorking(on: pr) else { return nil }
+        return annotation(for: pr).workingSince
+    }
+
+    func progressInput(for pr: WorkItem) -> ProgressInput {
+        let note = annotation(for: pr)
+        var input = ProgressInput(pr: withPendingCopilot(pr), review: reviewDisplay(for: pr), workflow: workflow)
+        input.run = agentRuns[pr.key]
+        input.agentsAllowed = canRunAgent(pr)
+        input.buildDisabled = buildDisabled.contains(pr.key)
+        input.autofixCapped = (autoAutofixRuns[pr.key] ?? 0) >= Progression.autofixCap
+        input.working = pluginWork(pr) || Attention.isWorking(on: pr, annotation: note)
+        input.elsewhere = note.workingElsewhere
+        input.blocked = note.priority == .blocked
+        input.batchedForRollout = note.batchedForRollout
+        input.test = codespaceTests[pr.key]
+        input.chat = chats[pr.key]
+        input.testable = canTest(pr) || input.test?.status == .running
+        if let latest = pr.lastFeedbackAt {
+            input.unseenFeedback = latest > (note.lastSeenFeedbackAt ?? .distantFuture)
+        }
+        input.extra = plugins.lazy.compactMap { $0.attention(for: pr) }.first
+        return input
+    }
+
+    func step(for pr: WorkItem) -> Step? {
+        Progression.current(progressInput(for: pr))
+    }
+
+    func step(for pill: Step.Pill, of pr: WorkItem) -> Step? {
+        Progression.step(for: pill, progressInput(for: pr))
+    }
+
+    func attention(for pr: WorkItem) -> String? {
+        guard let step = step(for: pr), step.engage else { return nil }
+        return step.reason
+    }
+
+    func perform(_ action: Step.Action, on pr: WorkItem, auto: Bool = false) {
+        switch action {
+        case .rerunChecks: Task { await rerunChecks(pr) }
+        case .autofix: startAgent(pr, auto: auto)
+        case .requestCopilot:
+            Task { await requestCopilotReview(pr) }
+        case .openPR: open(pr)
+        case .markReviewRequested: toggleReviewRequested(pr)
+        case .batchForRollout, .unbatchForRollout:
+            guard !auto, pr.isIssue, workflow.rolloutBatching else { return }
+            update(pr) { $0.batchedForRollout = action == .batchForRollout }
+        case .plan: startAgent(pr, auto: auto)
+        case .build: startBuild(pr)
+        case .approveWorkflows: Task { await approveWorkflows(pr) }
+        case .testCodespace: startTest(pr)
+        case .fixTest: fixTest(pr, auto: auto)
+        case .skipTest: skipTest(pr)
+        }
+    }
+
+    func runAuto() {
+        guard autoMode, signedIn else { return }
+        var changed = false
+        for pr in pullRequests {
+            guard let step = step(for: pr), step.auto, let action = step.action else { continue }
+            guard hasCodespaceRoute(for: action, on: pr) else { continue }
+            let stamp = "\(step.id)@\(pr.progressMarker)"
+            guard autoFired[pr.key] != stamp else { continue }
+            autoFired[pr.key] = stamp
+            lastAuto[pr.key] = "auto: \(step.reason)"
+            changed = true
+            perform(action, on: pr, auto: true)
+        }
+        if changed { UserDefaults.standard.set(autoFired, forKey: "autoFired") }
+    }
+
+    private func resetAutoCount(_ pr: WorkItem) {
+        guard autoAutofixRuns[pr.key] != nil else { return }
+        autoAutofixRuns[pr.key] = nil
+        UserDefaults.standard.set(autoAutofixRuns, forKey: "autoAutofixRuns")
+    }
+
+    func markSeen(_ pr: WorkItem) {
+        guard let latest = pr.lastFeedbackAt else { return }
+        guard annotation(for: pr).lastSeenFeedbackAt ?? .distantPast < latest else { return }
+        update(pr) { $0.lastSeenFeedbackAt = latest }
+    }
+
+    func open(_ pr: WorkItem) {
+        markSeen(pr)
+        if let url = URL(string: pr.url) { NSWorkspace.shared.open(url) }
+    }
+
+    func approveWorkflows(_ pr: WorkItem) async {
+        guard let ids = pr.pendingWorkflowRuns, !ids.isEmpty, !rerunningChecks.contains(pr.id) else { return }
+        rerunningChecks.insert(pr.id)
+        defer { rerunningChecks.remove(pr.id) }
+        if await !GitHubClient.approveWorkflowRuns(repo: pr.repo, ids: ids) {
+            open(pr)
+        }
+        try? await Task.sleep(for: .seconds(3))
+        await refresh()
+    }
+
+    struct QueuedRerun {
+        let targets: [RerunTarget]
+        let headOid: String?
+        let since: Date
+    }
+
+    var queuedReruns: [String: QueuedRerun] = [:]
+
+    func rerunChecks(_ pr: WorkItem) async {
+        guard pr.canRerunChecks, let targets = pr.rerunTargets, !rerunningChecks.contains(pr.id) else { return }
+        rerunningChecks.insert(pr.id)
+        defer { rerunningChecks.remove(pr.id) }
+        do {
+            try await GitHubClient.rerun(repo: pr.repo, targets: targets)
+            queuedReruns[pr.key] = nil
+            try? await Task.sleep(for: .seconds(4))
+            await refresh()
+        } catch {
+            if queuedReruns[pr.key] == nil {
+                queuedReruns[pr.key] = QueuedRerun(targets: targets, headOid: pr.headOid, since: Date())
+            }
+            WebServer.log("rerun on \(pr.key) queued: \(GitHubClient.friendlyMessage(error))")
+        }
+    }
+
+    private func retryQueuedReruns() {
+        for (key, queued) in queuedReruns {
+            guard let pr = pullRequests.first(where: { $0.key == key }), pr.headOid == queued.headOid,
+                  Date().timeIntervalSince(queued.since) < 1800, pr.checks == .failure || pr.checks == .error
+            else {
+                queuedReruns[key] = nil
+                continue
+            }
+            guard !rerunningChecks.contains(pr.id) else { continue }
+            rerunningChecks.insert(pr.id)
+            Task {
+                defer { self.rerunningChecks.remove(pr.id) }
+                do {
+                    try await GitHubClient.rerun(repo: pr.repo, targets: queued.targets)
+                    self.queuedReruns[key] = nil
+                    WebServer.log("queued rerun on \(key) started")
+                } catch {
+                    if Date().timeIntervalSince(queued.since) >= 1780 {
+                        self.errorMessage = "couldn't rerun \(key): \(GitHubClient.friendlyMessage(error))"
+                    }
+                }
+            }
+        }
+    }
+
+    func requestCopilotReview(_ pr: WorkItem) async {
+        guard workflow.requestsCopilot, withPendingCopilot(pr).canRequestCopilot,
+              !requestingCopilot.contains(pr.id) else { return }
+        requestingCopilot.insert(pr.id)
+        copilotRequestedAt[pr.key] = Date()
+        defer { requestingCopilot.remove(pr.id) }
+        do {
+            try await GitHubClient.requestCopilotReview(repo: pr.repo, number: pr.number)
+            try? await Task.sleep(for: .seconds(2))
+            await refresh()
+        } catch {
+            copilotRequestedAt[pr.key] = nil
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// GitHub takes a while to list a new Copilot request, so a request made here counts as a pending review until Copilot's next review lands (or 10 minutes pass).
+    func withPendingCopilot(_ pr: WorkItem) -> WorkItem {
+        guard pr.copilot != .running, let asked = copilotRequestedAt[pr.key], Date().timeIntervalSince(asked) < 600,
+              (pr.copilotReviewedAt ?? .distantPast) < asked
+        else { return pr }
+        var shown = pr
+        shown.copilot = .running
+        return shown
+    }
+
+    func testsDisabled(in repo: String) -> Bool {
+        testsDisabledRepos.contains(repo.lowercased())
+    }
+
+    func setTestsDisabled(in repo: String, _ disabled: Bool) {
+        if disabled { testsDisabledRepos.insert(repo.lowercased()) } else { testsDisabledRepos.remove(repo.lowercased()) }
+        UserDefaults.standard.set(testsDisabledRepos.sorted(), forKey: "testsDisabledRepos")
+    }
+
+    func isAgentDisabled(_ pr: WorkItem) -> Bool {
+        agentDisabled.contains(pr.key)
+    }
+
+    func setAgentDisabled(_ pr: WorkItem, _ disabled: Bool) {
+        if disabled {
+            clearAgentRun(pr)
+            agentDisabled.insert(pr.key)
+        } else {
+            agentDisabled.remove(pr.key)
+        }
+        UserDefaults.standard.set(agentDisabled.sorted(), forKey: "agentDisabled")
+    }
+
+    func canRunAgent(_ pr: WorkItem) -> Bool {
+        guard !isAgentDisabled(pr) else { return false }
+        return pr.baseRef != nil && (pr.isIssue || pr.originHead != nil)
+    }
+
+    func startAgent(_ pr: WorkItem, auto: Bool = false) {
+        if auto, !pr.isIssue {
+            autoAutofixRuns[pr.key, default: 0] += 1
+            UserDefaults.standard.set(autoAutofixRuns, forKey: "autoAutofixRuns")
+        } else if !auto {
+            resetAutoCount(pr)
+        }
+        launchAgent(pr, lastRound: nil, humanInput: nil, round: 1, previous: nil)
+    }
+
+    func continuePlan(_ pr: WorkItem, input: String) {
+        guard let run = agentRuns[pr.key], run.kind == .plan, run.phase == .done, let state = run.planState else { return }
+        launchAgent(pr, lastRound: state, humanInput: input, round: (run.round ?? 1) + 1, previous: snapshot(run))
+    }
+
+    func askAutofix(_ pr: WorkItem, request: String) {
+        resetAutoCount(pr)
+        let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, canRunAgent(pr), agentRuns[pr.key]?.isActive != true else { return }
+        if let run = agentRuns[pr.key], run.kind != .plan, run.phase == .done, let issues = run.issues {
+            launchAgent(pr, lastRound: AgentPrompt.autofixState(issues), humanInput: text, round: (run.round ?? 1) + 1, previous: nil, kind: .autofix)
+        } else {
+            launchAgent(pr, lastRound: nil, humanInput: text, round: 1, previous: nil, kind: .autofix)
+        }
+    }
+
+    func continueAutofix(_ pr: WorkItem, input: String) {
+        resetAutoCount(pr)
+        guard let run = agentRuns[pr.key], run.kind != .plan, run.phase == .done, let issues = run.issues else { return }
+        launchAgent(pr, lastRound: AgentPrompt.autofixState(issues), humanInput: input, round: (run.round ?? 1) + 1, previous: nil)
+    }
+
+    func retryPlan(_ pr: WorkItem) {
+        guard let run = agentRuns[pr.key], run.kind == .plan, !run.isActive || run.resultPath != nil || run.cliBase != nil else { return }
+        if let path = run.resultPath {
+            LocalPlan.cleanUp(path)
+            agentRuns[pr.key]?.phase = .failed
+        }
+        if let base = run.cliBase {
+            CLIRunner.stop(base)
+            CLIRunner.cleanUp(base)
+            agentRuns[pr.key]?.cliBase = nil
+            agentRuns[pr.key]?.phase = .failed
+        }
+        launchAgent(pr, lastRound: run.lastRoundInput, humanInput: run.humanInput, round: run.round ?? 1, previous: run.previous)
+    }
+
+    func setBuildDisabled(_ pr: WorkItem, _ disabled: Bool) {
+        guard pr.isIssue else { return }
+        if disabled { buildDisabled.insert(pr.key) } else { buildDisabled.remove(pr.key) }
+        UserDefaults.standard.set(buildDisabled.sorted(), forKey: "buildDisabled")
+    }
+
+    func canBuild(_ pr: WorkItem) -> Bool {
+        guard !buildDisabled.contains(pr.key), let run = agentRuns[pr.key],
+              run.kind == .plan, run.phase == .done, run.path.kind != nil else { return false }
+        return run.planStatus == .complete && run.planApproved == true && run.planState != nil && pr.baseRef != nil
+    }
+
+    func showsBuild(_ pr: WorkItem) -> Bool {
+        guard let run = agentRuns[pr.key], run.kind == .plan, run.phase == .done else { return false }
+        return canBuild(pr) || (run.buildStartedAt != nil && run.buildError == nil)
+    }
+
+    func setPlanApproved(_ pr: WorkItem, _ approved: Bool) {
+        guard let run = agentRuns[pr.key], run.kind == .plan, run.phase == .done else { return }
+        guard !approved || run.planStatus == .complete else { return }
+        updateRun(pr.key) { $0.planApproved = approved ? true : nil }
+    }
+
+    func canSwitchPath(_ pr: WorkItem) -> Bool {
+        guard !buildDisabled.contains(pr.key), let run = agentRuns[pr.key] else { return false }
+        return run.kind == .plan && run.phase == .done && run.planState != nil && run.buildStartedAt == nil
+    }
+
+    func switchPath(_ pr: WorkItem, to next: PlanPath) {
+        guard canSwitchPath(pr) else { return }
+        updateRun(pr.key) { $0.pathOverride = next == $0.plannedPath ? nil : next }
+    }
+
+    func startBuild(_ pr: WorkItem) {
+        guard canBuild(pr), let run = agentRuns[pr.key], run.buildTaskURL == nil, run.buildStartedAt == nil || run.buildError != nil,
+              let base = pr.baseRef, let kind = run.path.kind
+        else { return }
+        let prompt = AgentPrompt.render(for: pr, kind: kind, plan: run.planState)
+        let job = AgentDispatch.job(kind, for: pr.repo)
+        let model = job.model
+        let key = pr.key
+        switch job.environment {
+        case .cli:
+            updateRun(key) {
+                $0.buildStartedAt = Date()
+                $0.buildError = nil
+                $0.buildInApp = nil
+                $0.buildOnMac = true
+            }
+            launchCLIBuild(pr, prompt: prompt, job: job)
+            return
+        case .app:
+            let opened = LocalPlan.launchBuild(for: pr, prompt: prompt, extraRepos: job.extraRepos)
+            updateRun(key) {
+                $0.buildStartedAt = Date()
+                $0.buildInApp = opened ? true : nil
+                $0.buildError = opened ? nil : "couldn't open the Copilot app"
+            }
+            return
+        case .codespace:
+            updateRun(key) {
+                $0.buildStartedAt = Date()
+                $0.buildError = nil
+                $0.buildInApp = nil
+                $0.buildOnMac = true
+            }
+            launchCodespaceBuild(pr, prompt: prompt, job: job)
+            return
+        case .cloud:
+            break
+        }
+        updateRun(key) {
+            $0.buildStartedAt = Date()
+            $0.buildError = nil
+        }
+        Task {
+            do {
+                let task = try await AgentClient.start(repo: pr.repo, prompt: prompt, head: nil, base: base, model: model, createPullRequest: true)
+                updateRun(key) { $0.buildTaskURL = task.html_url ?? "" }
+            } catch {
+                updateRun(key) { $0.buildError = GitHubClient.friendlyMessage(error) }
+            }
+        }
+    }
+
+    private func launchCLIBuild(_ pr: WorkItem, prompt: String, job: AgentJob) {
+        let key = pr.key
+        let repos = [pr.repo] + job.extraRepos
+        let hint = [pr.repo: pr.baseRef ?? ""]
+        let model = job.model
+        let branch = CLIRunner.buildBranch(for: pr, kind: job.kind)
+        Task.detached {
+            let setup = CLIRunner.buildCheckouts(repos: repos, baseHint: hint, branch: branch)
+            guard let home = setup.checkouts.first(where: { $0.repo == pr.repo }) ?? setup.checkouts.first else {
+                await MainActor.run { self.updateRun(key) { $0.buildError = "no usable local checkout of \(pr.repo) under \(CLIRunner.clonesFolder.path)" + (CLIRunner.lastError.map { ": \($0)" } ?? "") } }
+                return
+            }
+            let text = LocalPlan.unattended + "\n\n" + prompt + "\n\n" + CLIRunner.describe(setup.checkouts, missing: setup.missing)
+                + "\n\nEach checkout is on a fresh branch named \(branch). Commit in the ones you change, push that branch, and open a draft pull request with gh pr create --draft. Leave checkouts you don't need untouched. Put anything you'd have asked me, and anything you couldn't check, in the pull request description. End your final reply with the pull request URLs."
+            do {
+                let base = try CLIRunner.start(prompt: text, directory: home.path, extraDirs: setup.checkouts.map(\.path).filter { $0 != home.path }, model: model, denied: [])
+                await MainActor.run {
+                    self.updateRun(key) { $0.buildCLIBase = base }
+                    self.pollAgents()
+                }
+            } catch {
+                await MainActor.run { self.updateRun(key) { $0.buildError = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription } }
+            }
+        }
+    }
+
+    func openBuildTask(_ pr: WorkItem) {
+        guard let link = agentRuns[pr.key]?.buildTaskURL, let url = URL(string: link) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    func cancelBuild(_ pr: WorkItem) {
+        guard let run = agentRuns[pr.key] else { return }
+        if run.buildCLIBase != nil {
+            forgetBuild(pr)
+            return
+        }
+        if let link = run.buildTaskURL, let url = URL(string: link) {
+            NSWorkspace.shared.open(url)
+        } else if run.buildInApp == true, let url = URL(string: "ghapp://") {
+            NSWorkspace.shared.open(url)
+        }
+        forgetBuild(pr)
+    }
+
+    func forgetBuild(_ pr: WorkItem) {
+        if let base = agentRuns[pr.key]?.buildCLIBase {
+            CLIRunner.stop(base)
+            CLIRunner.cleanUp(base)
+            updateRun(pr.key) { $0.buildCLIBase = nil }
+        }
+        updateRun(pr.key) {
+            $0.buildTaskURL = nil
+            $0.buildStartedAt = nil
+            $0.buildError = nil
+            $0.buildInApp = nil
+            $0.buildOnMac = nil
+        }
+    }
+
+    func revertPlan(_ pr: WorkItem) {
+        guard let run = agentRuns[pr.key], !run.isActive, let previous = run.previous else { return }
+        var restored = AgentRun(
+            phase: .done, kind: .plan, repo: run.repo, headRef: "", baseRef: run.baseRef,
+            prompt: "", startedAt: run.startedAt, updatedAt: Date()
+        )
+        restored.taskURL = previous.taskURL
+        restored.model = previous.model
+        restored.planState = previous.planState
+        restored.planStatus = previous.planStatus
+        restored.descriptionAccurate = previous.descriptionAccurate
+        restored.lastRoundInput = previous.lastRoundInput
+        restored.humanInput = previous.humanInput
+        restored.round = previous.round
+        agentRuns[pr.key] = restored
+        agentStore.save(agentRuns)
+    }
+
+    private func snapshot(_ run: AgentRun) -> PlanSnapshot? {
+        guard let state = run.planState else { return nil }
+        return PlanSnapshot(
+            planState: state, planStatus: run.planStatus, descriptionAccurate: run.descriptionAccurate,
+            lastRoundInput: run.lastRoundInput, humanInput: run.humanInput, round: run.round,
+            taskURL: run.taskURL, model: run.model
+        )
+    }
+
+    private func launchAgent(_ pr: WorkItem, lastRound: String?, humanInput: String?, round: Int, previous: PlanSnapshot?, kind forced: AgentKind? = nil) {
+        guard canRunAgent(pr), let base = pr.baseRef else { return }
+        if agentRuns[pr.key]?.isActive == true { return }
+        let continuing = lastRound != nil ? agentRuns[pr.key]?.kind : nil
+        let kind: AgentKind = forced ?? (pr.isIssue ? .plan : continuing == .fixhelp ? .fixhelp : pr.isDraft ? .autofix : .fixhelp)
+        let head = pr.originHead
+        let prompt = AgentPrompt.render(for: pr, kind: kind, lastRound: lastRound, humanInput: humanInput, notes: annotation(for: pr).autofixNotes)
+        var run = AgentRun(
+            phase: .starting, kind: kind, repo: pr.repo, headRef: head ?? "", baseRef: base, headOid: pr.headOid,
+            prompt: prompt, startedAt: Date(), updatedAt: Date(), progress: "\(kind.label) starting"
+        )
+        run.lastRoundInput = lastRound
+        run.humanInput = humanInput
+        run.round = round
+        run.previous = previous
+        let job = AgentDispatch.job(kind, for: pr.repo)
+        if kind.isFix, job.environment == .codespace, let head {
+            run.phase = .starting
+            run.progress = Self.preparingCodespace
+            run.model = job.model
+            agentRuns[pr.key] = run
+            agentStore.save(agentRuns)
+            launchCodespaceAutofix(pr, prompt: prompt, head: head, reviewOnly: kind == .fixhelp && lastRound == nil, job: job)
+            return
+        }
+        if kind.isFix, job.environment == .cli, let head {
+            run.phase = .starting
+            run.progress = "\(kind.label) starting"
+            run.model = job.model
+            agentRuns[pr.key] = run
+            agentStore.save(agentRuns)
+            launchCLIAutofix(pr, prompt: prompt, head: head, reviewOnly: kind == .fixhelp && lastRound == nil, job: job)
+            return
+        }
+        if kind == .plan, job.environment == .codespace {
+            run.phase = .starting
+            run.progress = "planning"
+            run.model = job.model
+            agentRuns[pr.key] = run
+            agentStore.save(agentRuns)
+            launchCodespacePlan(pr, prompt: prompt, job: job)
+            return
+        }
+        if kind == .plan, job.environment == .cli {
+            run.phase = .starting
+            run.progress = "planning"
+            run.model = job.model
+            agentRuns[pr.key] = run
+            agentStore.save(agentRuns)
+            launchCLIPlan(pr, prompt: prompt, job: job)
+            return
+        }
+        if kind == .plan, job.environment == .app {
+            guard let path = LocalPlan.launch(for: pr, prompt: prompt, round: round, extraRepos: job.extraRepos) else {
+                run.phase = .failed
+                run.error = "couldn't open the Copilot app"
+                agentRuns[pr.key] = run
+                agentStore.save(agentRuns)
+                return
+            }
+            run.phase = .running
+            run.resultPath = path
+            run.progress = "planning in app"
+            agentRuns[pr.key] = run
+            agentStore.save(agentRuns)
+            pollAgents()
+            return
+        }
+        agentRuns[pr.key] = run
+        let model = job.model
+        agentRuns[pr.key]?.model = model
+        agentStore.save(agentRuns)
+        let key = pr.key
+        Task {
+            do {
+                let task = try await AgentClient.start(repo: pr.repo, prompt: prompt, head: head, base: base, model: model)
+                updateRun(key) {
+                    $0.phase = .running
+                    $0.taskID = task.id
+                    $0.taskURL = task.html_url
+                    $0.progress = "\(($0.kind ?? .autofix).label) queued"
+                }
+                pollAgents()
+            } catch {
+                updateRun(key) {
+                    $0.phase = .failed
+                    $0.error = GitHubClient.friendlyMessage(error)
+                }
+            }
+        }
+    }
+
+    private func launchCodespacePlan(_ pr: WorkItem, prompt: String, job: AgentJob) {
+        let key = pr.key
+        let repos = [pr.repo] + job.extraRepos
+        let hint = [pr.repo: pr.baseRef ?? ""]
+        let model = job.model
+        updateRun(key) { $0.progress = Self.preparingCodespace }
+        let scope = CLIRunner.scope(pr) + "-" + UUID().uuidString
+        runInCodespace(for: pr.repo) { codespace in
+            let checkouts = try CodespaceRunner.planCheckouts(codespace: codespace, repos: repos, baseHint: hint, scope: scope)
+            let home = checkouts.first { $0.repo == pr.repo } ?? checkouts[0]
+            let missing = repos.filter { repo in !checkouts.contains { $0.repo == repo } }
+            let text = LocalPlan.unattended + "\n\n" + prompt + "\n\n" + CLIRunner.describe(checkouts, missing: missing).replacingOccurrences(of: "Local checkouts:", with: "Checkouts in this codespace:")
+                + "\n\nPut anything you'd have asked me in the JSON's questions instead; I'll answer in the next round. End your final reply with the JSON object and nothing after it."
+            let base = try CodespaceRunner.start(codespace: codespace, prompt: text, directory: home.path, extraDirs: checkouts.map(\.path).filter { $0 != home.path }, model: model, denied: CLIRunner.planDenied)
+            await MainActor.run {
+                self.updateRun(key) {
+                    $0.cliBase = base
+                    $0.phase = .running
+                    $0.progress = "planning in the codespace"
+                }
+                self.pollAgents()
+            }
+        } onFailure: { self.failCLI(key, $0) }
+    }
+
+    private func launchCLIPlan(_ pr: WorkItem, prompt: String, job: AgentJob) {
+        let key = pr.key
+        let repos = [pr.repo] + job.extraRepos
+        let hint = [pr.repo: pr.baseRef ?? ""]
+        let model = job.model
+        let scope = CLIRunner.scope(pr)
+        Task.detached {
+            let setup = CLIRunner.planCheckouts(repos: repos, baseHint: hint, scope: scope)
+            guard let home = setup.checkouts.first(where: { $0.repo == pr.repo }) ?? setup.checkouts.first else {
+                await self.failCLI(key, "no usable local checkout of \(pr.repo) under \(CLIRunner.clonesFolder.path)" + (CLIRunner.lastError.map { ": \($0)" } ?? ""))
+                return
+            }
+            let text = LocalPlan.unattended + "\n\n" + prompt + "\n\n" + CLIRunner.describe(setup.checkouts, missing: setup.missing)
+                + "\n\nPut anything you'd have asked me in the JSON's questions instead; I'll answer in the next round. End your final reply with the JSON object and nothing after it."
+            do {
+                let base = try CLIRunner.start(prompt: text, directory: home.path, extraDirs: setup.checkouts.map(\.path).filter { $0 != home.path }, model: model, denied: CLIRunner.planDenied)
+                await MainActor.run {
+                    self.updateRun(key) {
+                        $0.cliBase = base
+                        $0.phase = .running
+                    }
+                    self.pollAgents()
+                }
+            } catch {
+                await self.failCLI(key, (error as? CLIRunner.Failure)?.message ?? error.localizedDescription)
+            }
+        }
+    }
+
+    func sendChat(_ pr: WorkItem, _ text: String) {
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty, chats[pr.key]?.isRunning != true else { return }
+        let key = pr.key
+        var chat = chats[key] ?? ChatThread()
+        chat.messages.append(.init(role: .me, text: message, date: Date()))
+        chat.progress = "starting"
+        chat.settled = nil
+        chat.base = "pending"
+        chats[key] = chat
+        chatStore.save(chats)
+        let first = chat.sessionID == nil
+        let prompt = first ? AgentPrompt.render(for: pr, kind: .chat) + "\n\n" + message : message
+        let resume = chat.sessionID
+        let existing = chat.directory
+        let model = AgentDispatch.model(for: .chat)
+        let scope = CLIRunner.scope(pr, "chat")
+        if chat.sessionID == nil ? AgentDispatch.environment(for: .chat) == .codespace : chat.codespace != nil {
+            sendCodespaceChat(pr, prompt: prompt, resume: resume, model: model, scope: scope, existing: chat.sessionID == nil ? nil : chat.directory)
+            return
+        }
+        Task.detached {
+            do {
+                let folder = try CLIRunner.chatCheckout(pr, scope: scope, existing: existing)
+                let base = try CLIRunner.start(prompt: prompt, directory: folder, extraDirs: [], model: model, denied: CLIRunner.chatDenied, resume: resume, readOnly: pr.readOnlyChat)
+                await MainActor.run {
+                    self.chats[key]?.base = base
+                    self.chats[key]?.directory = folder
+                    self.chatStore.save(self.chats)
+                    self.pollAgents()
+                }
+            } catch {
+                await MainActor.run {
+                    self.chats[key]?.base = nil
+                    self.chats[key]?.messages.append(.init(role: .error, text: (error as? CLIRunner.Failure)?.message ?? error.localizedDescription, date: Date()))
+                    self.chatStore.save(self.chats)
+                }
+            }
+        }
+    }
+
+    private func sendCodespaceChat(_ pr: WorkItem, prompt: String, resume: String?, model: String?, scope: String, existing: String?) {
+        let key = pr.key
+        let pinned = resume == nil ? nil : chats[key]?.codespace
+        let scope = scope + "-" + UUID().uuidString
+        runInCodespace(for: pr.repo, pinned: pinned) { codespace in
+            var folder = pr.readOnlyChat ? nil : existing
+            if folder == nil {
+                let spec = try CodespaceRunner.chatSpec(pr, scope: scope)
+                folder = try CodespaceRunner.prepare(codespace: codespace, [spec]).checkouts.first?.path
+            }
+            guard let folder else { throw CLIRunner.Failure(message: "Couldn't check out \(pr.key) in \(codespace). Refresh and try again.") }
+            let base = try CodespaceRunner.start(codespace: codespace, prompt: prompt, directory: folder, extraDirs: [], model: model, denied: CLIRunner.chatDenied, resume: resume, readOnly: pr.readOnlyChat)
+            await MainActor.run {
+                self.chats[key]?.base = base
+                self.chats[key]?.directory = folder
+                self.chats[key]?.codespace = codespace
+                self.chatStore.save(self.chats)
+                self.pollAgents()
+            }
+        } onFailure: { message in
+            self.chats[key]?.base = nil
+            self.chats[key]?.messages.append(.init(role: .error, text: message, date: Date()))
+            self.chatStore.save(self.chats)
+        }
+    }
+
+    func settleChat(_ pr: WorkItem) {
+        chats[pr.key]?.settled = true
+        chatStore.save(chats)
+    }
+
+    func clearChat(_ pr: WorkItem) {
+        if let base = chats[pr.key]?.base, base != "pending" {
+            CLIRunner.stop(base)
+            CLIRunner.cleanUp(base)
+        }
+        chats[pr.key] = nil
+        chatStore.save(chats)
+    }
+
+    func stopChat(_ pr: WorkItem) {
+        guard let base = chats[pr.key]?.base, base != "pending" else { return }
+        CLIRunner.stop(base)
+    }
+
+    private func checkChat(key: String, base: String) {
+        guard let outcome = CLIRunner.outcome(base) else {
+            if !CLIRunner.isAlive(base) {
+                chats[key]?.base = nil
+                chats[key]?.messages.append(.init(role: .error, text: CLIRunner.interrupted, date: Date()))
+                CLIRunner.cleanUp(base)
+                chatStore.save(chats)
+            } else if let step = CLIRunner.latestStep(base), chats[key]?.progress != step {
+                chats[key]?.progress = step
+            }
+            return
+        }
+        if chats[key]?.sessionID == nil { chats[key]?.sessionID = CLIRunner.sessionID(base) }
+        let reply = outcome.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        chats[key]?.messages.append(reply.isEmpty
+            ? .init(role: .error, text: "the copilot cli exited (\(outcome.exitCode)) without a reply. \(outcome.error)", date: Date())
+            : .init(role: .copilot, text: reply, date: Date()))
+        chats[key]?.base = nil
+        chats[key]?.progress = nil
+        chatStore.save(chats)
+        CLIRunner.cleanUp(base)
+    }
+
+    func startTest(_ pr: WorkItem) {
+        guard canTest(pr), ![.running, .queued].contains(codespaceTests[pr.key]?.status) else { return }
+        let stack = testStack(for: pr).filter {
+            $0.key == pr.key || ![.running, .queued, .skipped].contains(codespaceTests[$0.key]?.status)
+        }
+        let keys = stack.count > 1 ? stack.map(\.key) : nil
+        for member in stack {
+            var test = CodespaceTest(status: .queued, startedAt: Date(), updatedAt: Date(), headOid: member.headOid, progress: "waiting for a free codespace")
+            test.stack = keys
+            codespaceTests[member.key] = test
+        }
+        testStore.save(codespaceTests)
+        dispatchTests()
+        pollAgents()
+    }
+
+    func testStack(for pr: WorkItem) -> [WorkItem] {
+        let emoji = annotation(for: pr).emoji
+        guard !emoji.isEmpty, let pool = testPool(for: pr.repo) else { return [pr] }
+        let others = pullRequests.filter {
+            $0.key != pr.key && $0.originHead != nil && testPool(for: $0.repo)?.id == pool.id
+                && annotation(for: $0).emoji == emoji && workflow.groupsTests(in: pr.repo, with: $0.repo)
+        }
+        return [pr] + others
+    }
+
+    private var dispatching = false
+
+    /// The open pull requests whose head commit a codespace has checked out.
+    func prsCheckedOut(in codespace: String) -> [WorkItem] {
+        guard let snapshot = codespaces.snapshots[codespace] else { return [] }
+        return pullRequests.filter { pr in
+            !pr.isIssue && snapshot.checkouts.contains { $0.repo == pr.repo.lowercased() && $0.sha == pr.headOid }
+        }
+    }
+
+    /// How well a codespace suits testing a pull request: it has the branch checked out, it tested this pull request last, and it has other open pull requests checked out.
+    func codespaceScore(_ codespace: String, for pr: WorkItem) -> Int {
+        let here = prsCheckedOut(in: codespace)
+        var score = here.contains { $0.key == pr.key } ? 4 : 0
+        if testedOn[pr.key] == codespace { score += 3 }
+        score += here.filter { $0.key != pr.key }.count
+        return score
+    }
+
+    static let codespaceHold: TimeInterval = 15 * 60
+    static let preparingCodespace = "initializing codespace"
+
+    var testCodespacesInUse: Set<String> {
+        Set(codespaceTests.values.filter { $0.status == .running }.compactMap(\.codespace))
+    }
+
+    func dispatchTests() {
+        guard !dispatching, codespaceTests.values.contains(where: { $0.status == .queued }) else { return }
+        dispatching = true
+        Task {
+            defer {
+                dispatching = false
+                testStore.save(codespaceTests)
+            }
+            let requested = codespaces.pools
+            do {
+                if requested.contains(where: { $0.enabled && $0.tests }) { try await codespaces.discover() }
+            } catch {
+                for key in codespaceTests.keys where codespaceTests[key]?.status == .queued {
+                    blockTest(key, message: (error as? CLIRunner.Failure)?.message ?? error.localizedDescription)
+                }
+                return
+            }
+            guard requested == codespaces.pools else { return }
+            let routing = codespaceRouting
+            var busy = routing.busy
+            let queued = codespaceTests.filter { $0.value.status == .queued }.sorted { $0.value.startedAt < $1.value.startedAt }
+            for (key, test) in queued where codespaceTests[key]?.status == .queued {
+                guard let pr = pullRequests.first(where: { $0.key == key }), canTest(pr), let pool = testPool(for: pr.repo) else {
+                    blockTest(key, message: "This PR needs a matching test pool in Settings > Codespaces and Copilot CLI on this Mac.")
+                    continue
+                }
+                let eligible = testStack(for: pr)
+                let members = (test.stack ?? [key]).compactMap { member in
+                    codespaceTests[member]?.status == .queued ? eligible.first { $0.key == member } : nil
+                }
+                codespaceTests[key]?.stack = members.count > 1 ? members.map(\.key) : nil
+                let candidates = routing.tests(in: pool)
+                guard !candidates.isEmpty else {
+                    blockTest(key, message: pool.missing(in: routing.list) ?? "All matching Codespaces are reserved for agents. Add another Codespace for tests in Settings > Codespaces.")
+                    continue
+                }
+                let score = { (item: CLIRunner.Codespace) in members.reduce(0) { $0 + self.codespaceScore(item.name, for: $1) } }
+                let ranked = candidates.sorted { a, b in
+                    let (sa, sb) = (score(a), score(b))
+                    if sa != sb { return sa > sb }
+                    return (a.lastUsedAt ?? .distantPast) < (b.lastUsedAt ?? .distantPast)
+                }
+                guard let free = ranked.first(where: { !busy.contains($0.name) }) else { continue }
+                if let best = ranked.first, score(best) >= 3, score(best) > score(free),
+                   Date().timeIntervalSince(test.startedAt) < Self.codespaceHold {
+                    for member in members { codespaceTests[member.key]?.progress = "waiting for \(best.name), which already has this branch" }
+                    continue
+                }
+                busy.insert(free.name)
+                launchTest(members.isEmpty ? [pr] : members, codespace: free)
+            }
+        }
+    }
+
+    private func blockTest(_ key: String, message: String) {
+        codespaceTests[key]?.status = .blocked
+        codespaceTests[key]?.progress = nil
+        codespaceTests[key]?.summary = message
+        codespaceTests[key]?.stack = nil
+    }
+
+    private func launchTest(_ members: [WorkItem], codespace item: CLIRunner.Codespace) {
+        guard let pr = members.first else { return }
+        let codespace = item.name
+        let prompt = AgentPrompt.renderTest(for: pr, codespace: codespace, stack: members, alreadyRunning: item.available)
+        for member in members {
+            codespaceTests[member.key]?.stack = members.count > 1 ? members.map(\.key) : nil
+            codespaceTests[member.key]?.status = .running
+            codespaceTests[member.key]?.runningSince = Date()
+            codespaceTests[member.key]?.codespace = codespace
+            codespaceTests[member.key]?.progress = "starting \(codespace)"
+            testedOn[member.key] = codespace
+        }
+        UserDefaults.standard.set(testedOn, forKey: "testedOn")
+        testStore.save(codespaceTests)
+        do {
+            let base = try CLIRunner.start(prompt: prompt, directory: CLIRunner.testDirectory(for: pr.repo), extraDirs: [], model: AgentDispatch.model(for: .test), denied: CLIRunner.testDenied)
+            for member in members { codespaceTests[member.key]?.base = base }
+            testStore.save(codespaceTests)
+            pollAgents()
+        } catch {
+            for member in members {
+                codespaceTests[member.key]?.status = .blocked
+                codespaceTests[member.key]?.summary = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
+            }
+            testStore.save(codespaceTests)
+        }
+    }
+
+    func fixTest(_ pr: WorkItem, auto: Bool) {
+        guard let test = codespaceTests[pr.key], test.needsFix || test.couldNotRun, agentRuns[pr.key]?.isActive != true else { return }
+        let problems = (test.problems ?? []).map { "- \($0.title): \($0.detail)" }.joined(separator: "\n")
+        let request = test.couldNotRun
+            ? "A test of this pull request in a codespace couldn't run. If what stopped it comes from this branch (for example a build, boot or migration failure), fix it and push. If it's outside the branch (the codespace, auth or tooling), change nothing and report it as an item needing human input.\n\nSummary: \(test.summary ?? "none")\n\nDetails:\n\(test.details ?? "none")"
+            : "A test of this pull request in a codespace \(test.status == .failed ? "failed" : "found problems"). Fix what it found, then push. Report each problem as an item in your JSON.\n\nSummary: \(test.summary ?? "none")"
+            + (problems.isEmpty ? "" : "\n\nProblems:\n\(problems)")
+            + "\n\nDetails:\n\(test.details ?? "none")"
+        if auto {
+            autoAutofixRuns[pr.key, default: 0] += 1
+            UserDefaults.standard.set(autoAutofixRuns, forKey: "autoAutofixRuns")
+        } else {
+            resetAutoCount(pr)
+        }
+        codespaceTests[pr.key] = nil
+        testStore.save(codespaceTests)
+        launchAgent(pr, lastRound: nil, humanInput: request, round: 1, previous: nil)
+    }
+
+    func clearTest(_ pr: WorkItem) {
+        if let base = codespaceTests[pr.key]?.base {
+            CLIRunner.stop(base)
+            CLIRunner.cleanUp(base)
+            for key in codespaceTests.keys where key != pr.key && codespaceTests[key]?.base == base {
+                codespaceTests[key] = nil
+            }
+        }
+        if let stack = codespaceTests[pr.key]?.stack, codespaceTests[pr.key]?.status == .queued {
+            let eligible = Set(testStack(for: pr).map(\.key))
+            for key in stack where eligible.contains(key) && key != pr.key && codespaceTests[key]?.status == .queued { codespaceTests[key] = nil }
+        }
+        codespaceTests[pr.key] = nil
+        testStore.save(codespaceTests)
+        dispatchTests()
+    }
+
+    func skipTest(_ pr: WorkItem) {
+        clearTest(pr)
+        codespaceTests[pr.key] = CodespaceTest(status: .skipped, startedAt: Date(), updatedAt: Date(), headOid: pr.headOid, summary: "skipped by you")
+        testStore.save(codespaceTests)
+    }
+
+    func retest(_ pr: WorkItem) {
+        guard canTest(pr) else { return }
+        clearTest(pr)
+        startTest(pr)
+    }
+
+    private func checkTest(keys: [String], base: String) {
+        guard let outcome = CLIRunner.outcome(base) else {
+            let dead = !CLIRunner.isAlive(base) && CLIRunner.outcome(base) == nil
+            let step = dead ? nil : CLIRunner.latestStep(base)
+            for key in keys {
+                if dead {
+                    codespaceTests[key]?.status = .interrupted
+                    codespaceTests[key]?.summary = CLIRunner.interrupted
+                    codespaceTests[key]?.base = nil
+                } else if let step {
+                    codespaceTests[key]?.progress = step
+                }
+                codespaceTests[key]?.updatedAt = Date()
+            }
+            if dead { CLIRunner.cleanUp(base) }
+            testStore.save(codespaceTests)
+            return
+        }
+        let overall = CodespaceTest.parse(outcome.message)
+        let perPR = CodespaceTest.parseStack(outcome.message)
+        let lead = keys.count > 1 ? codespaceTests[keys[0]]?.stack?.first.flatMap { keys.contains($0) ? $0 : nil } ?? keys[0] : keys[0]
+        for key in keys {
+            if let result = overall {
+                let own = perPR[key.lowercased()]
+                codespaceTests[key]?.status = own?.status ?? result.status
+                codespaceTests[key]?.summary = own?.summary ?? result.summary
+                codespaceTests[key]?.details = result.details
+                codespaceTests[key]?.codespace = result.codespace
+                codespaceTests[key]?.previewURL = result.previewURL
+                codespaceTests[key]?.problems = own?.problems ?? (key == lead || keys.count == 1 ? result.problems : [])
+                codespaceTests[key]?.screenshots = result.screenshots
+            } else {
+                codespaceTests[key]?.status = .blocked
+                codespaceTests[key]?.summary = outcome.message.isEmpty
+                    ? "the copilot cli exited (\(outcome.exitCode)) without a reply. \(outcome.error)"
+                    : "the test reply wasn't in the expected format"
+                codespaceTests[key]?.details = outcome.message
+            }
+            codespaceTests[key]?.base = nil
+            codespaceTests[key]?.progress = nil
+            codespaceTests[key]?.updatedAt = Date()
+        }
+        testStore.save(codespaceTests)
+        CLIRunner.cleanUp(base)
+        dispatchTests()
+    }
+
+    private func sweepInterruptedCLIRuns() {
+        var changed = false
+        for (key, run) in agentRuns {
+            if run.phase == .starting, run.progress == "planning" || run.progress == "autofix starting" || run.progress == Self.preparingCodespace || run.progress == "preparing the codespace" || run.progress == "preparing the agents codespace", run.cliBase == nil, run.taskID == nil {
+                agentRuns[key]?.phase = .failed
+                agentRuns[key]?.progress = nil
+                agentRuns[key]?.error = CLIRunner.interrupted
+                changed = true
+            }
+            if run.buildOnMac == true, run.buildCLIBase == nil, run.buildTaskURL == nil, run.buildError == nil, run.buildStartedAt != nil {
+                agentRuns[key]?.buildError = CLIRunner.interrupted
+                changed = true
+            }
+        }
+        if changed { agentStore.save(agentRuns) }
+    }
+
+    private func launchCodespaceAutofix(_ pr: WorkItem, prompt: String, head: String, reviewOnly: Bool, job: AgentJob) {
+        let key = pr.key
+        let model = job.model
+        let path = CodespaceRunner.worktree("autofix", CLIRunner.scope(pr) + "-" + UUID().uuidString)
+        runInCodespace(for: pr.repo) { codespace in
+            let setup = try CodespaceRunner.prepare(codespace: codespace, [.init(repo: pr.repo, path: path, mode: .branch(head: head), needsWrite: !reviewOnly)])
+            guard let checkout = setup.checkouts.first else { throw CLIRunner.Failure(message: "couldn't check out \(head) of \(pr.repo) in the codespace") }
+            if setup.readOnly.contains(pr.repo) {
+                await MainActor.run {
+                    self.updateRun(key) { $0.locationNote = "Ran on this Mac: the codespace can't push to \(pr.repo)." }
+                    self.launchCLIAutofix(pr, prompt: prompt, head: head, reviewOnly: reviewOnly, job: job)
+                }
+                return
+            }
+            let text = LocalPlan.unattended + "\n\n" + prompt + "\n\n" + AgentPrompt.localAutofix(head: head, checkout: checkout.path, reviewOnly: reviewOnly)
+            let base = try CodespaceRunner.start(codespace: codespace, prompt: text, directory: checkout.path, extraDirs: [], model: model, denied: reviewOnly ? CLIRunner.fixhelpReviewDenied : CLIRunner.autofixDenied)
+            await MainActor.run {
+                self.updateRun(key) {
+                    $0.cliBase = base
+                    $0.phase = .running
+                    $0.progress = "\(($0.kind ?? .autofix).label) running"
+                }
+                self.pollAgents()
+            }
+        } onFailure: { self.failCLI(key, $0) }
+    }
+
+    private func launchCodespaceBuild(_ pr: WorkItem, prompt: String, job: AgentJob) {
+        let key = pr.key
+        let repos = [pr.repo] + job.extraRepos
+        let model = job.model
+        let branch = CLIRunner.buildBranch(for: pr, kind: job.kind)
+        let folder = branch.replacingOccurrences(of: "/", with: "-")
+        let specs = repos.map { CodespaceRunner.Spec(repo: $0, path: CodespaceRunner.worktree("build", folder, repo: $0), mode: .newBranch(hint: $0 == pr.repo ? pr.baseRef ?? "" : "", branch: branch), needsWrite: true) }
+        runInCodespace(for: pr.repo) { codespace in
+            let setup = try CodespaceRunner.prepare(codespace: codespace, specs)
+            guard let home = setup.checkouts.first(where: { $0.repo == pr.repo }) else { throw CLIRunner.Failure(message: "couldn't check out \(pr.repo) in the codespace") }
+            if setup.readOnly.contains(pr.repo) {
+                await MainActor.run {
+                    self.updateRun(key) { $0.locationNote = "Built on this Mac: the codespace can't push to \(pr.repo)." }
+                    self.launchCLIBuild(pr, prompt: prompt, job: job)
+                }
+                return
+            }
+            var text = LocalPlan.unattended + "\n\n" + prompt + "\n\n" + CLIRunner.describe(setup.checkouts, missing: setup.missing).replacingOccurrences(of: "Local checkouts:", with: "Checkouts in this codespace:")
+                + "\n\nEach checkout is on a fresh branch named \(branch). Commit in the ones you change, push that branch, and open a draft pull request with gh pr create --draft. Leave checkouts you don't need untouched. Put anything you'd have asked me, and anything you couldn't check, in the pull request description. End your final reply with the pull request URLs."
+            if !setup.readOnly.isEmpty {
+                text += "\n\nYou can read but not push to \(setup.readOnly.joined(separator: ", ")). If the plan needs changes there, don't commit them; describe them in the pull request description instead."
+            }
+            let base = try CodespaceRunner.start(codespace: codespace, prompt: text, directory: home.path, extraDirs: setup.checkouts.map(\.path).filter { $0 != home.path }, model: model, denied: [])
+            await MainActor.run {
+                self.updateRun(key) { $0.buildCLIBase = base }
+                self.pollAgents()
+            }
+        } onFailure: { message in
+            self.updateRun(key) { $0.buildError = message }
+        }
+    }
+
+    private func launchCLIAutofix(_ pr: WorkItem, prompt: String, head: String, reviewOnly: Bool, job: AgentJob) {
+        let key = pr.key
+        let model = job.model
+        Task.detached {
+            guard let checkout = CLIRunner.branchCheckout(repo: pr.repo, number: pr.number, head: head) else {
+                await self.failCLI(key, "no usable local checkout of \(pr.repo) under \(CLIRunner.clonesFolder.path)" + (CLIRunner.lastError.map { ": \($0)" } ?? ""))
+                return
+            }
+            let text = LocalPlan.unattended + "\n\n" + prompt + "\n\n" + AgentPrompt.localAutofix(head: head, checkout: checkout, reviewOnly: reviewOnly)
+            do {
+                let base = try CLIRunner.start(prompt: text, directory: checkout, extraDirs: [], model: model, denied: reviewOnly ? CLIRunner.fixhelpReviewDenied : CLIRunner.autofixDenied)
+                await MainActor.run {
+                    self.updateRun(key) {
+                        $0.cliBase = base
+                        $0.phase = .running
+                        $0.progress = "\(($0.kind ?? .autofix).label) running"
+                    }
+                    self.pollAgents()
+                }
+            } catch {
+                await self.failCLI(key, (error as? CLIRunner.Failure)?.message ?? error.localizedDescription)
+            }
+        }
+    }
+
+    private func failCLI(_ key: String, _ message: String) {
+        updateRun(key) {
+            $0.phase = .failed
+            $0.progress = nil
+            $0.error = message
+        }
+    }
+
+    private func checkCLIPlan(key: String, base: String) {
+        guard let outcome = CLIRunner.outcome(base) else {
+            if !CLIRunner.isAlive(base), CLIRunner.outcome(base) == nil {
+                updateRun(key) { $0.cliBase = nil }
+                failCLI(key, CLIRunner.interrupted)
+                CLIRunner.cleanUp(base)
+            } else if let step = CLIRunner.latestStep(base), agentRuns[key]?.progress != step {
+                updateRun(key) { $0.progress = step }
+            }
+            return
+        }
+        if let run = agentRuns[key], run.kind != .plan {
+            updateRun(key) { $0.cliBase = nil }
+            if outcome.message.isEmpty {
+                failCLI(key, "the copilot cli exited (\(outcome.exitCode)) without a reply. \(outcome.error)")
+            } else {
+                Task { await self.finish(key: key, run: run, content: outcome.message) }
+            }
+            CLIRunner.cleanUp(base)
+            return
+        }
+        let plan = AgentPrompt.parsePlan(outcome.message)
+        updateRun(key) {
+            $0.finalMessage = outcome.message
+            $0.progress = nil
+            $0.cliBase = nil
+            if let plan {
+                $0.planStatus = plan.status
+                $0.descriptionAccurate = plan.accurate
+                $0.planState = plan.state
+                $0.phase = .done
+            } else {
+                $0.phase = .failed
+                $0.error = outcome.message.isEmpty
+                    ? "the copilot cli exited (\(outcome.exitCode)) without a reply. \(outcome.error)"
+                    : "the plan reply wasn't in the expected format"
+            }
+        }
+        CLIRunner.cleanUp(base)
+    }
+
+    private func checkCLIBuild(key: String, base: String) {
+        guard let outcome = CLIRunner.outcome(base) else {
+            if !CLIRunner.isAlive(base), CLIRunner.outcome(base) == nil {
+                updateRun(key) {
+                    $0.buildCLIBase = nil
+                    $0.buildError = CLIRunner.interrupted
+                }
+                CLIRunner.cleanUp(base)
+            } else if let step = CLIRunner.latestStep(base), agentRuns[key]?.buildProgress != step {
+                updateRun(key) { $0.buildProgress = step }
+            }
+            return
+        }
+        let link = outcome.message.range(of: #"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+"#, options: .regularExpression).map { String(outcome.message[$0]) }
+        updateRun(key) {
+            $0.buildCLIBase = nil
+            if outcome.exitCode == 0 {
+                $0.buildTaskURL = link ?? ""
+                $0.buildError = nil
+            } else {
+                $0.buildError = "the build exited (\(outcome.exitCode)). \(outcome.error)"
+            }
+        }
+        CLIRunner.cleanUp(base)
+    }
+
+    func clearAgentRun(_ pr: WorkItem) {
+        resetAutoCount(pr)
+        if let path = agentRuns[pr.key]?.resultPath { LocalPlan.cleanUp(path) }
+        for base in [agentRuns[pr.key]?.cliBase, agentRuns[pr.key]?.buildCLIBase].compactMap({ $0 }) {
+            CLIRunner.stop(base)
+            CLIRunner.cleanUp(base)
+        }
+        agentRuns[pr.key] = nil
+        agentStore.save(agentRuns)
+    }
+
+    func openAgentTask(_ pr: WorkItem) {
+        guard let link = agentRuns[pr.key]?.taskURL, let url = URL(string: link) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    private func updateRun(_ key: String, _ mutate: (inout AgentRun) -> Void) {
+        guard var run = agentRuns[key] else { return }
+        mutate(&run)
+        run.updatedAt = Date()
+        agentRuns[key] = run
+        agentStore.save(agentRuns)
+    }
+
+    func pollAgents() {
+        let pending: (AgentRun) -> Bool = { $0.isActive || $0.buildCLIBase != nil }
+        let testing = { self.codespaceTests.values.contains { $0.base != nil || $0.status == .queued } || self.chats.values.contains { $0.isRunning } }
+        guard agentPoller == nil, agentRuns.values.contains(where: pending) || testing() else { return }
+        agentPoller = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                let active = self.agentRuns.filter { $0.value.phase == .running && ($0.value.taskID != nil || $0.value.resultPath != nil || $0.value.cliBase != nil) }
+                let builds = self.agentRuns.compactMap { key, run in run.buildCLIBase.map { (key, $0) } }
+                let tests = Dictionary(grouping: self.codespaceTests.compactMap { key, test in test.base.map { (key, $0) } }, by: \.1).map { base, pairs in (pairs.map(\.0), base) }
+                let talks = self.chats.compactMap { key, chat in chat.base.flatMap { $0 == "pending" ? nil : (key, $0) } }
+                let waiting = self.chats.values.contains { $0.base == "pending" }
+                for (key, base) in talks {
+                    self.checkChat(key: key, base: base)
+                }
+                let queuedTests = self.codespaceTests.values.contains { $0.status == .queued }
+                if active.isEmpty, builds.isEmpty, tests.isEmpty, talks.isEmpty, !waiting, !queuedTests, !self.agentRuns.values.contains(where: pending) { break }
+                for (keys, base) in tests {
+                    self.checkTest(keys: keys, base: base)
+                }
+                self.dispatchTests()
+                let chatBases = Set(talks.map(\.1))
+                let remote = (active.values.compactMap(\.cliBase) + builds.map(\.1) + talks.map(\.1)).filter {
+                    CodespaceRunner.remote($0) != nil && Date().timeIntervalSince(self.remoteSyncedAt[$0] ?? .distantPast) >= (chatBases.contains($0) ? 3 : 10)
+                }
+                if !remote.isEmpty {
+                    for base in remote { self.remoteSyncedAt[base] = Date() }
+                    await Task.detached { for base in remote { CodespaceRunner.sync(base) } }.value
+                }
+                for (key, run) in active {
+                    await self.checkAgent(key: key, run: run)
+                }
+                for (key, base) in builds {
+                    self.checkCLIBuild(key: key, base: base)
+                }
+                try? await Task.sleep(for: .seconds(self.chats.values.contains { $0.isRunning } ? 3 : 15))
+            }
+            self?.agentPoller = nil
+        }
+    }
+
+    private func checkLocalPlan(key: String, path: String) {
+        guard let content = LocalPlan.read(path) else { return }
+        guard let plan = AgentPrompt.parsePlan(content) else {
+            updateRun(key) { $0.progress = "plan reply isn't valid JSON yet" }
+            return
+        }
+        updateRun(key) {
+            $0.finalMessage = content
+            $0.progress = nil
+            $0.planStatus = plan.status
+            $0.descriptionAccurate = plan.accurate
+            $0.planState = plan.state
+            $0.resultPath = nil
+            $0.phase = .done
+        }
+        LocalPlan.cleanUp(path)
+    }
+
+    private func checkAgent(key: String, run: AgentRun) async {
+        if let path = run.resultPath {
+            checkLocalPlan(key: key, path: path)
+            return
+        }
+        if let base = run.cliBase {
+            checkCLIPlan(key: key, base: base)
+            return
+        }
+        guard let taskID = run.taskID else { return }
+        do {
+            let task = try await AgentClient.task(repo: run.repo, id: taskID)
+            let session = task.sessions?.max { ($0.created_at ?? "") < ($1.created_at ?? "") }
+            let finished = AgentClient.terminal.contains(task.state)
+            updateRun(key) {
+                $0.sessionID = session?.id ?? $0.sessionID
+                $0.taskURL = task.html_url ?? $0.taskURL
+            }
+            guard let sessionID = session?.id ?? run.sessionID else { return }
+
+            if !finished {
+                if task.state == "queued" {
+                    updateRun(key) { $0.progress = "\(($0.kind ?? .autofix).label) queued" }
+                    return
+                }
+                let message = try? await AgentClient.latestMessage(session: sessionID, wantContent: false, limit: 12)
+                updateRun(key) { run in
+                    if let intent = message?.intent {
+                        run.progress = intent
+                    } else if run.progress == nil || run.progress?.hasSuffix("queued") == true || run.progress?.hasSuffix("starting") == true {
+                        run.progress = "\((run.kind ?? .autofix).label) running"
+                    }
+                }
+                return
+            }
+
+            if task.state == "cancelled" {
+                agentRuns[key] = nil
+                agentStore.save(agentRuns)
+                return
+            }
+
+            if task.state == "failed" || task.state == "timed_out" {
+                updateRun(key) {
+                    $0.phase = .failed
+                    $0.error = "the agent \(task.state.replacingOccurrences(of: "_", with: " "))"
+                }
+                return
+            }
+
+            let message = try await AgentClient.latestMessage(session: sessionID, wantContent: true)
+            await finish(key: key, run: run, content: message?.content ?? "")
+        } catch is SignedOut {
+            signOut()
+        } catch {
+            updateRun(key) { $0.progress = "couldn't check progress: \(GitHubClient.friendlyMessage(error))" }
+        }
+    }
+
+    private func finish(key: String, run: AgentRun, content: String) async {
+            let issues = AgentPrompt.parse(content)
+            let plan = run.kind == .plan ? AgentPrompt.parsePlan(content) : nil
+            updateRun(key) {
+                $0.finalMessage = content
+                $0.progress = nil
+                if $0.kind == .plan {
+                    if let plan {
+                        $0.planStatus = plan.status
+                        $0.descriptionAccurate = plan.accurate
+                        $0.planState = plan.state
+                        $0.phase = .done
+                    } else {
+                        $0.phase = .failed
+                        $0.error = content.isEmpty ? "the agent finished without a reply" : "the agent's reply wasn't in the expected format"
+                    }
+                } else if let issues {
+                    $0.issues = issues
+                    $0.phase = .done
+                } else {
+                    $0.phase = .failed
+                    $0.error = content.isEmpty ? "the agent finished without a reply" : "the agent's reply wasn't in the expected format"
+                }
+            }
+            if run.kind != .plan, let issues {
+                let refs = AgentPrompt.parseResolve(content)
+                let body = AgentPrompt.parseBody(content)
+                let summary = AgentPrompt.parseBodyChanges(content)
+                let ready = pullRequests.first { $0.key == key }.map { !$0.isDraft } ?? false
+                if ready, run.kind != .fixhelp, issues.contains(where: { $0.status == .complete || $0.status == .rejected }) {
+                    updateRun(key) {
+                        $0.needsApproval = true
+                        $0.approvedIssues = []
+                        $0.pendingResolve = refs
+                        $0.pendingBody = body
+                        $0.pendingBodySummary = summary
+                    }
+                } else {
+                    await resolveThreads(key: key, repo: run.repo, refs: refs)
+                    if let body { await replaceBody(key: key, repo: run.repo, body: body, summary: summary) }
+                }
+            }
+    }
+
+    private func pullNumber(_ key: String) -> Int? {
+        key.split(separator: "#").last.flatMap { Int($0) }
+    }
+
+    private func replaceBody(key: String, repo: String, body: String, summary: String?) async {
+        guard let number = pullNumber(key) else { return }
+        do {
+            let data = try await API.rest("GET", "repos/\(repo)/pulls/\(number)")
+            let current = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["body"] as? String ?? ""
+            guard current.trimmingCharacters(in: .whitespacesAndNewlines) != body else { return }
+            _ = try await API.rest("PATCH", "repos/\(repo)/pulls/\(number)", json: ["body": body])
+            updateRun(key) {
+                $0.previousBody = current
+                $0.newBody = body
+                $0.bodySummary = summary
+                $0.bodyNote = nil
+            }
+        } catch {
+            updateRun(key) { $0.bodyNote = "couldn't update the description: \(GitHubClient.friendlyMessage(error))" }
+        }
+    }
+
+    func approveFindings(_ pr: WorkItem, _ ids: [Int]) {
+        guard let run = agentRuns[pr.key], run.kind?.isFix == true else { return }
+        updateRun(pr.key) { $0.approvedIssues = Array(Set(($0.approvedIssues ?? []) + ids)).sorted() }
+        guard run.needsApproval == true, let updated = agentRuns[pr.key], updated.unapproved.isEmpty else { return }
+        let refs = updated.pendingResolve ?? []
+        let body = updated.pendingBody
+        let summary = updated.pendingBodySummary
+        updateRun(pr.key) {
+            $0.pendingResolve = nil
+            $0.pendingBody = nil
+            $0.pendingBodySummary = nil
+        }
+        Task {
+            await resolveThreads(key: pr.key, repo: run.repo, refs: refs)
+            if let body { await replaceBody(key: pr.key, repo: run.repo, body: body, summary: summary) }
+        }
+    }
+
+    func undoBody(_ pr: WorkItem) {
+        guard let run = agentRuns[pr.key], let previous = run.previousBody, let number = pullNumber(pr.key) else { return }
+        Task {
+            do {
+                _ = try await API.rest("PATCH", "repos/\(run.repo)/pulls/\(number)", json: ["body": previous])
+                updateRun(pr.key) {
+                    $0.previousBody = nil
+                    $0.newBody = nil
+                    $0.bodySummary = nil
+                    $0.bodyNote = "description restored"
+                }
+            } catch {
+                updateRun(pr.key) { $0.bodyNote = "couldn't restore the description: \(GitHubClient.friendlyMessage(error))" }
+            }
+        }
+    }
+
+    private func resolveThreads(key: String, repo: String, refs: [String]) async {
+        guard !refs.isEmpty, let number = key.split(separator: "#").last.flatMap({ Int($0) }) else { return }
+        do {
+            let result = try await GitHubClient.resolveBotThreads(repo: repo, number: number, refs: refs)
+            updateRun(key) {
+                $0.resolvedThreads = result.resolved
+                $0.resolveNote = result.skipped > 0 ? "\(result.skipped) left open: not a bot thread, not found, or github refused" : nil
+            }
+        } catch {
+            updateRun(key) { $0.resolveNote = "couldn't resolve threads: \(GitHubClient.friendlyMessage(error))" }
+        }
+    }
+
+    func webRows() -> [BoardEntry<WebRow>] {
+        BoardRow.rows(sorted, annotations: annotations).map { $0.map(webRow) }
+    }
+
+    func webRow(_ pr: WorkItem) -> WebRow {
+        let note = annotation(for: pr)
+        let current = step(for: pr)
+        return WebRow(
+            key: pr.key, repo: pr.repo, number: pr.number, title: pr.title, url: pr.url,
+            emoji: note.emoji, isIssue: pr.isIssue, priority: note.priority.rawValue,
+            pill: pill(for: pr), needsYou: current?.engage == true,
+            lanes: pr.isIssue ? [] : visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } }
+        )
+    }
+
+    func performFromWeb(key: String, action: String) -> Bool {
+        guard let pr = pullRequests.first(where: { $0.key == key }),
+              let wanted = Step.Action(rawValue: action),
+              let pill = pill(for: pr), pill.perform == wanted || pill.extras.contains(where: { $0.perform == wanted })
+        else { return false }
+        if agentRuns[pr.key]?.isActive == true, [.autofix, .plan, .fixTest].contains(wanted) { return false }
+        perform(wanted, on: pr)
+        return true
+    }
+
+    func autoRefresh(every seconds: UInt64 = 60) async {
+        await codespaces.migrateLegacyPool()
+        WebServer.shared.startIfEnabled()
+        pollAgents()
+        await refresh()
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(RateBudget.shared.nextRefreshDelay(normal: TimeInterval(seconds))))
+            guard !Task.isCancelled else { return }
+            await refresh()
+        }
+    }
+
+    private func loadCache() {
+        guard let data = try? Data(contentsOf: cacheURL) else { return }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let snapshot = try? decoder.decode(Snapshot.self, from: data) else { return }
+        pullRequests = snapshot.pullRequests
+        lastRefreshed = snapshot.fetchedAt
+    }
+
+    private func saveCache() {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let snapshot = Snapshot(fetchedAt: lastRefreshed ?? Date(), pullRequests: pullRequests)
+        guard let data = try? encoder.encode(snapshot) else { return }
+        try? data.write(to: cacheURL, options: .atomic)
+    }
+
+    private struct Snapshot: Codable {
+        let fetchedAt: Date
+        let pullRequests: [WorkItem]
+    }
+
+    private func clearStaleWorking(for prs: [WorkItem]) {
+        var changed = false
+        for pr in prs {
+            guard let marker = annotations[pr.key]?.workingMarker else { continue }
+            guard marker != pr.progressMarker else { continue }
+            annotations[pr.key]?.workingMarker = nil
+            annotations[pr.key]?.workingSince = nil
+            changed = true
+        }
+        if changed { save() }
+    }
+
+    private func clearSettledReviewRequests(for prs: [WorkItem]) {
+        var changed = false
+        for pr in prs {
+            guard let requestedAt = annotations[pr.key]?.reviewRequestedAt else { continue }
+            let settled = pr.review != .reviewRequired || pr.isDraft
+            let answered = (pr.lastFeedbackAt ?? .distantPast) > requestedAt
+            guard settled || answered else { continue }
+            annotations[pr.key]?.reviewRequestedAt = nil
+            changed = true
+        }
+        if changed { save() }
+    }
+
+    private func seedOrdering(for prs: [WorkItem]) {
+        let unseen = prs
+            .filter { annotations[$0.key] == nil }
+            .sorted { $0.updatedAt > $1.updatedAt }
+        guard !unseen.isEmpty else { return }
+
+        let minOrder = annotations.values.map(\.order).filter { $0 < Int.max / 2 }.min() ?? unseen.count
+        var next = minOrder - unseen.count
+        for pr in unseen {
+            var fresh = Annotation(order: next, lastSeenFeedbackAt: pr.lastFeedbackAt)
+            for plugin in plugins { plugin.seed(&fresh) }
+            annotations[pr.key] = fresh
+            next += 1
+        }
+        save()
+    }
+
+    private func load() {
+        guard let data = try? Data(contentsOf: storeURL), !data.isEmpty else { return }
+
+        let rawKeys = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?.count ?? 0
+        guard let decoded = try? JSONDecoder().decode([String: Annotation].self, from: data) else {
+            quarantine(data, reason: "could not be parsed")
+            return
+        }
+
+        if rawKeys > 0 && decoded.count < rawKeys {
+            quarantine(data, reason: "only \(decoded.count) of \(rawKeys) rows survived parsing")
+        }
+        annotations = decoded
+    }
+
+    func previewLanes(_ data: Data) throws -> CheckLaneImport {
+        try CheckLaneImport(data: data, destination: lanesURL, plugins: installed.flatMap(\.lanes))
+    }
+
+    func importLanes(_ preview: CheckLaneImport) throws {
+        userLanes = try preview.save()
+        Task { await refresh() }
+    }
+
+    private func loadLanes() {
+        guard let data = try? Data(contentsOf: lanesURL), !data.isEmpty else { return }
+        do {
+            userLanes = try JSONDecoder().decode([LaneSpec].self, from: data)
+        } catch {
+            errorMessage = "lanes.json couldn't be read: \(error.localizedDescription)"
+        }
+    }
+
+    private func quarantine(_ data: Data, reason: String) {
+        let backup = storeURL.deletingLastPathComponent()
+            .appendingPathComponent("annotations.recovered.json")
+        try? data.write(to: backup, options: .atomic)
+        errorMessage = "your tags \(reason). a copy is saved at annotations.recovered.json"
+    }
+
+    private func save() {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(annotations) else { return }
+        try? data.write(to: storeURL, options: .atomic)
+    }
+}
+
+enum SignInProgress: Equatable {
+    case starting
+    case waiting(code: String, url: String)
+    case failed(String)
+}

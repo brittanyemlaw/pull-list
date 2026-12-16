@@ -1,0 +1,1129 @@
+import Foundation
+
+/// GraphQL null is a valid answer for some fields. An omitted field isn't.
+@propertyWrapper
+struct Reported<Value: Decodable>: Decodable {
+    let wrappedValue: Value?
+    let projectedValue: Bool
+
+    init(from decoder: Decoder) throws {
+        wrappedValue = try decoder.singleValueContainer().decode(Value?.self)
+        projectedValue = true
+    }
+
+    init(_ value: Value?, present: Bool) {
+        wrappedValue = value
+        projectedValue = present
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decode<T>(_ type: Reported<T>.Type, forKey key: Key) throws -> Reported<T> {
+        try Reported(decodeIfPresent(T.self, forKey: key), present: contains(key))
+    }
+}
+
+struct GitHubError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+enum GitHubClient {
+    private static let issueQuery = """
+    query($q: String!) {
+      viewer { login }
+      results: search(query: $q, type: ISSUE, first: 30) { nodes { ...issueFields } }
+    }
+    """ + issueFragment
+
+    private static let childIssueQuery = """
+    query($ids: [ID!]!) {
+      results: nodes(ids: $ids) { ...issueFields }
+    }
+    """ + issueFragment
+
+    private static let issueFragment = """
+    fragment issueFields on Issue {
+      id
+      number
+      state
+      title
+      url
+      updatedAt
+      body
+      issueType { name }
+      repository { nameWithOwner defaultBranchRef { name } }
+      subIssuesSummary { total completed }
+      parent { id parent { id parent { id } } }
+      subIssues(first: 30) { nodes {
+        id number title state stateReason updatedAt
+        assignees(first: 10) { nodes { login } }
+        comments { totalCount }
+      } }
+      comments(last: 25) { nodes { createdAt author { login __typename } } }
+      timelineItems(last: 40, itemTypes: [CONNECTED_EVENT, CROSS_REFERENCED_EVENT]) {
+        nodes {
+          __typename
+          ... on ConnectedEvent { subject { __typename ... on PullRequest { id state } } }
+          ... on CrossReferencedEvent { source { __typename ... on PullRequest { id state } } }
+        }
+      }
+    }
+    """
+
+    private static let query = """
+    query($q: String!, $first: Int!) {
+      viewer { login }
+      results: search(query: $q, type: ISSUE, first: $first) { nodes { ...prFields } }
+    }
+    fragment prFields on PullRequest {
+      id
+      number
+      title
+      url
+      isDraft
+      updatedAt
+      repository { nameWithOwner }
+      reviewDecision
+      mergeable
+      mergeStateStatus
+      headRefOid
+      headRefName
+      isCrossRepository
+      mergeQueueEntry { state position }
+      baseRef {
+        name
+        branchProtectionRule { requiresApprovingReviews requiresStatusChecks requiredStatusCheckContexts }
+        refUpdateRule { requiredApprovingReviewCount requiresCodeOwnerReviews requiredStatusCheckContexts }
+      }
+      reviewRequests(first: 25) {
+        nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } } }
+      }
+      reviewThreads(first: 50) { nodes { isResolved comments(first: 1) { totalCount nodes { author { login __typename } } } latest: comments(last: 1) { nodes { body author { login __typename } } } } }
+      reviews(last: 25) {
+        nodes { state submittedAt body author { login __typename } }
+      }
+      comments(last: 25) {
+        nodes { createdAt author { login __typename } }
+      }
+      recent: commits(last: 30) {
+        nodes { commit { committedDate messageHeadline parents { totalCount } } }
+      }
+      commits(last: 1) {
+        nodes { commit {
+          committedDate
+          status { contexts { context state targetUrl } }
+          statusCheckRollup { state
+            head: contexts(first: 100) { totalCount nodes {
+              __typename
+              ... on CheckRun { name status conclusion }
+              ... on StatusContext { context state }
+            } }
+            tail: contexts(last: 100) { nodes {
+              __typename
+              ... on CheckRun { name status conclusion }
+              ... on StatusContext { context state }
+            } }
+          } } }
+      }
+    }
+    """
+
+    struct Fetched {
+        let items: [WorkItem]
+        let details: [String: IssueDetail]
+        let warnings: [String]
+    }
+
+    static func fetch(lanes: [LaneSpec] = [], hiddenIssueTypes: Set<String> = []) async throws -> Fetched {
+        async let authoredTask = search(query: query, filter: "is:open is:pr archived:false author:@me", first: 30)
+        async let assignedTask = search(query: query, filter: "is:open is:pr archived:false assignee:@me", first: 15)
+        async let issueTask = issueSearch(filter: "is:open is:issue archived:false assignee:@me")
+
+        let authored = try await authoredTask
+        let assigned = try await assignedTask
+        let issueResponse = try await issueTask
+
+        let viewer = authored.data.data.viewer?.login ?? issueResponse.data.data.viewer?.login
+        var byID: [String: Partial] = [:]
+
+        func absorb(_ response: Response, as relation: Relation) {
+            for (index, result) in response.data.results.nodes.enumerated() {
+                guard let node = result else { continue }
+                guard let id = node.id, let number = node.number else { continue }
+                if byID[id] != nil {
+                    byID[id]?.relations.insert(relation)
+                    continue
+                }
+                let rollup = node.commits?.nodes.first?.commit.statusCheckRollup
+                let contextNodes = (rollup?.head?.nodes ?? []) + (rollup?.tail?.nodes ?? [])
+                let contexts = contextNodes.compactMap { raw -> CheckContext? in
+                    guard let name = raw.name ?? raw.context else { return nil }
+                    return CheckContext(
+                        name: name,
+                        status: raw.status,
+                        conclusion: raw.conclusion ?? raw.state,
+                        url: nil
+                    )
+                }
+                let complete = response.isComplete(at: index)
+                let statusContexts = (node.commits?.nodes.first?.commit.status?.contexts ?? [])
+                    .compactMap { raw -> CheckContext? in
+                        guard let name = raw.context else { return nil }
+                        return CheckContext(name: name, status: nil, conclusion: raw.state, url: raw.targetUrl)
+                    }
+                var seenNames = Set<String>()
+                let allContexts = (statusContexts + contexts).filter { seenNames.insert($0.name).inserted }
+                var laneResults: [String: LaneResult] = [:]
+                for spec in lanes {
+                    laneResults[spec.id] = ChecksSummary.lane(spec, allContexts)
+                }
+                let reviews = (node.reviews?.nodes ?? []).reversed().map {
+                    (login: $0.author?.login, state: $0.state, body: $0.body)
+                }
+                let pending = (node.reviewRequests?.nodes ?? []).map { $0.requestedReviewer?.login }
+                let repo = node.repository?.nameWithOwner ?? ""
+
+                byID[id] = Partial(
+                    id: id,
+                    number: number,
+                    title: node.title ?? "",
+                    repo: repo,
+                    url: node.url ?? "",
+                    isDraft: node.isDraft ?? true,
+                    updatedAt: node.updatedAt ?? .distantPast,
+                    review: node.reviewState(complete: complete),
+                    copilot: CopilotReview.classify(
+                        submittedReviews: reviews,
+                        pendingReviewers: pending,
+                        threads: (node.reviewThreads?.nodes ?? []).map {
+                            (login: $0.comments?.nodes.first?.author?.login, resolved: $0.isResolved ?? false)
+                        }
+                    ),
+                    lastFeedbackAt: lastFeedback(on: node, viewer: viewer),
+                    humanThreads: (node.reviewThreads?.nodes ?? []).filter(\.awaitsAgent).count,
+                    mergeable: node.mergeable,
+                    mergeStateStatus: complete ? node.mergeStateStatus : nil,
+                    lanes: laneResults,
+                    queueState: node.mergeQueueEntry?.state,
+                    queuePosition: node.mergeQueueEntry?.position,
+                    githubCheckState: rollup?.state,
+                    contextsTruncated: !complete || !node.hasCompleteChecks,
+                    headOid: node.headRefOid,
+                    headCommittedAt: lastCodeChange(on: node),
+                    copilotReviewedAt: (node.reviews?.nodes ?? [])
+                        .filter { CopilotReview.isCopilot($0.author?.login) }
+                        .compactMap(\.submittedAt).max(),
+                    contexts: allContexts,
+                    required: node.baseRef?.requiredChecks ?? [],
+                    branch: node.baseRef?.name,
+                    headRef: node.headRefName,
+                    isCrossRepository: node.isCrossRepository,
+                    relations: [relation]
+                )
+            }
+        }
+
+        absorb(authored.data, as: .authored)
+        absorb(assigned.data, as: .assigned)
+
+        let gaps = Set(byID.values.compactMap(\.rulesetKey))
+        let ruleset = await rulesetChecks(for: gaps)
+
+        let assignedNodes = (issueResponse.data.data.results?.nodes ?? []).filter(\.isOpen)
+        let childNodes = try await childIssues(ids: childIDs(assignedNodes, viewer: viewer))
+        // Expand assigned issues before filtering so their eligible children stay on the board.
+        let issueRows = (assignedNodes.map { ($0, Relation.assigned) } + childNodes.map { ($0, Relation.subIssue) })
+            .filter { $0.0.isOpen && !hiddenIssueTypes.contains($0.0.issueType?.name.lowercased() ?? "") }
+        let issueNodes = issueRows.map(\.0)
+        let issueIDs = Set(issueNodes.compactMap(\.id))
+        let issues = issueRows
+            .compactMap { node, relation -> WorkItem? in
+                guard let id = node.id, let number = node.number else { return nil }
+                let commentDates = (node.comments?.nodes ?? [])
+                    .filter { entry in
+                        guard let author = entry.author, let login = author.login else { return false }
+                        if CopilotReview.isCopilot(login) { return true }
+                        return author.__typename == "User" && login.lowercased() != (viewer ?? "").lowercased()
+                    }
+                    .compactMap(\.createdAt)
+
+                var item = WorkItem(
+                    id: id, kind: .issue, number: number, title: node.title ?? "",
+                    repo: node.repository?.nameWithOwner ?? "", url: node.url ?? "",
+                    isDraft: false, updatedAt: node.updatedAt ?? .distantPast,
+                    checks: .none, review: .none, copilot: .absent,
+                    lastFeedbackAt: commentDates.max(), mergeable: nil,
+                    lanes: [:],
+                    queueState: nil, queuePosition: nil, headOid: nil, checksDeferred: false,
+                    headCommittedAt: nil, copilotReviewedAt: nil,
+                    relations: [relation]
+                )
+                item.baseRef = node.repository?.defaultBranchRef?.name
+                item.parentID = node.ancestorIDs.first(where: issueIDs.contains)
+                item.hasMergedPullRequest = node.timelineItems?.nodes.contains { $0.pullRequest?.state == "MERGED" }
+                return item
+            }
+
+        // A PR can mention the whole stack. Prefer the deepest issue, independent of board sorting.
+        var issueForPull: [String: String] = [:]
+        let depths = Dictionary(uniqueKeysWithValues: BoardRow.rows(issues).map { ($0.id, $0.depth) })
+        for node in issueNodes {
+            guard let id = node.id, let depth = depths[id] else { continue }
+            for entry in node.timelineItems?.nodes ?? [] {
+                guard let target = entry.pullRequest, target.state == "OPEN",
+                      let pullID = target.id else { continue }
+                if let other = issueForPull[pullID], let previous = depths[other],
+                   previous > depth || (previous == depth && other < id) { continue }
+                issueForPull[pullID] = id
+            }
+        }
+
+        let details = Dictionary(uniqueKeysWithValues: issueNodes.compactMap { node -> (String, IssueDetail)? in
+            guard let id = node.id else { return nil }
+            return (id, IssueDetail(
+                fingerprint: node.fingerprint,
+                body: node.body ?? "",
+                subTasks: node.subTaskLines
+            ))
+        })
+        var requiredByID: [String: Set<String>] = [:]
+        var wanted: [CheckRunKey] = []
+        for partial in byID.values {
+            requiredByID[partial.id] = partial.required.isEmpty ? partial.rulesetKey.flatMap { ruleset[$0] } : partial.required
+            let required = requiredByID[partial.id] ?? []
+            guard let sha = partial.headOid, !sha.isEmpty else { continue }
+            let visible = Dictionary(partial.contexts.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            let names = required.isEmpty
+                ? Set(partial.contexts.filter { $0.outcome == .failure || $0.outcome == .error }.map(\.name))
+                : required
+            for name in names where !lanes.contains(where: { $0.matches(name) }) {
+                let outcome = visible[name]?.outcome
+                guard outcome == nil || outcome == .failure || outcome == .error else { continue }
+                wanted.append(CheckRunKey(repo: partial.repo, sha: sha, name: name))
+            }
+        }
+        let looked = await CheckRunCache.shared.lookup(wanted)
+
+        let pulls = byID.values.map { partial in
+            var required = requiredByID[partial.id] ?? []
+            var contexts = partial.contexts
+            let githubGreen = (partial.githubCheckState ?? "").uppercased() == "SUCCESS"
+            if let sha = partial.headOid {
+                let names = required.isEmpty ? Set(contexts.map(\.name)) : required
+                for name in names {
+                    guard let found = looked[CheckRunKey(repo: partial.repo, sha: sha, name: name)] else { continue }
+                    if found.runs == 0 {
+                        if githubGreen { required.remove(name) }
+                        continue
+                    }
+                    contexts.removeAll { $0.name == name }
+                    contexts.append(found)
+                }
+            }
+            let verdict = ChecksSummary.rollup(
+                contexts,
+                required: required,
+                githubState: partial.githubCheckState,
+                truncated: partial.contextsTruncated,
+                confirmedEmpty: requiredByID[partial.id]?.isEmpty == true,
+                excluding: lanes
+            )
+            let plan = ChecksSummary.rerunPlan(
+                ChecksSummary.requiredFailures(
+                    contexts,
+                    required: required.isEmpty ? Set(contexts.map(\.name)) : required,
+                    excluding: lanes
+                )
+            )
+            var item = partial.build(checks: verdict.state, deferred: verdict.deferred)
+            if verdict.state == .failure || verdict.state == .error {
+                item.rerunTargets = plan.targets
+                item.checksRetried = plan.retried
+            }
+            if verdict.state == .success {
+                item.optionalChecksFailing = ChecksSummary.optionalFailing(
+                    contexts, required: required, githubState: partial.githubCheckState, excluding: lanes
+                )
+            }
+            return item
+        }
+
+        var warnings: [String] = []
+        for message in authored.warnings + assigned.warnings + issueResponse.warnings where !warnings.contains(message) {
+            warnings.append(message)
+        }
+        let waiting = await workflowsAwaitingApproval(repos: Set(pulls.map(\.repo)))
+        let gated = pulls.map { pull -> WorkItem in
+            var item = pull
+            item.parentID = issueForPull[item.id]
+            if let sha = item.headOid, let ids = waiting["\(item.repo)#\(sha)"] { item.pendingWorkflowRuns = ids }
+            return item
+        }
+        return Fetched(items: gated + issues, details: details, warnings: warnings)
+    }
+
+    private static func rulesetChecks(for keys: Set<String>) async -> [String: Set<String>] {
+        guard !keys.isEmpty else { return [:] }
+
+        return await withTaskGroup(of: (String, Set<String>?).self) { group in
+            for key in keys {
+                group.addTask {
+                    let parts = key.split(separator: "#", maxSplits: 1).map(String.init)
+                    guard parts.count == 2,
+                          let branch = parts[1].addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))),
+                          let data = try? await API.rest("GET", "repos/\(parts[0])/rules/branches/\(branch)?per_page=100")
+                    else { return (key, nil) }
+                    return (key, rulesetChecks(from: data))
+                }
+            }
+
+            var merged: [String: Set<String>] = [:]
+            for await (key, names) in group {
+                merged[key] = names
+            }
+            return merged
+        }
+    }
+
+    static func rulesetChecks(from data: Data) -> Set<String>? {
+        guard let rules = try? JSONDecoder().decode([RuleEntry].self, from: data), rules.count < 100 else { return nil }
+        var names = Set<String>()
+        for rule in rules where rule.type == "required_status_checks" {
+            guard let checks = rule.parameters?.required_status_checks, !checks.isEmpty else { return nil }
+            for check in checks {
+                guard let name = check.context, !name.isEmpty else { return nil }
+                names.insert(name)
+            }
+        }
+        return names
+    }
+
+    private struct RuleEntry: Decodable {
+        struct Parameters: Decodable {
+            struct Check: Decodable { let context: String? }
+            let required_status_checks: [Check]?
+        }
+        let type: String
+        let parameters: Parameters?
+    }
+
+    private struct Partial {
+        let id: String
+        let number: Int
+        let title: String
+        let repo: String
+        let url: String
+        let isDraft: Bool
+        let updatedAt: Date
+        let review: ReviewState
+        let copilot: CopilotReview
+        let lastFeedbackAt: Date?
+        let humanThreads: Int
+        let mergeable: String?
+        let mergeStateStatus: String?
+        let lanes: [String: LaneResult]
+        let queueState: String?
+        let queuePosition: Int?
+        let githubCheckState: String?
+        let contextsTruncated: Bool
+        let headOid: String?
+        let headCommittedAt: Date?
+        let copilotReviewedAt: Date?
+        let contexts: [CheckContext]
+        let required: Set<String>
+        let branch: String?
+        let headRef: String?
+        let isCrossRepository: Bool?
+        var relations: Set<Relation>
+
+        var rulesetKey: String? {
+            guard required.isEmpty, !repo.isEmpty, let branch, !branch.isEmpty else { return nil }
+            return "\(repo)#\(branch)"
+        }
+
+        func build(checks: CheckState, deferred: Bool) -> WorkItem {
+            var item = WorkItem(
+                id: id, kind: .pullRequest, number: number, title: title, repo: repo, url: url,
+                isDraft: isDraft, updatedAt: updatedAt, checks: checks, review: review,
+                copilot: copilot, lastFeedbackAt: lastFeedbackAt, mergeable: mergeable,
+                lanes: lanes,
+                queueState: queueState, queuePosition: queuePosition, headOid: headOid,
+                checksDeferred: deferred,
+                headCommittedAt: headCommittedAt, copilotReviewedAt: copilotReviewedAt,
+                relations: relations
+            )
+            item.baseRef = branch
+            item.headRef = headRef
+            item.isCrossRepository = isCrossRepository
+            item.mergeStateStatus = mergeStateStatus
+            item.humanThreads = humanThreads
+            return item
+        }
+    }
+
+    private static func search(query: String, filter: String, first: Int) async throws -> (data: Response, warnings: [String]) {
+        let result = try await graphqlWithRetry(query, variables: ["q": filter, "first": first])
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let response = try decoder.decode(Response.self, from: result.data)
+        var warnings = result.warnings
+        if response.data.results.nodes.count >= first {
+            warnings.append("only the first \(first) results for \(filter) are shown")
+        }
+        return (response, warnings)
+    }
+
+    private static func childIDs(_ assigned: [Response.IssueNode], viewer: String?) -> [String] {
+        let mine = Set(assigned.compactMap(\.id))
+        let me = (viewer ?? "").lowercased()
+        var childIDs: [String] = []
+        for node in assigned {
+            for child in node.subIssues?.nodes ?? [] {
+                guard child.state == "OPEN", let id = child.id, !mine.contains(id), !childIDs.contains(id) else { continue }
+                let assignees = (child.assignees?.nodes ?? []).compactMap { $0.login?.lowercased() }
+                if assignees.isEmpty || assignees.contains(me) { childIDs.append(id) }
+            }
+        }
+        return childIDs
+    }
+
+    private static func childIssues(ids: [String]) async throws -> [Response.IssueNode] {
+        guard !ids.isEmpty else { return [] }
+        let result = try await graphqlWithRetry(childIssueQuery, variables: ["ids": Array(ids.prefix(100))])
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(ChildIssueResponse.self, from: result.data).data.results.compactMap { $0 }
+    }
+
+    private static func issueSearch(filter: String) async throws -> (data: IssueResponse, warnings: [String]) {
+        let result = try await graphqlWithRetry(issueQuery, variables: ["q": filter])
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try decoder.decode(IssueResponse.self, from: result.data), result.warnings)
+    }
+
+    private static func workflowsAwaitingApproval(repos: Set<String>) async -> [String: [Int]] {
+        await withTaskGroup(of: [String: [Int]].self) { group in
+            for repo in repos {
+                group.addTask {
+                    guard let data = try? await API.rest("GET", "repos/\(repo)/actions/runs?status=action_required&per_page=100"),
+                          let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                          let runs = json["workflow_runs"] as? [[String: Any]]
+                    else { return [:] }
+                    var found: [String: [Int]] = [:]
+                    for run in runs {
+                        guard let sha = run["head_sha"] as? String, let id = run["id"] as? Int else { continue }
+                        found["\(repo)#\(sha)", default: []].append(id)
+                    }
+                    return found
+                }
+            }
+            var merged: [String: [Int]] = [:]
+            for await part in group { merged.merge(part) { $0 + $1 } }
+            return merged
+        }
+    }
+
+    static func approveWorkflowRuns(repo: String, ids: [Int]) async -> Bool {
+        var allApproved = true
+        for id in ids {
+            if (try? await API.rest("POST", "repos/\(repo)/actions/runs/\(id)/approve")) == nil { allApproved = false }
+        }
+        return allApproved
+    }
+
+    static func resolveBotThreads(repo: String, number: Int, refs: [String]) async throws -> (resolved: Int, skipped: Int) {
+        guard !refs.isEmpty else { return (0, 0) }
+        let parts = repo.split(separator: "/").map(String.init)
+        guard parts.count == 2 else { return (0, refs.count) }
+        let query = """
+        query($owner: String!, $name: String!, $number: Int!) {
+          repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+            reviewThreads(first: 100) { nodes { id isResolved
+              comments(first: 50) { nodes { databaseId author { __typename } } }
+            } }
+          } }
+        }
+        """
+        let result = try await API.graphql(query, variables: ["owner": parts[0], "name": parts[1], "number": number])
+        struct Payload: Decodable {
+            struct Data: Decodable { let repository: Repo? }
+            struct Repo: Decodable { let pullRequest: PR? }
+            struct PR: Decodable { let reviewThreads: Threads }
+            struct Threads: Decodable { let nodes: [Thread] }
+            struct Thread: Decodable {
+                let id: String
+                let isResolved: Bool
+                let comments: Comments
+            }
+            struct Comments: Decodable { let nodes: [Comment] }
+            struct Comment: Decodable {
+                struct Author: Decodable { let __typename: String? }
+                let databaseId: Int?
+                let author: Author?
+            }
+            let data: Data
+        }
+        let threads = try JSONDecoder().decode(Payload.self, from: result.data).data.repository?.pullRequest?.reviewThreads.nodes ?? []
+        var targets = Set<String>()
+        var skipped = 0
+        for ref in refs {
+            let digits = ref.range(of: #"\d+$"#, options: .regularExpression).map { Int(ref[$0]) } ?? nil
+            let thread = threads.first { thread in
+                thread.id == ref || (digits != nil && thread.comments.nodes.contains { $0.databaseId == digits })
+            }
+            guard let thread, thread.comments.nodes.first?.author?.__typename == "Bot" else {
+                skipped += 1
+                continue
+            }
+            if !thread.isResolved { targets.insert(thread.id) }
+        }
+        var resolved = 0
+        for id in targets {
+            let mutation = "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }"
+            if (try? await API.graphql(mutation, variables: ["id": id])) != nil { resolved += 1 } else { skipped += 1 }
+        }
+        return (resolved, skipped)
+    }
+
+    private static func graphqlWithRetry(
+        _ query: String,
+        variables: [String: Any],
+        attempts: Int = 3
+    ) async throws -> (data: Data, warnings: [String]) {
+        var lastError: Error = GitHubError(message: "request failed")
+        for attempt in 0..<attempts {
+            do {
+                return try await API.graphql(query, variables: variables)
+            } catch {
+                lastError = error
+                guard attempt < attempts - 1, isTransient(error) else { throw error }
+                try? await Task.sleep(for: .seconds(pow(2.0, Double(attempt))))
+            }
+        }
+        throw lastError
+    }
+
+    private static func isTransient(_ error: Error) -> Bool {
+        let text = error.localizedDescription.lowercased()
+        return ["502", "503", "504", "timeout", "timed out", "end of json", "connection reset", "bad gateway"]
+            .contains { text.contains($0) }
+    }
+
+    static func friendlyMessage(_ error: Error) -> String {
+        let raw = error.localizedDescription
+        guard isTransient(error) else { return raw }
+        let code = ["504", "503", "502"].first { raw.contains($0) }
+        return code.map { "github was slow to respond (\($0)). retrying on the next refresh" }
+            ?? "github request timed out. retrying on the next refresh"
+    }
+
+    static func rerun(repo: String, targets: [RerunTarget]) async throws {
+        for target in targets {
+            let path: String
+            switch target.kind {
+            case .workflowRun: path = "repos/\(repo)/actions/runs/\(target.id)/rerun-failed-jobs"
+            case .checkRun: path = "repos/\(repo)/check-runs/\(target.id)/rerequest"
+            }
+            _ = try await API.rest("POST", path)
+        }
+    }
+
+    static func checkRuns(repo: String, sha: String, name: String) async -> CheckContext? {
+        var components = URLComponents()
+        components.queryItems = [
+            URLQueryItem(name: "check_name", value: name),
+            URLQueryItem(name: "filter", value: "all"),
+            URLQueryItem(name: "per_page", value: "20"),
+        ]
+        let query = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B") ?? ""
+        guard let data = try? await API.rest("GET", "repos/\(repo)/commits/\(sha)/check-runs?\(query)"),
+              let page = try? JSONDecoder().decode(CheckRunPage.self, from: data)
+        else { return nil }
+
+        let runs = page.check_runs.filter { $0.name == name }
+        guard let latest = runs.max(by: { ($0.started_at ?? "") < ($1.started_at ?? "") }) else {
+            return CheckContext(name: name, status: nil, conclusion: nil, url: nil, runs: 0)
+        }
+        let target = latest.rerunTarget
+        let attempts = target?.kind == .workflowRun
+            ? runs.filter { $0.rerunTarget == target }.count
+            : runs.count
+        return CheckContext(
+            name: name,
+            status: latest.status.uppercased(),
+            conclusion: latest.conclusion?.uppercased(),
+            url: latest.html_url,
+            runs: attempts,
+            rerun: target
+        )
+    }
+
+    struct CheckRunPage: Decodable {
+        struct Run: Decodable {
+            struct App: Decodable { let slug: String? }
+            let id: Int
+            let name: String
+            let status: String
+            let conclusion: String?
+            let started_at: String?
+            let html_url: String?
+            let details_url: String?
+            let app: App?
+
+            var rerunTarget: RerunTarget? {
+                if let started = started_at.flatMap({ ISO8601DateFormatter().date(from: $0) }),
+                   Date().timeIntervalSince(started) > 30 * 24 * 60 * 60 {
+                    return nil
+                }
+                if app?.slug == "github-actions" {
+                    guard let url = details_url ?? html_url,
+                          let range = url.range(of: #"/actions/runs/(\d+)"#, options: .regularExpression),
+                          let id = Int(url[range].filter(\.isNumber))
+                    else { return nil }
+                    return RerunTarget(kind: .workflowRun, id: id)
+                }
+                return RerunTarget(kind: .checkRun, id: id)
+            }
+        }
+        let check_runs: [Run]
+    }
+
+    static func requestCopilotReview(repo: String, number: Int) async throws {
+        _ = try await API.rest(
+            "POST",
+            "repos/\(repo)/pulls/\(number)/requested_reviewers",
+            json: ["reviewers": ["copilot-pull-request-reviewer[bot]"]]
+        )
+    }
+
+    private static func lastCodeChange(on node: Response.Node) -> Date? {
+        let head = node.commits?.nodes.first?.commit.committedDate
+        guard let recent = node.recent?.nodes, !recent.isEmpty else { return head }
+        let real = recent.map(\.commit).filter { !isBranchMerge($0.messageHeadline, parents: $0.parents?.totalCount) }
+        return real.compactMap(\.committedDate).max() ?? (recent.count < 30 ? .distantPast : head)
+    }
+
+    static func isBranchMerge(_ headline: String?, parents: Int?) -> Bool {
+        guard (parents ?? 1) > 1 else { return false }
+        let text = headline ?? ""
+        return text.hasPrefix("Merge branch") || text.hasPrefix("Merge remote-tracking branch")
+    }
+
+    private static func lastFeedback(on node: Response.Node, viewer: String?) -> Date? {
+        func counts(_ author: Response.Author?) -> Bool {
+            guard let author, let login = author.login else { return false }
+            if CopilotReview.isCopilot(login) { return true }
+            guard author.__typename == "User" else { return false }
+            return login.lowercased() != (viewer ?? "").lowercased()
+        }
+
+        let reviewDates = (node.reviews?.nodes ?? [])
+            .filter { review in
+                guard counts(review.author) else { return false }
+                guard CopilotReview.isCopilot(review.author?.login) else { return true }
+                let verdict = CopilotVerdict.parse(state: review.state, body: review.body)
+                return verdict != .approved && verdict != .complete
+            }
+            .compactMap(\.submittedAt)
+        let commentDates = (node.comments?.nodes ?? [])
+            .filter { counts($0.author) }
+            .compactMap(\.createdAt)
+
+        return (reviewDates + commentDates).max()
+    }
+
+    static func shell(_ launchPath: String, _ args: [String]) async throws -> Data {
+        try await run(launchPath, args)
+    }
+
+    private static func run(_ launchPath: String, _ args: [String]) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: launchPath)
+                process.arguments = args
+
+                let out = Pipe()
+                let err = Pipe()
+                process.standardOutput = out
+                process.standardError = err
+
+                do {
+                    try process.run()
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
+
+                let stdout = out.fileHandleForReading.readDataToEndOfFile()
+                let stderr = err.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+
+                if process.terminationStatus != 0 {
+                    let message = String(data: stderr, encoding: .utf8) ?? "exited \(process.terminationStatus)"
+                    continuation.resume(throwing: GitHubError(message: message.trimmingCharacters(in: .whitespacesAndNewlines)))
+                    return
+                }
+                continuation.resume(returning: stdout)
+            }
+        }
+    }
+
+    private struct ChildIssueResponse: Decodable {
+        struct Payload: Decodable {
+            let results: [Response.IssueNode?]
+        }
+        let data: Payload
+    }
+
+    private struct IssueResponse: Decodable {
+        struct Payload: Decodable {
+            let viewer: Response.Viewer?
+            let results: Response.IssueSearch?
+        }
+        let data: Payload
+    }
+
+    struct Response: Decodable {
+        struct FieldError: Decodable {
+            let path: [JSONValue]?
+        }
+        let errors: [FieldError]?
+
+        func isComplete(at index: Int) -> Bool {
+            !(errors ?? []).contains { error in
+                guard let path = error.path, path.count >= 3,
+                      path[0] == .string("results"), path[1] == .string("nodes"),
+                      case .number(let affected) = path[2] else { return true }
+                return affected == Double(index)
+            }
+        }
+
+        struct Payload: Decodable {
+            let viewer: Viewer?
+            let results: Search
+        }
+
+        struct IssueSearch: Decodable {
+            let nodes: [IssueNode]
+            enum CodingKeys: CodingKey { case nodes }
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                nodes = try container.decode([IssueNode?].self, forKey: .nodes).compactMap { $0 }
+            }
+        }
+
+        struct IssueNode: Decodable {
+            struct IssueType: Decodable { let name: String }
+            struct Repo: Decodable {
+                struct Ref: Decodable { let name: String? }
+                let nameWithOwner: String
+                let defaultBranchRef: Ref?
+            }
+            struct Timeline: Decodable {
+                struct Entry: Decodable {
+                    struct Target: Decodable {
+                        let id: String?
+                        let state: String?
+                    }
+                    let subject: Target?
+                    let source: Target?
+                    var pullRequest: Target? { subject ?? source }
+                }
+                let nodes: [Entry]
+            }
+            let id: String?
+            let number: Int?
+            let title: String?
+            let url: String?
+            let updatedAt: Date?
+            let body: String?
+            let issueType: IssueType?
+            let repository: Repo?
+            let comments: Comments?
+            let timelineItems: Timeline?
+            let subIssuesSummary: SubSummary?
+            let subIssues: SubIssues?
+            let parent: Parent?
+            let state: String?
+
+            var isOpen: Bool { (state ?? "OPEN").uppercased() == "OPEN" }
+            final class Parent: Decodable {
+                let id: String?
+                let parent: Parent?
+            }
+
+            var ancestorIDs: [String] {
+                var ids: [String] = []
+                var next = parent
+                while let current = next {
+                    if let id = current.id { ids.append(id) }
+                    next = current.parent
+                }
+                return ids
+            }
+
+            struct SubSummary: Decodable {
+                let total: Int?
+                let completed: Int?
+            }
+
+            struct SubIssues: Decodable {
+                struct Entry: Decodable {
+                    struct CommentCount: Decodable { let totalCount: Int? }
+                    struct Assignees: Decodable {
+                        struct Login: Decodable { let login: String? }
+                        let nodes: [Login]
+                    }
+                    let id: String?
+                    let number: Int?
+                    let title: String?
+                    let state: String?
+                    let stateReason: String?
+                    let assignees: Assignees?
+                    let updatedAt: Date?
+
+                    var notPlanned: Bool { (stateReason ?? "").uppercased() == "NOT_PLANNED" }
+                    let comments: CommentCount?
+                }
+                let nodes: [Entry]
+            }
+
+            var subTaskLines: String {
+                let all = subIssues?.nodes ?? []
+                let entries = all.filter { !$0.notPlanned }
+                guard !entries.isEmpty else { return "" }
+                let rows = entries.map { entry -> String in
+                    let state = (entry.state ?? "").uppercased() == "CLOSED" ? "COMPLETE" : "OPEN"
+                    return "- \(state) #\(entry.number ?? 0) \(entry.title ?? "")"
+                }
+                let complete = all.count >= (subIssuesSummary?.total ?? 0)
+                let total = complete ? entries.count : subIssuesSummary?.total ?? all.count
+                let done = complete
+                    ? entries.filter { ($0.state ?? "").uppercased() == "CLOSED" }.count
+                    : subIssuesSummary?.completed ?? 0
+                return "Sub-tasks (\(done) of \(total) complete):\n" + rows.joined(separator: "\n")
+            }
+
+            var fingerprint: String {
+                let stamp = Int(updatedAt?.timeIntervalSince1970 ?? 0)
+                let done = subIssuesSummary?.completed ?? 0
+                let total = subIssuesSummary?.total ?? 0
+                let open = (subIssues?.nodes ?? [])
+                    .filter { ($0.state ?? "").uppercased() != "CLOSED" }
+                    .compactMap { $0.number.map(String.init) }
+                    .joined(separator: ",")
+                let lastComment = Int((comments?.nodes ?? [])
+                    .compactMap(\.createdAt)
+                    .max()?.timeIntervalSince1970 ?? 0)
+                let subTouched = Int((subIssues?.nodes ?? [])
+                    .compactMap(\.updatedAt)
+                    .max()?.timeIntervalSince1970 ?? 0)
+                let subComments = (subIssues?.nodes ?? [])
+                    .compactMap { $0.comments?.totalCount }
+                    .reduce(0, +)
+                return "\(stamp)|\(done)/\(total)|\(open)|c\(lastComment)|s\(subTouched)|sc\(subComments)"
+            }
+        }
+        struct Viewer: Decodable { let login: String? }
+        struct Search: Decodable {
+            let nodes: [Node?]
+        }
+        struct Node: Decodable {
+            struct Repo: Decodable { let nameWithOwner: String }
+            struct Commits: Decodable {
+                struct Entry: Decodable {
+                    struct Commit: Decodable {
+                        let committedDate: Date?
+                        struct Status: Decodable {
+                            struct Entry: Decodable {
+                                let context: String?
+                                let state: String?
+                                let targetUrl: String?
+                            }
+                            let contexts: [Entry]
+                        }
+                        struct Rollup: Decodable {
+                            struct Contexts: Decodable {
+                                let totalCount: Int?
+                                struct Node: Decodable {
+                                    let name: String?
+                                    let context: String?
+                                    let status: String?
+                                    let conclusion: String?
+                                    let state: String?
+
+                                }
+                                let nodes: [Node]
+                            }
+                            let state: String
+                            let head: Contexts?
+                            let tail: Contexts?
+                        }
+                        @Reported var statusCheckRollup: Rollup?
+                        @Reported var status: Status?
+                    }
+                    let commit: Commit
+                }
+                let nodes: [Entry]
+            }
+            let id: String?
+            let number: Int?
+            let title: String?
+            let url: String?
+            let isDraft: Bool?
+            let updatedAt: Date?
+            let repository: Repo?
+            @Reported var reviewDecision: String?
+            let mergeable: String?
+            let mergeStateStatus: String?
+            let headRefOid: String?
+            let headRefName: String?
+            let isCrossRepository: Bool?
+            let mergeQueueEntry: QueueEntry?
+            let baseRef: BaseRef?
+            let commits: Commits?
+            let recent: Recent?
+            let reviewRequests: ReviewRequests?
+            let reviews: Reviews?
+            let reviewThreads: ReviewThreads?
+            let comments: Comments?
+
+            func reviewState(complete: Bool) -> ReviewState {
+                if let reviewDecision {
+                    switch reviewDecision {
+                    case "APPROVED": return .approved
+                    case "CHANGES_REQUESTED": return .changesRequested
+                    case "REVIEW_REQUIRED": return .reviewRequired
+                    default: return .unknown
+                    }
+                }
+                guard complete, $reviewDecision, let baseRef, baseRef.hasCompleteRules else { return .unknown }
+                if baseRef.branchProtectionRule?.requiresApprovingReviews == true ||
+                    (baseRef.refUpdateRule?.requiredApprovingReviewCount ?? 0) > 0 ||
+                    baseRef.refUpdateRule?.requiresCodeOwnerReviews == true { return .reviewRequired }
+                return .none
+            }
+
+            var hasCompleteChecks: Bool {
+                guard let baseRef, baseRef.hasCompleteRules,
+                      let commit = commits?.nodes.first?.commit,
+                      commit.$status, commit.$statusCheckRollup else { return false }
+                if baseRef.branchProtectionRule?.requiresStatusChecks == true && baseRef.requiredChecks.isEmpty { return false }
+                guard let rollup = commit.statusCheckRollup else { return commit.status == nil }
+                guard let head = rollup.head, let count = head.totalCount, let tail = rollup.tail,
+                      count <= head.nodes.count + tail.nodes.count else { return false }
+                return (head.nodes + tail.nodes).allSatisfy {
+                    ($0.name ?? $0.context)?.isEmpty == false && ($0.status ?? $0.state) != nil
+                }
+            }
+        }
+
+        struct Recent: Decodable {
+            struct Entry: Decodable {
+                struct Commit: Decodable {
+                    struct Parents: Decodable { let totalCount: Int? }
+                    let committedDate: Date?
+                    let messageHeadline: String?
+                    let parents: Parents?
+                }
+                let commit: Commit
+            }
+            let nodes: [Entry]
+        }
+
+        struct QueueEntry: Decodable {
+            let state: String?
+            let position: Int?
+        }
+
+        struct BaseRef: Decodable {
+            struct Protection: Decodable {
+                let requiresApprovingReviews: Bool?
+                let requiresStatusChecks: Bool?
+                @Reported var requiredApprovingReviewCount: Int?
+                let requiresCodeOwnerReviews: Bool?
+                @Reported var requiredStatusCheckContexts: [String]?
+            }
+            let name: String?
+            @Reported var branchProtectionRule: Protection?
+            @Reported var refUpdateRule: Protection?
+
+            var hasCompleteRules: Bool {
+                guard name?.isEmpty == false, $branchProtectionRule, $refUpdateRule else { return false }
+                if let rule = branchProtectionRule,
+                   rule.requiresApprovingReviews == nil || rule.requiresStatusChecks == nil || !rule.$requiredStatusCheckContexts { return false }
+                if let rule = refUpdateRule,
+                   !rule.$requiredApprovingReviewCount || rule.requiresCodeOwnerReviews == nil || !rule.$requiredStatusCheckContexts { return false }
+                return true
+            }
+
+            var requiredChecks: Set<String> {
+                Set(branchProtectionRule?.requiredStatusCheckContexts ?? [])
+                    .union(refUpdateRule?.requiredStatusCheckContexts ?? [])
+            }
+        }
+
+        struct Author: Decodable {
+            let login: String?
+            let __typename: String?
+        }
+
+        struct ReviewRequests: Decodable {
+            struct Entry: Decodable {
+                struct Reviewer: Decodable { let login: String? }
+                let requestedReviewer: Reviewer?
+            }
+            let nodes: [Entry]
+        }
+
+        struct ReviewThreads: Decodable {
+            struct Entry: Decodable {
+                struct First: Decodable {
+                    struct Comment: Decodable {
+                        let author: Author?
+                        let body: String?
+                    }
+                    let nodes: [Comment]
+                    let totalCount: Int?
+                }
+                let isResolved: Bool?
+                let comments: First?
+                let latest: First?
+
+                var awaitsAgent: Bool {
+                    func human(_ author: Author?) -> Bool {
+                        guard let author, author.__typename == "User" else { return false }
+                        return !CopilotReview.isCopilot(author.login)
+                    }
+                    let last = latest?.nodes.first
+                    let reply = (comments?.totalCount ?? 1) > 1
+                    let tagged = reply && (last?.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("(copilot")
+                    return isResolved != true && human(comments?.nodes.first?.author) && human(last?.author) && !tagged
+                }
+            }
+            let nodes: [Entry]
+        }
+
+        struct Reviews: Decodable {
+            struct Entry: Decodable {
+                let state: String?
+                let submittedAt: Date?
+                let body: String?
+                let author: Author?
+            }
+            let nodes: [Entry]
+        }
+
+        struct Comments: Decodable {
+            struct Entry: Decodable {
+                let createdAt: Date?
+                let author: Author?
+            }
+            let nodes: [Entry]
+        }
+        let data: Payload
+    }
+}
