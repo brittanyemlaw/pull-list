@@ -16,14 +16,14 @@ struct CheckLaneImport: Identifiable {
     init(data: Data, destination: URL, plugins: [LaneSpec]) throws {
         self.destination = destination
         incoming = try Self.decode(data, name: "The selected file")
-        try Self.validateForSharing(incoming)
+        guard !incoming.isEmpty else { throw Failure(message: "There are no check lanes to share.") }
+        try Self.validateLinks(incoming)
         original = try Self.read(destination)
         existing = try original.map { try Self.decode($0, name: "Your existing lanes.json") } ?? []
         replaced = Set((existing + plugins).map(\.id)).intersection(incoming.map(\.id))
     }
 
-    private static func validateForSharing(_ lanes: [LaneSpec]) throws {
-        guard !lanes.isEmpty else { throw Failure(message: "There are no check lanes to share.") }
+    private static func validateLinks(_ lanes: [LaneSpec]) throws {
         for lane in lanes {
             if let link = lane.expandLink(repo: "owner/repo", number: 1) {
                 guard let url = URL(string: link), ["http", "https"].contains(url.scheme?.lowercased()),
@@ -69,9 +69,18 @@ struct CheckLaneImport: Identifiable {
         return try encoder.encode(lanes)
     }
 
-    static func export(_ lanes: [LaneSpec], to url: URL) throws {
+    static func validateConfiguration(_ lanes: [LaneSpec]) throws {
         try validate(lanes, name: "Your check lane configuration")
-        try validateForSharing(lanes)
+        try validateLinks(lanes)
+    }
+
+    static func export(_ lanes: [LaneSpec], to url: URL) throws {
+        guard !lanes.isEmpty else { throw Failure(message: "There are no check lanes to share.") }
+        try replace(lanes, at: url)
+    }
+
+    static func replace(_ lanes: [LaneSpec], at url: URL) throws {
+        try validateConfiguration(lanes)
         try encode(lanes).write(to: url, options: .atomic)
     }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-struct WorkflowPreferences: Equatable, Sendable {
+struct WorkflowPreferences: Equatable, Codable, Sendable {
     var requestsCopilot = false
     var rolloutBatching = false
     var groupsEmojiTests = false

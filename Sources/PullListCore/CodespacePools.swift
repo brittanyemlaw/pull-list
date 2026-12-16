@@ -55,15 +55,19 @@ final class CodespacePools {
             }
         }
         do {
-            defaults.set(try JSONEncoder().encode(updated), forKey: Self.key)
-            pools = updated
-            list = []
-            checkedAt = nil
-            snapshots = [:]
-            error = nil
+            store(updated, encoded: try JSONEncoder().encode(updated))
         } catch {
             self.error = "Couldn't save Codespace pools: \(error.localizedDescription)"
         }
+    }
+
+    func store(_ updated: [CodespacePool], encoded: Data) {
+        defaults.set(encoded, forKey: Self.key)
+        pools = updated
+        list = []
+        checkedAt = nil
+        snapshots = [:]
+        error = nil
     }
 
     func discover() async throws {

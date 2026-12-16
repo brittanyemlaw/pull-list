@@ -1786,6 +1786,23 @@ public final class AppState {
         annotations = decoded
     }
 
+    func exportSettings() throws -> Data {
+        try SettingsFile(defaults: .standard, workflow: workflow, pools: codespaces.pools, lanes: lanes).encoded()
+    }
+
+    func importSettings(_ settings: SettingsFile) throws {
+        let localLanes = try settings.restore(defaults: .standard, codespaces: codespaces, lanesURL: lanesURL, installed: installed)
+        autoMode = false
+        WebServer.shared.stop()
+        workflow = settings.workflow
+        redacted = settings.redacted
+        sortMode = settings.sortMode
+        disabledPlugins = Set(settings.disabledPlugins)
+        testsDisabledRepos = Set(settings.testsDisabledRepos.map { $0.lowercased() })
+        userLanes = localLanes
+        Task { await refresh() }
+    }
+
     func previewLanes(_ data: Data) throws -> CheckLaneImport {
         try CheckLaneImport(data: data, destination: lanesURL, plugins: installed.flatMap(\.lanes))
     }

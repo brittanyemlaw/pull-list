@@ -1,7 +1,7 @@
 import Foundation
 
 /// Where an agent job runs.
-enum AgentEnvironment: String, CaseIterable, Identifiable, Sendable {
+enum AgentEnvironment: String, CaseIterable, Identifiable, Codable, Sendable {
     case cloud, app, cli, codespace
 
     var id: String { rawValue }
@@ -143,9 +143,9 @@ enum AgentDispatch {
         AgentJob(kind: kind, environment: environment(for: kind), model: model(for: kind), extraRepos: extraRepos(for: kind, repo: repo))
     }
 
-    static func environment(for kind: AgentKind) -> AgentEnvironment {
-        let saved = UserDefaults.standard.string(forKey: environmentKey(kind)).flatMap(AgentEnvironment.init(rawValue:))
-        let chosen = saved ?? legacyEnvironment(for: kind)
+    static func environment(for kind: AgentKind, defaults: UserDefaults = .standard) -> AgentEnvironment {
+        let saved = defaults.string(forKey: environmentKey(kind)).flatMap(AgentEnvironment.init(rawValue:))
+        let chosen = saved ?? legacyEnvironment(for: kind, defaults: defaults)
         return kind.unsupported(in: chosen) == nil ? chosen : kind.environments.first ?? .cli
     }
 
@@ -185,8 +185,8 @@ enum AgentDispatch {
         }
     }
 
-    private static func legacyEnvironment(for kind: AgentKind) -> AgentEnvironment {
-        let old = AgentEnvironment(rawValue: UserDefaults.standard.string(forKey: legacyLocationKey) ?? "") ?? .cloud
+    private static func legacyEnvironment(for kind: AgentKind, defaults: UserDefaults = .standard) -> AgentEnvironment {
+        let old = AgentEnvironment(rawValue: defaults.string(forKey: legacyLocationKey) ?? "") ?? .cloud
         switch kind {
         case .plan, .build, .adr: return old
         case .autofix, .fixhelp: return old == .cli ? .cli : .cloud

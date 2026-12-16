@@ -634,7 +634,7 @@ public struct Annotation: Codable, Sendable {
     }
 }
 
-enum SortMode: String, CaseIterable, Identifiable {
+enum SortMode: String, CaseIterable, Identifiable, Codable {
     case custom
     case priority
     case repository

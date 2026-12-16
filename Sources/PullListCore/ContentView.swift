@@ -2561,6 +2561,8 @@ struct GeneralSettings: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Divider()
+            SettingsTransferView(state: .shared)
+            Divider()
             Text("General instructions")
                 .font(.headline)
             Text("Added to every agent's prompt, before its own. Use it for standing preferences, like coding conventions or how you want things explained. The same placeholders work here. For instructions loaded into the cloud agent's system prompt instead, add .copilot/copilot-instructions.md to a dotfiles repo and turn it on under Copilot > Cloud in your GitHub settings.")

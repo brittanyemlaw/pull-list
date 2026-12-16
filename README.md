@@ -4,7 +4,7 @@ Pull List is a macOS app for keeping track of your work on GitHub.com. It brings
 
 Each row shows **what needs attention next**. If a required check fails while you're waiting for review, the row offers a rerun. Once CI passes, the review can take its place. You can use the board on its own or let Copilot handle selected steps.
 
-[Get started](#get-started) · [Read the board](#read-the-board) · [Workflow](#workflow) · [Agents](#agents) · [Codespaces](#codespaces) · [Check lanes](#check-lanes) · [Web access](#web-access)
+[Get started](#get-started) · [Read the board](#read-the-board) · [Workflow](#workflow) · [Agents](#agents) · [Codespaces](#codespaces) · [Check lanes](#check-lanes) · [Transfer settings](#transfer-settings) · [Web access](#web-access)
 
 ## Get started
 
@@ -140,6 +140,16 @@ Choose **Settings › Workflow › Import Check Lanes…** and review the previe
 Only `id`, `label`, and `match` are required. Matching is a case-insensitive substring of the check name. `link` is a fallback when the check has no URL. Set `"hidden": true` to exclude a check without showing a separate pill.
 
 **Lanes apply across repositories.** They can change when Pull List shows `ready to ship`, but they don't change GitHub's merge rules.
+
+## Transfer settings
+
+Choose **Settings › General › Export Settings…** to save `pull-list-settings.json`. It includes your prompts, models, agent environments, clone path, repository overrides, workflow preferences, Codespace pools, repository test exclusions, active check lanes, disabled plugins, sort order, and screenshot redaction preference.
+
+On the receiving Mac, choose **Import Settings…**, review the file, then click **Replace Settings**. This replaces the settings above rather than merging them. Empty lists clear previous entries. Export your current setup first if you want a backup.
+
+**Auto and web access are never exported. Import turns both off.** Re-enable them in Workflow and Web if needed. Your local port, paired devices, sign-in, per-item notes, chats, and run history stay on the Mac.
+
+Settings files are plain text. Review prompts, internal links, repository names, and paths before sharing. Only import files you trust: enabled pools allow background Codespace checks, and prompts guide future agent actions. To share just the CI rules, use [Export Check Lanes](#check-lanes) instead.
 
 ## Web access
 
