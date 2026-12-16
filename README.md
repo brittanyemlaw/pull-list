@@ -119,7 +119,9 @@ The **Codespace test** agent runs on your Mac and connects over SSH. Its default
 
 A check lane takes matching checks out of the main CI result. For example, you can show a deployment approval separately from build and test failures.
 
-Save a JSON array like this and share it with your team:
+To share your setup, choose **Settings › Workflow › Export Check Lanes…** and save `check-lanes.json`. The export includes hidden lanes and rules from enabled plugins, with your local overrides applied. Review the file for internal links before sharing it. Recipients can import the rules without installing your plugins.
+
+If you don't have any lanes yet, Export is disabled. You can start by saving a JSON file like this:
 
 ```json
 [

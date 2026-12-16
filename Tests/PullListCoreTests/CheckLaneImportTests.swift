@@ -2,6 +2,31 @@ import Foundation
 import Testing
 @testable import PullListCore
 
+@Test func exportedCheckLanesCanBeImportedWithoutPlugins() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let lanes = [
+        LaneSpec(id: "deploy", label: "Deploy", match: "approval", link: "https://example.com/{repo}/{number}",
+                 passingTint: "teal", passingSymbol: "lock.fill", redact: ["deploy"]),
+        LaneSpec(id: "gate", label: "Gate", match: "waiting", hidden: true)
+    ]
+    try CheckLaneImport.export(lanes, to: file)
+    let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let preview = try CheckLaneImport(data: Data(contentsOf: file), destination: destination, plugins: [])
+    #expect(preview.incoming == lanes)
+    #expect(!FileManager.default.fileExists(atPath: destination.path))
+}
+
+@Test func invalidExportDoesNotReplaceExistingFile() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let original = Data("previous export".utf8)
+    try original.write(to: file)
+    let lane = LaneSpec(id: "gate", label: "Gate", match: "waiting")
+    #expect(throws: CheckLaneImport.Failure.self) { try CheckLaneImport.export([lane, lane], to: file) }
+    #expect(try Data(contentsOf: file) == original)
+}
+
 @Test func firstLaneImportCreatesSettingsOnConfirmationOnly() throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: url) }

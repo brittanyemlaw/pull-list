@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -11,11 +12,16 @@ struct CheckLaneImportView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Check lanes").font(.headline)
-            Text("Show selected checks separately from CI or hide them. Import a JSON file shared by your team.")
+            Text("Share check lanes as JSON. Exports include hidden checks and fallback links from your settings and enabled plugins.")
                 .font(.callout).foregroundStyle(.secondary)
-            Button("Import Check Lanes…") {
-                message = nil
-                choosingFile = true
+            HStack {
+                Button("Import Check Lanes…") {
+                    message = nil
+                    failure = nil
+                    choosingFile = true
+                }
+                Button("Export Check Lanes…", action: exportLanes)
+                    .disabled(state.lanes.isEmpty)
             }
             if let message { Text(message).font(.callout) }
             if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
@@ -25,7 +31,6 @@ struct CheckLaneImportView: View {
                 let url = try result.get()
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                failure = nil
                 preview = try state.previewLanes(Data(contentsOf: url))
             } catch {
                 failure = error.localizedDescription
@@ -69,6 +74,22 @@ struct CheckLaneImportView: View {
             }
             .padding(20)
             .frame(width: 540, height: 440)
+        }
+    }
+
+    private func exportLanes() {
+        message = nil
+        failure = nil
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "check-lanes.json"
+        panel.prompt = "Export"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try CheckLaneImport.export(state.lanes, to: url)
+            message = "Exported check lanes to \(url.lastPathComponent)."
+        } catch {
+            failure = error.localizedDescription
         }
     }
 }

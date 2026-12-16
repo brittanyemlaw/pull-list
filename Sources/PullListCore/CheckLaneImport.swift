@@ -16,8 +16,15 @@ struct CheckLaneImport: Identifiable {
     init(data: Data, destination: URL, plugins: [LaneSpec]) throws {
         self.destination = destination
         incoming = try Self.decode(data, name: "The selected file")
-        guard !incoming.isEmpty else { throw Failure(message: "The selected file contains no check lanes.") }
-        for lane in incoming {
+        try Self.validateForSharing(incoming)
+        original = try Self.read(destination)
+        existing = try original.map { try Self.decode($0, name: "Your existing lanes.json") } ?? []
+        replaced = Set((existing + plugins).map(\.id)).intersection(incoming.map(\.id))
+    }
+
+    private static func validateForSharing(_ lanes: [LaneSpec]) throws {
+        guard !lanes.isEmpty else { throw Failure(message: "There are no check lanes to share.") }
+        for lane in lanes {
             if let link = lane.expandLink(repo: "owner/repo", number: 1) {
                 guard let url = URL(string: link), ["http", "https"].contains(url.scheme?.lowercased()),
                       url.host?.isEmpty == false else {
@@ -25,9 +32,6 @@ struct CheckLaneImport: Identifiable {
                 }
             }
         }
-        original = try Self.read(destination)
-        existing = try original.map { try Self.decode($0, name: "Your existing lanes.json") } ?? []
-        replaced = Set((existing + plugins).map(\.id)).intersection(incoming.map(\.id))
     }
 
     private static func read(_ url: URL) throws -> Data? {
@@ -43,6 +47,11 @@ struct CheckLaneImport: Identifiable {
         catch is DecodingError {
             throw Failure(message: "\(name) must be a JSON array of lanes with an id, label and match.")
         }
+        try validate(lanes, name: name)
+        return lanes
+    }
+
+    private static func validate(_ lanes: [LaneSpec], name: String) throws {
         var ids = Set<String>()
         for lane in lanes {
             guard [lane.id, lane.label, lane.match].allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
@@ -52,7 +61,18 @@ struct CheckLaneImport: Identifiable {
                 throw Failure(message: "\(name) contains more than one lane named \(lane.id).")
             }
         }
-        return lanes
+    }
+
+    private static func encode(_ lanes: [LaneSpec]) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(lanes)
+    }
+
+    static func export(_ lanes: [LaneSpec], to url: URL) throws {
+        try validate(lanes, name: "Your check lane configuration")
+        try validateForSharing(lanes)
+        try encode(lanes).write(to: url, options: .atomic)
     }
 
     func save() throws -> [LaneSpec] {
@@ -63,9 +83,7 @@ struct CheckLaneImport: Identifiable {
         let merged = existing.map { updates[$0.id] ?? $0 } + incoming.filter { lane in
             !existing.contains { $0.id == lane.id }
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try encoder.encode(merged).write(to: destination, options: .atomic)
+        try Self.encode(merged).write(to: destination, options: .atomic)
         return merged
     }
 }
