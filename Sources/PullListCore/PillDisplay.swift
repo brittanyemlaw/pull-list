@@ -212,6 +212,7 @@ extension AppState {
         if let chat = chats[pr.key], chat.isRunning || chat.awaitingDone { return chatPill(pr) }
         if note.workingElsewhere || note.priority == .blocked { return parkedPill(note) }
         if workflow.showsRollout(for: pr, batched: note.batchedForRollout) { return .rollout(batched: note.batchedForRollout) }
+        if hidesIssuePill(pr) { return nil }
         guard let run = agentRuns[pr.key] else {
             return canRunAgent(pr) ? PillDisplay(symbol: "list.bullet.clipboard", text: "plan", tint: .indigo, dashed: true, trailing: "play.fill", perform: .plan) : nil
         }
@@ -239,5 +240,10 @@ extension AppState {
         if minutes < 60 { return "\(minutes)m" }
         let hours = minutes / 60
         return hours < 24 ? "\(hours)h" : "\(hours / 24)d"
+    }
+
+    /// An issue with an open pull request is tracked on that PR's row instead.
+    func hidesIssuePill(_ issue: WorkItem) -> Bool {
+        issue.hasOpenPullRequest == true && agentRuns[issue.key]?.isActive != true
     }
 }

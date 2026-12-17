@@ -589,6 +589,7 @@ struct WorkItemRow: View {
     private var showsIssuePill: Bool {
         if let chat = state.chats[pr.key], chat.isRunning || chat.awaitingDone { return true }
         if parked || state.workflow.showsRollout(for: pr, batched: annotation.batchedForRollout) { return true }
+        if state.hidesIssuePill(pr) { return false }
         if let run = state.agentRuns[pr.key] { return !run.hidesOpenedPRPill }
         return state.canRunAgent(pr) || state.chats[pr.key] != nil
     }

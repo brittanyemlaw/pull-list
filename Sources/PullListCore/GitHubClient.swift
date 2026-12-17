@@ -262,6 +262,7 @@ enum GitHubClient {
                 item.baseRef = node.repository?.defaultBranchRef?.name
                 item.parentID = node.ancestorIDs.first(where: issueIDs.contains)
                 item.hasMergedPullRequest = node.timelineItems?.nodes.contains { $0.pullRequest?.state == "MERGED" }
+                item.hasOpenPullRequest = node.timelineItems?.nodes.contains { $0.pullRequest?.state == "OPEN" }
                 return item
             }
 
