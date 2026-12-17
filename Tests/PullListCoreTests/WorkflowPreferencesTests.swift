@@ -118,3 +118,17 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
     input.workflow.rolloutBatching = true
     #expect(Progression.current(input)?.action == .unbatchForRollout)
 }
+
+@Test func hidesOpenedPRPillWithoutHidingADRsOrActiveBuilds() {
+    var run = AgentRun(phase: .done, kind: .plan, repo: "owner/repo", headRef: "", baseRef: "trunk",
+                       prompt: "", startedAt: .now, updatedAt: .now,
+                       buildTaskURL: "https://github.com/owner/repo/pull/42", buildStartedAt: .now)
+    #expect(run.hidesOpenedPRPill)
+
+    run.pathOverride = .adr
+    #expect(!run.hidesOpenedPRPill)
+
+    run.pathOverride = .build
+    run.buildTaskURL = "https://github.com/owner/repo/agents/tasks/42"
+    #expect(!run.hidesOpenedPRPill)
+}

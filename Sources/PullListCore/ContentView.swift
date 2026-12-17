@@ -560,6 +560,9 @@ struct WorkItemRow: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(pr.url, forType: .string)
             }
+            if state.agentRuns[pr.key]?.hidesOpenedPRPill == true {
+                Button("Open Pull Request") { state.openBuildTask(pr) }
+            }
             agentMenuItems
         }
     }
@@ -584,8 +587,10 @@ struct WorkItemRow: View {
     }
 
     private var showsIssuePill: Bool {
-        state.workflow.showsRollout(for: pr, batched: annotation.batchedForRollout)
-            || state.canRunAgent(pr) || state.agentRuns[pr.key] != nil || parked || state.chats[pr.key] != nil
+        if let chat = state.chats[pr.key], chat.isRunning || chat.awaitingDone { return true }
+        if parked || state.workflow.showsRollout(for: pr, batched: annotation.batchedForRollout) { return true }
+        if let run = state.agentRuns[pr.key] { return !run.hidesOpenedPRPill }
+        return state.canRunAgent(pr) || state.chats[pr.key] != nil
     }
 
     private var issueColumn: some View {
@@ -1048,6 +1053,8 @@ struct WorkItemRow: View {
                 .frame(width: agentWidth(run), alignment: .leading)
             }
             .buttonStyle(.plain)
+        case .done where run.hidesOpenedPRPill:
+            EmptyView()
         case .done where run.kind == .plan && state.showsBuild(pr):
             buildChip(run)
         case .done where run.kind == .plan:
@@ -1096,9 +1103,9 @@ struct WorkItemRow: View {
                 Button { state.startBuild(pr) } label: {
                     StatusChip(symbol: "exclamationmark.octagon.fill", text: path.failed, tint: .red, width: ChipMetrics.plan, trailing: "arrow.clockwise", dashed: true)
                 }
-            } else if let link = run.buildTaskURL, link.contains("/pull/") {
+            } else if path == .adr, run.buildTaskURL?.contains("/pull/") == true {
                 Button { state.openBuildTask(pr) } label: {
-                    StatusChip(symbol: "checkmark.circle.fill", text: path.opened, tint: .green, width: ChipMetrics.plan, trailing: "arrow.up.forward.app")
+                    StatusChip(symbol: "checkmark.circle.fill", text: "ADR opened", tint: .green, width: ChipMetrics.plan, trailing: "arrow.up.forward.app")
                 }
             } else if run.buildTaskURL != nil {
                 Button { state.openBuildTask(pr) } label: {

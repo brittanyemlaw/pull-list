@@ -222,7 +222,10 @@ extension AppState {
         case .done:
             let path = run.path
             if run.buildError != nil, canBuild(pr) { return PillDisplay(symbol: "exclamationmark.octagon.fill", text: path.failed, tint: .red, dashed: true, trailing: "arrow.clockwise", perform: .build) }
-            if let link = run.buildTaskURL, link.contains("/pull/") { return PillDisplay(symbol: "checkmark.circle.fill", text: path.opened, tint: .green, trailing: "arrow.up.forward.app") }
+            if run.hidesOpenedPRPill { return nil }
+            if path == .adr, run.buildTaskURL?.contains("/pull/") == true {
+                return PillDisplay(symbol: "checkmark.circle.fill", text: "ADR opened", tint: .green, trailing: "arrow.up.forward.app")
+            }
             if run.buildStartedAt != nil, run.buildError == nil { return PillDisplay(symbol: path.runningSymbol, text: path.running, tint: .indigo, work: .build) }
             if canBuild(pr) { return PillDisplay(symbol: path.symbol, text: path.start, tint: .green, dashed: true, trailing: "play.fill", perform: .build) }
             let status = run.planStatus ?? .needsWork
