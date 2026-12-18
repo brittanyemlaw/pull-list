@@ -21,7 +21,9 @@ The board works without Copilot, Codespaces, the GitHub CLI, or local clones of 
 
 ## Read the board
 
-Click a title to open it on GitHub. Right-click a row for actions specific to that PR or issue.
+Number badges are lightly tinted blue for issues and purple for PRs. Click a title to open it on GitHub. Right-click a row for actions specific to that PR or issue.
+
+Click **+** in the Mac app to create an issue in any GitHub.com repository where you can file issues. Enter `owner/repo`, a title, and an optional description. **Assign to me** is checked by default. The popup links to the new issue even if GitHub doesn't allow self-assignment.
 
 The **main pill** shows the current step. A smaller pill can show work running alongside it, such as `testing` while a PR is waiting for review. [Check lanes](#check-lanes) appear separately when there's room.
 
@@ -41,11 +43,11 @@ Pull List checks branch protection and repository rules to identify required CI.
 ### Organize your work
 
 - **Find a row.** Press `⌘F` and enter a title, `#42`, or `owner/repo#42`. Search reveals matches inside collapsed groups. Press `Esc` to clear it.
-- **Expand an issue.** See linked PRs already on the board and open sub-issues assigned to you or unassigned. Collapsing a group doesn't pause automation.
+- **Expand an issue.** See linked PRs already on the board and open sub-issues assigned to you or unassigned. Once a PR opens, follow its progress on the PR row instead of a `PR opened` pill. Collapsing a group doesn't pause automation.
 - **Set your own order.** Add emoji, set priorities, or drag rows to switch to manual sorting. You can also sort by priority, repository, or last update.
 - **Quiet a row.** The hammer marks it as yours until the next push. **Working Elsewhere** stays on across pushes. **Blocked** also moves the row down in priority. Blocked and Working Elsewhere rows are dimmed and skipped by Auto.
 
-The board refreshes every minute unless GitHub's rate limit is low. Press `⌘R` to refresh manually. Each refresh searches for up to 30 authored PRs, 15 assigned PRs, and 30 assigned issues, excluding archived repositories.
+The board refreshes every two minutes unless GitHub's rate limit is low. Press `⌘R` to refresh manually. Each refresh searches for up to 30 authored PRs, 15 assigned PRs, and 30 assigned issues, excluding archived repositories.
 
 ## Workflow
 
@@ -110,6 +112,8 @@ New installations have no pools. A pool tells Pull List **which work it covers**
 5. Click **Verify** to check access and tools on running Codespaces without starting stopped ones. Save the pool and choose the Codespace environment for any agents you want to run there.
 
 **Agents always have a reserved Codespace.** Tests can't use it, even through another pool. You need at least two Codespaces to run both roles. A tests-only pool doesn't reserve one. Enabled pools allow background discovery and read-only checks of Pull List's test worktrees. Jobs can start stopped Codespaces and incur charges.
+
+Before launching an agent, Pull List checks for 10 GiB of free space in the Codespace's `/workspaces` volume. If space is low and no Pull List agent is running there, it can remove clean worktrees at least an hour old from both its current and legacy storage directories. Plan and autofix worktrees must still be at their original checkout on a remote-tracking branch. Build worktrees can be removed when their commits are still on the local build branch, which Pull List keeps. It leaves worktrees with local changes or ignored files, chat and test worktrees, and other checkouts alone. If there's still too little space, the launch reports how much is free.
 
 The **Codespace test** agent runs on your Mac and connects over SSH. Its default prompt compares the PR's base and head in isolated worktrees. It asks for evidence appropriate to the change, such as CLI output, API responses, or before-and-after screenshots. For visual changes it can update the PR's screenshots section. Right-click a PR to see results, retry, skip the test, or turn testing off for that repository.
 

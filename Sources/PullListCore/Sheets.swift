@@ -1,5 +1,84 @@
 import SwiftUI
 
+struct NewIssueSheet: View {
+    let state: AppState
+    @Environment(\.dismiss) private var dismiss
+    @State private var repository = ""
+    @State private var title = ""
+    @State private var description = ""
+    @State private var assignToMe = true
+    @State private var submitting = false
+    @State private var errorMessage: String?
+    @State private var created: GitHubClient.CreatedIssue?
+
+    private var draft: GitHubClient.NewIssue? {
+        GitHubClient.NewIssue(repository: repository, title: title, body: description, assignToMe: assignToMe)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let created {
+                Text("Issue created").font(.title2.weight(.semibold))
+                Link(created.reference, destination: created.url)
+                if assignToMe && !created.assignedToMe {
+                    Text("GitHub didn't assign this issue to you, so it may not appear on your board.")
+                        .foregroundStyle(.orange)
+                }
+                HStack {
+                    Spacer()
+                    Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                }
+            } else {
+                Text("New Issue").font(.title2.weight(.semibold))
+                TextField("Repository (owner/repo)", text: $repository)
+                TextField("Title", text: $title)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Description (optional)").foregroundStyle(.secondary)
+                    TextEditor(text: $description)
+                        .accessibilityLabel("Description")
+                        .frame(height: 110)
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.3)))
+                }
+                Toggle("Assign to me", isOn: $assignToMe)
+                if let errorMessage {
+                    Text(errorMessage).foregroundStyle(.red).textSelection(.enabled)
+                }
+                HStack {
+                    if submitting { ProgressView().controlSize(.small) }
+                    Spacer()
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Create Issue") {
+                        guard let draft, !submitting else { return }
+                        submitting = true
+                        Task { await submit(draft) }
+                    }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(draft == nil || !state.signedIn)
+                }
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+        .padding(20)
+        .frame(width: 420)
+        .disabled(submitting)
+        .interactiveDismissDisabled(submitting)
+    }
+
+    private func submit(_ draft: GitHubClient.NewIssue) async {
+        errorMessage = nil
+        defer { submitting = false }
+        do {
+            created = try await GitHubClient.createIssue(draft)
+            Task { await state.refresh() }
+        } catch is SignedOut {
+            state.signOut()
+            errorMessage = "Sign in to GitHub again to create an issue."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
 enum DetailSheet: String, Sendable, Codable, CaseIterable {
     case agent, test, chat, notes, askAutofix
 

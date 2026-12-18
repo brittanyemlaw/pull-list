@@ -1707,7 +1707,9 @@ public final class AppState {
         return true
     }
 
-    func autoRefresh(every seconds: UInt64 = 60) async {
+    nonisolated static let boardRefreshSeconds: UInt64 = 120
+
+    func autoRefresh(every seconds: UInt64 = AppState.boardRefreshSeconds) async {
         await codespaces.migrateLegacyPool()
         WebServer.shared.startIfEnabled()
         pollAgents()

@@ -109,6 +109,7 @@ final class CodespacePools {
                 _ = await previous.result
             }
             try CodespaceRunner.ensureStarted(selected)
+            try CodespaceRunner.ensureDiskSpace(in: selected.name)
             try await operation(selected.name)
         }
         preparing[selected.name] = task

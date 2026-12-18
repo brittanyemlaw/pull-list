@@ -153,7 +153,6 @@ enum PlanPath: String, Codable, Sendable {
     var running: String { self == .adr ? "drafting ADR" : "building" }
     var starting: String { self == .adr ? "ADR starting" : "build starting" }
     var failed: String { self == .adr ? "ADR failed" : "build failed" }
-    var opened: String { self == .adr ? "ADR opened" : "PR opened" }
     var label: String { self == .adr ? "ADR" : rawValue.capitalized }
 }
 
@@ -252,6 +251,12 @@ struct AgentRun: Codable, Hashable, Sendable {
     }
 
     var path: PlanPath { pathOverride ?? plannedPath }
+
+    var hidesOpenedPRPill: Bool {
+        kind == .plan && phase == .done && buildError == nil
+            && buildTaskURL?.contains("/pull/") == true && path != .adr
+    }
+
     var error: String?
 
     var needsApproval: Bool?
