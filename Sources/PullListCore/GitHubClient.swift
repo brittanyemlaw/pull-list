@@ -691,6 +691,57 @@ enum GitHubClient {
         let check_runs: [Run]
     }
 
+    struct NewIssue: Sendable {
+        let repository: String
+        let title: String
+        let body: String
+        let assignToMe: Bool
+
+        init?(repository: String, title: String, body: String, assignToMe: Bool) {
+            let repository = repository.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard RepositoryScope(repository: repository) != nil, !title.isEmpty else { return nil }
+            self.repository = repository
+            self.title = title
+            self.body = body
+            self.assignToMe = assignToMe
+        }
+    }
+
+    struct CreatedIssue: Sendable {
+        let reference: String
+        let url: URL
+        let assignedToMe: Bool
+
+        init(data: Data, repository: String, login: String?) throws {
+            struct Response: Decodable {
+                struct Assignee: Decodable { let login: String }
+                let number: Int
+                let html_url: URL
+                let assignees: [Assignee]
+            }
+            guard let response = try? JSONDecoder().decode(Response.self, from: data) else {
+                throw GitHubError(message: "GitHub accepted the request but didn't return issue details. Check the repository before trying again.")
+            }
+            reference = "\(repository)#\(response.number)"
+            url = response.html_url
+            assignedToMe = response.assignees.contains { $0.login == login }
+        }
+    }
+
+    static func createIssue(_ issue: NewIssue) async throws -> CreatedIssue {
+        guard let token = Auth.token() else { throw SignedOut() }
+        var fields: [String: Any] = ["title": issue.title, "body": issue.body]
+        let login = issue.assignToMe ? try await Auth.validate(token) : nil
+        if let login { fields["assignees"] = [login] }
+        do {
+            let data = try await API.rest("POST", "repos/\(issue.repository)/issues", json: fields, token: token)
+            return try CreatedIssue(data: data, repository: issue.repository, login: login)
+        } catch where (error as NSError).domain == NSURLErrorDomain {
+            throw GitHubError(message: "\(error.localizedDescription) Check the repository before trying again; GitHub may have created the issue.")
+        }
+    }
+
     static func requestCopilotReview(repo: String, number: Int) async throws {
         _ = try await API.rest(
             "POST",

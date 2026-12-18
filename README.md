@@ -23,6 +23,8 @@ The board works without Copilot, Codespaces, the GitHub CLI, or local clones of 
 
 Number badges are lightly tinted blue for issues and purple for PRs. Click a title to open it on GitHub. Right-click a row for actions specific to that PR or issue.
 
+Click **+** in the Mac app to create an issue in any GitHub.com repository where you can file issues. Enter `owner/repo`, a title, and an optional description. **Assign to me** is checked by default. The popup links to the new issue even if GitHub doesn't allow self-assignment.
+
 The **main pill** shows the current step. A smaller pill can show work running alongside it, such as `testing` while a PR is waiting for review. [Check lanes](#check-lanes) appear separately when there's room.
 
 An accent bar marks rows that need you. The badge beside the PR number shows conflicts, readiness, or merge queue status.

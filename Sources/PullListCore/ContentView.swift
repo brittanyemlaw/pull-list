@@ -5,6 +5,7 @@ let defaultEmoji = ["🔥", "🧪", "🐛", "🧹", "🚀", "📊", "🔐", "�
 struct ContentView: View {
     @State private var state = AppState.shared
     @State private var showingPlugins = false
+    @State private var showingNewIssue = false
     @State private var listWidth: CGFloat = .infinity
     @State private var search = ""
     @State private var collapsed = Set(UserDefaults.standard.stringArray(forKey: "collapsedIssues") ?? [])
@@ -90,6 +91,17 @@ struct ContentView: View {
 
             ForEach(Array(state.plugins.enumerated()), id: \.offset) { _, plugin in
                 if let item = plugin.toolbar() { item }
+            }
+
+            Button {
+                showingNewIssue = true
+            } label: {
+                Label("New Issue", systemImage: "plus").labelStyle(.iconOnly)
+            }
+            .help("New Issue")
+            .disabled(!state.signedIn)
+            .sheet(isPresented: $showingNewIssue) {
+                NewIssueSheet(state: state)
             }
 
             Button {
