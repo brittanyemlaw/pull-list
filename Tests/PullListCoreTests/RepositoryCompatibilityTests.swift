@@ -63,7 +63,7 @@ private func pull(
 
 @Test func graphqlNullIsDifferentFromMissingOrErroredFields() throws {
     let json = """
-    {"data":{"results":{"nodes":[null,
+    {"data":{"results":{"pageInfo":{"hasNextPage":false},"nodes":[null,
       {"baseRef":{"name":"trunk","branchProtectionRule":null,"refUpdateRule":null},"reviewDecision":null,
        "commits":{"nodes":[{"commit":{"status":null,"statusCheckRollup":null}}]}},
       {"baseRef":{"name":"trunk","branchProtectionRule":null,"refUpdateRule":null},
@@ -85,6 +85,46 @@ private func pull(
     #expect(errored.reviewState(complete: response.isComplete(at: 3)) == .unknown)
     let protected = try #require(nodes[4])
     #expect(protected.reviewState(complete: response.isComplete(at: 4)) == .reviewRequired)
+}
+
+@Test func pullSearchFollowsCursorsAndKeepsErrorsOnTheirPage() async throws {
+    var sizes: [Int] = []
+    let result = try await GitHubClient.search(filter: "author:@me", limit: 7) { _, variables in
+        sizes.append(try #require(variables["first"] as? Int))
+        if sizes.count == 1 {
+            #expect(variables["after"] == nil)
+            return (Data(#"{"data":{"results":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[{},{},{},{},{}]}}}"#.utf8), [])
+        }
+        #expect(variables["after"] as? String == "next")
+        let json = """
+        {"data":{"results":{"pageInfo":{"hasNextPage":false},"nodes":[{"number":6}]}},
+         "errors":[{"path":["results","nodes",0,"reviewDecision"]}]}
+        """
+        return (Data(json.utf8), ["missing review"])
+    }
+    #expect(sizes == [5, 2])
+    #expect(result.warnings == ["missing review"])
+    let first = try #require(result.pages.first)
+    let last = try #require(result.pages.last)
+    #expect(first.isComplete(at: 0))
+    #expect(!last.isComplete(at: 0))
+    #expect(last.data.results.nodes.compactMap { $0?.number } == [6])
+}
+
+@Test func pullSearchStopsAtTheBoardLimitEvenWhenMorePagesExist() async throws {
+    let result = try await GitHubClient.search(filter: "assignee:@me", limit: 5) { _, _ in
+        (Data(#"{"data":{"results":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[{},{},{},{},{}]}}}"#.utf8), [])
+    }
+    #expect(result.pages.count == 1)
+    #expect(result.warnings == ["only the first 5 results for assignee:@me are shown"])
+}
+
+@Test func pullSearchRejectsAnIncompleteBoardWhenPaginationStalls() async {
+    await #expect(throws: GitHubError.self) {
+        try await GitHubClient.search(filter: "author:@me", limit: 15) { _, _ in
+            (Data(#"{"data":{"results":{"pageInfo":{"hasNextPage":true,"endCursor":"same"},"nodes":[{}]}}}"#.utf8), [])
+        }
+    }
 }
 
 @Test func emptyCIRequiresCompleteRulesAndChecks() {

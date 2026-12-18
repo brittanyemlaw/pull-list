@@ -72,9 +72,12 @@ enum GitHubClient {
     """
 
     private static let query = """
-    query($q: String!, $first: Int!) {
+    query($q: String!, $first: Int!, $after: String) {
       viewer { login }
-      results: search(query: $q, type: ISSUE, first: $first) { nodes { ...prFields } }
+      results: search(query: $q, type: ISSUE, first: $first, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { ...prFields }
+      }
     }
     fragment prFields on PullRequest {
       id
@@ -136,15 +139,15 @@ enum GitHubClient {
     }
 
     static func fetch(lanes: [LaneSpec] = [], hiddenIssueTypes: Set<String> = []) async throws -> Fetched {
-        async let authoredTask = search(query: query, filter: "is:open is:pr archived:false author:@me", first: 30)
-        async let assignedTask = search(query: query, filter: "is:open is:pr archived:false assignee:@me", first: 15)
+        async let authoredTask = search(filter: "is:open is:pr archived:false author:@me", limit: 30)
+        async let assignedTask = search(filter: "is:open is:pr archived:false assignee:@me", limit: 15)
         async let issueTask = issueSearch(filter: "is:open is:issue archived:false assignee:@me")
 
         let authored = try await authoredTask
         let assigned = try await assignedTask
         let issueResponse = try await issueTask
 
-        let viewer = authored.data.data.viewer?.login ?? issueResponse.data.data.viewer?.login
+        let viewer = authored.pages.first?.data.viewer?.login ?? issueResponse.data.data.viewer?.login
         var byID: [String: Partial] = [:]
 
         func absorb(_ response: Response, as relation: Relation) {
@@ -224,8 +227,8 @@ enum GitHubClient {
             }
         }
 
-        absorb(authored.data, as: .authored)
-        absorb(assigned.data, as: .assigned)
+        for page in authored.pages { absorb(page, as: .authored) }
+        for page in assigned.pages { absorb(page, as: .assigned) }
 
         let gaps = Set(byID.values.compactMap(\.rulesetKey))
         let ruleset = await rulesetChecks(for: gaps)
@@ -463,16 +466,39 @@ enum GitHubClient {
         }
     }
 
-    private static func search(query: String, filter: String, first: Int) async throws -> (data: Response, warnings: [String]) {
-        let result = try await graphqlWithRetry(query, variables: ["q": filter, "first": first])
+    static func search(
+        filter: String, limit: Int,
+        request: (String, [String: Any]) async throws -> (data: Data, warnings: [String]) = {
+            try await graphqlWithRetry($0, variables: $1)
+        }
+    ) async throws -> (pages: [Response], warnings: [String]) {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let response = try decoder.decode(Response.self, from: result.data)
-        var warnings = result.warnings
-        if response.data.results.nodes.count >= first {
-            warnings.append("only the first \(first) results for \(filter) are shown")
+        var pages: [Response] = []
+        var warnings: [String] = []
+        var remaining = limit
+        var after: String?
+        while remaining > 0 {
+            // Fetching checks and review threads for a full board can exceed GitHub's query timeout.
+            var variables: [String: Any] = ["q": filter, "first": min(5, remaining)]
+            variables["after"] = after
+            let result = try await request(query, variables)
+            let page = try decoder.decode(Response.self, from: result.data)
+            pages.append(page)
+            warnings += result.warnings
+            let results = page.data.results
+            remaining -= results.nodes.count
+            guard results.pageInfo.hasNextPage else { break }
+            if remaining <= 0 {
+                warnings.append("only the first \(limit) results for \(filter) are shown")
+                break
+            }
+            guard !results.nodes.isEmpty, let cursor = results.pageInfo.endCursor, !cursor.isEmpty, cursor != after else {
+                throw GitHubError(message: "github couldn't load the next page of pull requests")
+            }
+            after = cursor
         }
-        return (response, warnings)
+        return (pages, warnings)
     }
 
     private static func childIDs(_ assigned: [Response.IssueNode], viewer: String?) -> [String] {
@@ -981,6 +1007,11 @@ enum GitHubClient {
         }
         struct Viewer: Decodable { let login: String? }
         struct Search: Decodable {
+            struct PageInfo: Decodable {
+                let hasNextPage: Bool
+                let endCursor: String?
+            }
+            let pageInfo: PageInfo
             let nodes: [Node?]
         }
         struct Node: Decodable {
