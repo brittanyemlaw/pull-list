@@ -15,7 +15,8 @@ public struct PullListWindow: Scene {
 
     public var body: some Scene {
         WindowGroup("Pull List") {
-            ContentView()
+            ContentView(state: .shared, collapsed: Set(UserDefaults.standard.stringArray(forKey: "collapsedIssues") ?? []))
+                .task { await AppState.shared.autoRefresh() }
         }
         .defaultSize(width: 1440, height: 620)
         .commands { PullListCommands(state: AppState.shared) }

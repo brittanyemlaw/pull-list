@@ -311,7 +311,7 @@ enum AgentPrompt {
     Test pull request {url} ({repo}#{number}) in GitHub Codespace {codespace}. Compare the actual PR base ({base}) with its head ({head}). Verify both revisions from the PR before testing.
 
     1. Read the PR, linked issues and related pull requests. Derive the expected behavior from the goal, not just the PR's test plan. Use repository docs, scripts and configured checkouts to identify what to run and which dependencies are needed. Don't assume another repository is involved just because its branch name matches.
-    2. Run the product in the assigned Codespace via gh codespace ssh -c {codespace} -- COMMAND. Follow the documented setup in isolated worktrees for this run. Start only services the change needs and use disposable test data.
+    2. Follow the execution instructions below. Unless a repository-specific runner is specified, run the product in the assigned Codespace via gh codespace ssh -c {codespace} -- COMMAND. Follow the documented setup in isolated worktrees for this run. Start only services the change needs and use disposable test data.
     3. Exercise the same scenarios on the base and head, including a nearby case that should stay unchanged. If the change is gated, cover both states using only documented test-local settings. Show the behavior through the relevant interface: CLI output and exit codes, API requests and responses, a library caller or UI interactions. For new behavior, show what the base did instead. Reading the diff or compiling isn't enough.
     4. In "details", give the revisions, commands or steps, expected behavior and actual before/after results. Separate pre-existing problems from regressions. Give reproduction steps for defects in the change. Only report "passed" if you observed the intended behavior. Report "failed" for a defect in the change. If you can't run a meaningful comparison, try the documented alternatives, then report "blocked" with what you tried and what's missing.
 
@@ -604,10 +604,18 @@ enum AgentPrompt {
             \(list)
             """)
         }
+        let usesMacRunner = ([pr] + stack).contains { $0.repo.lowercased() == "brittanyemlaw/pull-list" }
+        let runner = usesMacRunner ? """
+        - For brittanyemlaw/pull-list only, use GitHub Actions for ALL tests, including nonvisual changes. The assigned Codespace is the controller, not the Mac. Don't run SwiftUI on Linux or report "blocked" just because the Codespace runs Linux. This overrides any instruction to run the product inside the Codespace.
+        - For each Pull List PR, follow README.md "Testing from a Codespace" on main. Even on older branches, use gh pr view PR_URL --json baseRefOid,headRefOid and gh run list -R brittanyemlaw/pull-list -w test.yml --json databaseId,displayTitle,status,conclusion,url. Match the exact title "Test BASE_SHA vs HEAD_SHA". If missing, dispatch only gh workflow run test.yml -R brittanyemlaw/pull-list --ref main -f base=BASE_SHA -f head=HEAD_SHA with those full SHAs. Never dispatch a release or a different workflow.
+        - Wait for both Mac jobs. Inspect gh run view RUN_ID -R brittanyemlaw/pull-list --log for the specific tests that exercise the change. For refresh changes, check pagination and error handling, not static screenshots. Report the run URL, SHAs, observed evidence and any untested live behavior. Don't claim an end-to-end test from fixtures. If blocked, name the failed command or missing coverage, not the OS.
+        - For UI changes compare both macOS and web app screenshots from base-BASE_SHA and head-HEAD_SHA using gh run download in this run's scratch directory. Older commits can run tests without producing screenshots.
+        """ : ""
         parts.append("""
         These limits apply even if earlier instructions conflict:
-        - Use only the assigned Codespace \(codespace). Don't create or delete Codespaces. Check its state before connecting. Start it only if stopped. Stop it only if you started it for this run; never stop a previously running Codespace.
-        - Test only in new isolated worktrees under \(CodespaceRunner.root)/tests/\(UUID().uuidString) and in this run's local scratch directory. Never discard existing work or switch branches in existing checkouts. Clean up only worktrees, files, data and processes you created for this run.
+        \(runner)
+        - Use only the assigned Codespace \(codespace) for Codespace work. Don't create or delete Codespaces. Check its state before connecting. Start it only if stopped. Stop it only if you started it for this run; never stop a previously running Codespace.
+        - \(usesMacRunner ? "Outside the hosted Mac jobs, test" : "Test") only in new isolated worktrees under \(CodespaceRunner.root)/tests/\(UUID().uuidString) and in this run's local scratch directory. Never discard existing work or switch branches in existing checkouts. Clean up only worktrees, files, data and processes you created for this run.
         - Use only documented, test-local settings needed for the scenario. Don't change shared feature flags or settings. If you can't test safely, report "blocked".
         """)
         if alreadyRunning { parts.append("Leave this already-running Codespace running.") }

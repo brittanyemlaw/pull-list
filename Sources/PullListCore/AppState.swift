@@ -37,13 +37,13 @@ public final class AppState {
     var recentEmoji: [String] = []
     var requestingCopilot: Set<String> = []
     var rerunningChecks: Set<String> = []
-    var signedIn = Auth.token() != nil
+    var signedIn: Bool
     var agentRuns: [String: AgentRun] = [:]
     var codespaceTests: [String: CodespaceTest] = [:]
     var chats: [String: ChatThread] = [:]
     var sheet: SheetRequest?
-    let codespaces = CodespacePools()
-    private var testedOn: [String: String] = UserDefaults.standard.dictionary(forKey: "testedOn") as? [String: String] ?? [:]
+    let codespaces: CodespacePools
+    private var testedOn: [String: String] = [:]
     private var copilotRequestedAt: [String: Date] = [:]
     private var remoteSyncedAt: [String: Date] = [:]
     private let chatStore = ChatStore()
@@ -67,13 +67,26 @@ public final class AppState {
     private let cacheURL: URL
     private let lanesURL: URL
 
-    init() {
-        let base = Storage.directory
-        workflow = WorkflowPreferences.load(defaults: .standard, directory: base)
-        AgentDispatch.migrate()
+    init(previewItems: [WorkItem]? = nil) {
+        let base = previewItems == nil ? Storage.directory
+            : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         storeURL = base.appendingPathComponent("annotations.json")
         cacheURL = base.appendingPathComponent("pull-requests.json")
         lanesURL = base.appendingPathComponent("lanes.json")
+
+        if let previewItems {
+            signedIn = true
+            workflow = WorkflowPreferences()
+            codespaces = CodespacePools(loadSaved: false)
+            pullRequests = previewItems
+            return
+        }
+
+        signedIn = Auth.token() != nil
+        codespaces = CodespacePools()
+        testedOn = UserDefaults.standard.dictionary(forKey: "testedOn") as? [String: String] ?? [:]
+        workflow = WorkflowPreferences.load(defaults: .standard, directory: base)
+        AgentDispatch.migrate()
 
         if let raw = UserDefaults.standard.string(forKey: "sortMode"),
            let mode = SortMode(rawValue: raw) {

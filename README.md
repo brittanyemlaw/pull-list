@@ -2,9 +2,11 @@
 
 Pull List is a macOS app for keeping track of your work on GitHub.com. It brings together open pull requests you authored, pull requests assigned to you, and your assigned issues across repositories and organizations.
 
+**Testing a Pull List PR from Linux?** [Run the tests on GitHub-hosted Macs](#testing-from-a-codespace). This applies to every change, not only UI work. The Codespace controls the run; it doesn't need to run SwiftUI.
+
 Each row shows **what needs attention next**. If a required check fails while you're waiting for review, the row offers a rerun. Once CI passes, the review can take its place. You can use the board on its own or let Copilot handle selected steps.
 
-[Get started](#get-started) · [Read the board](#read-the-board) · [Workflow](#workflow) · [Agents](#agents) · [Codespaces](#codespaces) · [Check lanes](#check-lanes) · [Transfer settings](#transfer-settings) · [Web access](#web-access)
+[Get started](#get-started) · [Read the board](#read-the-board) · [Workflow](#workflow) · [Agents](#agents) · [Codespaces](#codespaces) · [Check lanes](#check-lanes) · [Transfer settings](#transfer-settings) · [Web access](#web-access) · [Testing from a Codespace](#testing-from-a-codespace)
 
 ## Get started
 
@@ -181,6 +183,70 @@ Use **Developer › Redact for Screenshots** (`⌘⇧H`) to hide repository name
 | `swift Icon/draw-icon.swift Icon/icon-1024.png` | Regenerate the app icon. |
 
 The build script uses a signing certificate named `Pull List Local Signing` if available. Set `PULL_LIST_SIGN_IDENTITY` to use a different certificate. Otherwise it signs ad hoc, which can cause repeated Keychain prompts after rebuilds.
+
+### Testing from a Codespace
+
+**Agents: use [Test Pull List](.github/workflows/test.yml) before reporting a platform blocker.** Don't try to build SwiftUI in Linux. The workflow runs `swift test` on GitHub-hosted Macs for the exact PR base and head, not the simulated merge. Use the instructions on `main` if a branch predates this workflow.
+
+From the Codespace or the test agent's scratch directory, find the automatic run for the current pair of commits:
+
+```sh
+export GH_REPO=brittanyemlaw/pull-list
+pr=123 # Replace with the PR number
+read -r base head < <(gh pr view "$pr" --json baseRefOid,headRefOid --jq '[.baseRefOid,.headRefOid] | @tsv')
+gh run list -w test.yml --json databaseId,displayTitle,status,conclusion,url \
+  --jq ".[] | select(.displayTitle == \"Test $base vs $head\")"
+```
+
+If there's no match or required artifacts expired, run `gh workflow run test.yml --ref main -f base="$base" -f head="$head"` once. Use the ID in the returned URL or repeat the lookup. Dispatch requires the workflow on `main` and Actions write access. If unavailable, report the command and error. Don't substitute another revision or dispatch a release.
+
+```sh
+run=456 # Replace with the matching run ID
+gh run watch "$run" --exit-status
+gh run view "$run" --log
+```
+
+**For every change**, inspect the test names and results in both job logs. If `watch` lacks permission, check `gh run view "$run" --json status,conclusion,url` until completed. For a refresh change, for example, look for tests of pagination, limits and error handling. Report exactly which cases ran and what remains untested. The board fixtures never sign in or fetch live data, so they cannot prove a live refresh worked.
+
+**For UI changes**, get before-and-after screenshots of **both the macOS app and the web app**:
+
+```sh
+out=$(mktemp -d)
+gh run download "$run" -n "base-$base" -D "$out/before"
+gh run download "$run" -n "head-$head" -D "$out/after"
+```
+
+Compare matching PNGs side by side. Check `board-*.png` for the native macOS board at narrow and wide widths in light and dark mode, and `web-390.png` and `web-1180.png` for phone and desktop browser layouts. Check both even if one should stay unchanged. The web screenshots use the real board HTML and assets in WebKit, not a live server. They don't exercise pairing or actions.
+
+Report both SHAs, the run URL and what you observed. A green run doesn't establish visual correctness. Only attach relevant pairs when authorized. Older revisions without the screenshot test still run Swift tests on dispatch but have no images. If the change isn't visible in these scenarios, use a focused test or report the coverage gap.
+
+On a Mac with Xcode:
+
+```sh
+PULL_LIST_SCREENSHOTS="$PWD/build/screenshots" swift test --filter boardScreenshots
+```
+
+Add scenarios to [BoardScreenshotTests.swift](Tests/PullListCoreTests/BoardScreenshotTests.swift) using only public-safe fixtures. Artifacts are retained for 14 days.
+
+### macOS releases
+
+[Release Pull List](.github/workflows/release.yml) tests and publishes the Apple silicon app without local plugins on every push to `main`, including merges. Build `1` was published manually. The release tag and `CFBundleVersion` continue at `2` using the workflow run number plus one. Reruns keep their number. Failed releases leave gaps. macOS gets the corresponding three-part `CFBundleShortVersionString`, for example `3.0.0`.
+
+Download `Pull-List-arm64.zip` and `Pull-List-arm64.zip.sha256` from [GitHub Releases](https://github.com/brittanyemlaw/pull-list/releases). Verify the download with `shasum -a 256 -c Pull-List-arm64.zip.sha256` in the directory containing both files. The app doesn't install updates automatically.
+
+**No Apple credentials are required to publish.** Until all five secrets below are configured, the workflow signs ad hoc and labels the release as not notarized. Gatekeeper may block these downloads on first launch.
+
+For Developer ID signing and notarization, add these **environment secrets** under **Settings › Environments › release**. Restrict the environment to the `main` branch. Never put credentials in the repository or a PR.
+
+| Secret | Value |
+| --- | --- |
+| `DEVELOPER_ID_P12_BASE64` | Base64-encoded, password-protected `.p12` containing the Developer ID Application certificate and private key. |
+| `DEVELOPER_ID_PASSWORD` | Password for the `.p12`. |
+| `APPLE_ID` | Apple account used for notarization. |
+| `APPLE_TEAM_ID` | Apple Developer team that issued the certificate. |
+| `APPLE_APP_PASSWORD` | App-specific password for notarization, not the account password. |
+
+Once configured, the workflow signs with the hardened runtime, notarizes, staples the ticket and checks Gatekeeper. A failure in that process stops the release rather than silently downgrading the signature.
 
 ### Plugins
 

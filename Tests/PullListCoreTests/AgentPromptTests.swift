@@ -54,10 +54,31 @@ struct AgentPromptTests {
         #expect(test.contains("base (release/2)"))
         #expect(test.contains("head (fix/output)"))
         #expect(test.contains("assigned Codespace test-box"))
+        #expect(!test.contains("gh workflow run"))
         #expect(test.contains("leave the PR description untouched"))
         #expect(test.contains("isolated worktrees"))
         #expect(test.contains("never stop a previously running Codespace"))
         #expect(test.hasSuffix(AgentPrompt.testContract))
+    }
+
+    @Test func pullListTestsUseHostedMacsEvenWithSavedPromptsAndMixedStacks() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let board = pullRequest("BrittanyEmlaw/Pull-List", base: "main", head: "refresh")
+        let other = pullRequest("brittanyemlaw/tool", base: "main", head: "fix")
+        let single = AgentPrompt.renderTest(for: board, codespace: "test-box", stack: [], defaults: defaults)
+        #expect(single.contains("gh workflow run test.yml -R brittanyemlaw/pull-list --ref main"))
+        #expect(single.contains("baseRefOid,headRefOid"))
+        #expect(single.contains("macOS and web app screenshots"))
+        #expect(single.hasSuffix(AgentPrompt.testContract))
+
+        defaults.set("Check refresh in {codespace}", forKey: AgentPrompt.testKey)
+        let mixed = AgentPrompt.renderTest(for: other, codespace: "test-box", stack: [other, board], defaults: defaults)
+        #expect(mixed.contains("Check refresh in test-box"))
+        #expect(mixed.contains("For brittanyemlaw/pull-list only"))
+        #expect(mixed.contains("gh run view RUN_ID"))
+        #expect(mixed.hasSuffix(AgentPrompt.stackTestContract))
     }
 
     @Test func planReviewShowsTheApproachBeforeTheGoalWhenAvailable() throws {
