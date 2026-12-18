@@ -41,11 +41,11 @@ Pull List checks branch protection and repository rules to identify required CI.
 ### Organize your work
 
 - **Find a row.** Press `⌘F` and enter a title, `#42`, or `owner/repo#42`. Search reveals matches inside collapsed groups. Press `Esc` to clear it.
-- **Expand an issue.** See linked PRs already on the board and open sub-issues assigned to you or unassigned. Collapsing a group doesn't pause automation.
+- **Expand an issue.** See linked PRs already on the board and open sub-issues assigned to you or unassigned. Once a PR opens, follow its progress on the PR row instead of a `PR opened` pill. Collapsing a group doesn't pause automation.
 - **Set your own order.** Add emoji, set priorities, or drag rows to switch to manual sorting. You can also sort by priority, repository, or last update.
 - **Quiet a row.** The hammer marks it as yours until the next push. **Working Elsewhere** stays on across pushes. **Blocked** also moves the row down in priority. Blocked and Working Elsewhere rows are dimmed and skipped by Auto.
 
-The board refreshes every minute unless GitHub's rate limit is low. Press `⌘R` to refresh manually. Each refresh searches for up to 30 authored PRs, 15 assigned PRs, and 30 assigned issues, excluding archived repositories.
+The board refreshes every two minutes unless GitHub's rate limit is low. Press `⌘R` to refresh manually. Each refresh searches for up to 30 authored PRs, 15 assigned PRs, and 30 assigned issues, excluding archived repositories.
 
 ## Workflow
 
