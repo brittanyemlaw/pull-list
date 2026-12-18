@@ -9,7 +9,6 @@ set -euo pipefail
 
 cd build
 app="Pull List.app"
-archive="Pull-List-arm64.zip"
 keychain="$RUNNER_TEMP/release.keychain-db"
 certificate="$RUNNER_TEMP/developer-id.p12"
 password=$(openssl rand -hex 32)
@@ -36,5 +35,3 @@ xcrun notarytool submit "$RUNNER_TEMP/submission.zip" --wait --timeout 20m \
 xcrun stapler staple "$app"
 xcrun stapler validate "$app"
 spctl --assess --type execute --verbose "$app"
-ditto -c -k --keepParent "$app" "$archive"
-shasum -a 256 "$archive" > "$archive.sha256"

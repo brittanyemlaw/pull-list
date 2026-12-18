@@ -219,9 +219,13 @@ Add scenarios to [BoardScreenshotTests.swift](Tests/PullListCoreTests/BoardScree
 
 ### macOS releases
 
-[Release Pull List](.github/workflows/release.yml) runs on every push to `main`, including merges. It tests and builds the Apple silicon app without local plugins. The release tag and `CFBundleVersion` are the workflow run number (`1`, `2`, `3`, ...). Reruns keep their number. Skipped or failed releases leave gaps. macOS gets the corresponding three-part `CFBundleShortVersionString`, for example `3.0.0`. No version file needs updating.
+[Release Pull List](.github/workflows/release.yml) tests and publishes the Apple silicon app without local plugins on every push to `main`, including merges. Build `1` was published manually. The release tag and `CFBundleVersion` continue at `2` using the workflow run number plus one. Reruns keep their number. Failed releases leave gaps. macOS gets the corresponding three-part `CFBundleShortVersionString`, for example `3.0.0`.
 
-Publishing waits for these **environment secrets** under **Settings › Environments › release**. Restrict the environment to the `main` branch. Never put credentials in the repository or a PR.
+Download `Pull-List-arm64.zip` and `Pull-List-arm64.zip.sha256` from [GitHub Releases](https://github.com/brittanyemlaw/pull-list/releases). Verify the download with `shasum -a 256 -c Pull-List-arm64.zip.sha256` in the directory containing both files. The app doesn't install updates automatically.
+
+**No Apple credentials are required to publish.** Until all five secrets below are configured, the workflow signs ad hoc and labels the release as not notarized. Gatekeeper may block these downloads on first launch.
+
+For Developer ID signing and notarization, add these **environment secrets** under **Settings › Environments › release**. Restrict the environment to the `main` branch. Never put credentials in the repository or a PR.
 
 | Secret | Value |
 | --- | --- |
@@ -231,7 +235,7 @@ Publishing waits for these **environment secrets** under **Settings › Environm
 | `APPLE_TEAM_ID` | Apple Developer team that issued the certificate. |
 | `APPLE_APP_PASSWORD` | App-specific password for notarization, not the account password. |
 
-With no secrets the workflow stops after building. Partial configuration, failed signing or failed notarization blocks publication. Once configured, rerun the latest `main` build or wait for the next merge. The workflow signs with the hardened runtime, notarizes, staples the ticket and checks Gatekeeper before publishing `Pull-List-arm64.zip` and `Pull-List-arm64.zip.sha256` to [GitHub Releases](https://github.com/brittanyemlaw/pull-list/releases). Verify the download with `shasum -a 256 -c Pull-List-arm64.zip.sha256` in the directory containing both files. The app doesn't install updates automatically.
+Once configured, the workflow signs with the hardened runtime, notarizes, staples the ticket and checks Gatekeeper. A failure in that process stops the release rather than silently downgrading the signature.
 
 ### Plugins
 
