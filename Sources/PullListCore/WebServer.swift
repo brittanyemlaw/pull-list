@@ -513,7 +513,9 @@ enum WebPages {
     .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: inherit; text-decoration: none; padding: 2px 0; }
     .title.high { font-weight: 700; }
     .meta { font-size: 13px; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .num { font: 600 13px ui-monospace, monospace; opacity: .7; margin-right: 6px; }
+    .num { font: 600 13px ui-monospace, monospace; color: color-mix(in srgb, CanvasText 70%, Canvas); background: color-mix(in srgb, var(--kind-tint) 16%, transparent); border-radius: 5px; padding: 2px 6px; margin-right: 6px; }
+    .num.issue { --kind-tint: #4493f8; }
+    .num.pr { --kind-tint: #a371f7; }
     .pillcell { grid-area: pill; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
     .pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow: hidden; font-size: 13px; font-weight: 500; padding: 4px 10px; border-radius: 999px; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) 13%, transparent); border: 1px solid color-mix(in srgb, var(--c) 25%, transparent); }
     form.act { display: inline; margin: 0; }
@@ -760,7 +762,7 @@ enum WebPages {
             const response = await fetch('/', { credentials: 'same-origin' });
             if (response.ok && new URL(response.url).pathname === '/') swap(await response.text());
           } catch (e) {}
-        }, 60000);
+        }, \(AppState.boardRefreshSeconds * 1000));
       }
 
       let from = null, dx = 0, dragged = null;
@@ -924,14 +926,14 @@ enum WebPages {
             """
             return """
             <li id="\(anchor(row.key))" class="\(classes)" \(depth)><div class="emoji">\(escape(row.emoji))\(disclosure)</div><div class="main">\
-            <a class="title\(row.priority == "high" ? " high" : "")" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num">#\(row.number)</span>\(escape(row.title))</a>\
+            <a class="title\(row.priority == "high" ? " high" : "")" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num \(row.isIssue ? "issue" : "pr")">#\(row.number)</span>\(escape(row.title))</a>\
             <div class="meta">\(escape(row.repo))\(row.isIssue ? " · issue" : "")\(row.priority == "normal" ? "" : " · \(escape(row.priority))")\(lanes)</div></div>\
             <div class="pillcell">\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>\
             <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></li>
             """
         }.joined(separator: "\n")
         return """
-        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="60"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title>\(style)</head><body>
+        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="\(AppState.boardRefreshSeconds)"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title>\(style)</head><body>
         <header><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(autoControl(auto: auto, onAllowed: autoOnAllowed))\(poolHTML(pool))</header>
         <div id="ptr" aria-live="polite"></div>
         \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main><ul class="board">\(items)</ul></main><script src="/app.js"></script></body></html>

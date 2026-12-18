@@ -2,6 +2,27 @@ import Foundation
 import Testing
 @testable import PullListCore
 
+@Test func newIssueRequiresAnExactRepositoryAndNonblankTitle() throws {
+    for repository in ["*", "owner", "owner/repo/issues", "owner/..", "owner/repo?x"] {
+        #expect(GitHubClient.NewIssue(repository: repository, title: "Bug", body: "", assignToMe: false) == nil)
+    }
+    #expect(GitHubClient.NewIssue(repository: "team/project", title: " \n", body: "Bug", assignToMe: true) == nil)
+    let issue = try #require(GitHubClient.NewIssue(repository: " Team/Project ", title: " Bug ", body: "    code\n", assignToMe: true))
+    #expect(issue.repository == "Team/Project")
+    #expect(issue.title == "Bug")
+    #expect(issue.body == "    code\n")
+}
+
+@Test func issueCreationKeepsTheLinkWhenGitHubIgnoresAssignment() throws {
+    let data = Data(#"{"number":7,"html_url":"https://github.com/team/project/issues/7","assignees":[]}"#.utf8)
+    let issue = try GitHubClient.CreatedIssue(data: data, repository: "team/project", login: "me")
+    #expect(issue.reference == "team/project#7")
+    #expect(issue.url.absoluteString == "https://github.com/team/project/issues/7")
+    #expect(!issue.assignedToMe)
+    let assigned = Data(#"{"number":8,"html_url":"https://github.com/team/project/issues/8","assignees":[{"login":"me"}]}"#.utf8)
+    #expect(try GitHubClient.CreatedIssue(data: assigned, repository: "team/project", login: "me").assignedToMe)
+}
+
 private func pull(
     checks: CheckState = .none, review: ReviewState = .none, mergeable: String? = "MERGEABLE",
     oid: String? = nil, fork: Bool? = false
