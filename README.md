@@ -4,7 +4,7 @@ Pull List is a macOS app for keeping track of your work on GitHub.com. It brings
 
 Each row shows **what needs attention next**. If a required check fails while you're waiting for review, the row offers a rerun. Once CI passes, the review can take its place. You can use the board on its own or let Copilot handle selected steps.
 
-[Get started](#get-started) · [Read the board](#read-the-board) · [Workflow](#workflow) · [Agents](#agents) · [Codespaces](#codespaces) · [Check lanes](#check-lanes) · [Transfer settings](#transfer-settings) · [Web access](#web-access)
+[Get started](#get-started) · [Read the board](#read-the-board) · [Workflow](#workflow) · [Agents](#agents) · [Codespaces](#codespaces) · [Check lanes](#check-lanes) · [Transfer settings](#transfer-settings) · [Web access](#web-access) · [Testing from a Codespace](#testing-from-a-codespace)
 
 ## Get started
 
@@ -177,6 +177,33 @@ Use **Developer › Redact for Screenshots** (`⌘⇧H`) to hide repository name
 | `swift Icon/draw-icon.swift Icon/icon-1024.png` | Regenerate the app icon. |
 
 The build script uses a signing certificate named `Pull List Local Signing` if available. Set `PULL_LIST_SIGN_IDENTITY` to use a different certificate. Otherwise it signs ad hoc, which can cause repeated Keychain prompts after rebuilds.
+
+### Testing from a Codespace
+
+**Agents:** Use [Test Pull List](.github/workflows/test.yml) for this repository. Codespaces run Linux. The workflow runs `swift test` on GitHub-hosted Macs for the exact PR base and head, not the simulated merge. It captures the native board at two widths in light and dark mode with sample data, without signing in or refreshing.
+
+From a checkout in the Codespace, find the automatic run for the current pair of commits:
+
+```sh
+pr=123 # Replace with the PR number
+read -r base head < <(gh pr view "$pr" --json baseRefOid,headRefOid --jq '[.baseRefOid,.headRefOid] | @tsv')
+gh run list -w test.yml --json databaseId,displayTitle,status,conclusion \
+  --jq ".[] | select(.displayTitle == \"Test $base vs $head\")"
+```
+
+If there's no matching run or the artifacts expired, use `gh workflow run test.yml --ref main -f base="$base" -f head="$head"` and use the returned run ID. Dispatch requires Actions write access. If unavailable, use an existing matching run or report what's blocked. Don't substitute another revision.
+
+```sh
+run=456 # Replace with the matching run ID
+gh run watch "$run" --exit-status
+out=$(mktemp -d)
+gh run download "$run" -n "base-$base" -D "$out/before"
+gh run download "$run" -n "head-$head" -D "$out/after"
+```
+
+Inspect matching PNGs side by side. Check the changed behavior and a nearby unchanged case. Report both SHAs, the run URL and what you observed. A green run doesn't establish visual correctness. Only attach relevant pairs when authorized. If the base predates the screenshot test, there's no before artifact. If the change isn't visible in these scenarios, use a focused test or report the coverage gap.
+
+On a Mac with Xcode, run `PULL_LIST_SCREENSHOTS="$PWD/build/screenshots" swift test --filter boardScreenshots`. Add scenarios to [BoardScreenshotTests.swift](Tests/PullListCoreTests/BoardScreenshotTests.swift) using only public-safe fixtures. Artifacts are retained for 14 days.
 
 ### Plugins
 

@@ -14,9 +14,9 @@ final class CodespacePools {
     private(set) var error: String?
     private var preparing: [String: Task<Void, Error>] = [:]
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, loadSaved: Bool = true) {
         self.defaults = defaults
-        guard let data = defaults.data(forKey: Self.key) else { return }
+        guard loadSaved, let data = defaults.data(forKey: Self.key) else { return }
         do {
             pools = try JSONDecoder().decode([CodespacePool].self, from: data)
         } catch {

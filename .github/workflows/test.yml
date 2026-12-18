@@ -1,0 +1,65 @@
+name: Test Pull List
+run-name: Test ${{ github.event.pull_request.base.sha || inputs.base }} vs ${{ github.event.pull_request.head.sha || inputs.head }}
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Full base commit SHA
+        required: true
+        type: string
+      head:
+        description: Full head commit SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test ${{ matrix.side }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: base
+            sha: ${{ github.event.pull_request.base.sha || inputs.base }}
+          - side: head
+            sha: ${{ github.event.pull_request.head.sha || inputs.head }}
+    steps:
+      - name: Require an exact revision
+        env:
+          REVISION: ${{ matrix.sha }}
+        run: '[[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - name: Run tests and capture the native board
+        env:
+          PULL_LIST_SCREENSHOTS: ${{ runner.temp }}/board
+        run: swift test
+      - name: Check screenshots
+        id: screenshots
+        env:
+          SIDE: ${{ matrix.side }}
+        run: |
+          if [[ "$SIDE" == base && ! -f Tests/PullListCoreTests/BoardScreenshotTests.swift ]]; then
+            echo "::warning::This base predates board screenshots. No before images are available."
+            exit 0
+          fi
+          for file in "$RUNNER_TEMP"/board/board-{wide,narrow}-{light,dark}.png; do
+            test -s "$file" || { echo "::error::Missing $file"; exit 1; }
+          done
+          echo "available=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.screenshots.outputs.available == 'true'
+        with:
+          name: ${{ matrix.side }}-${{ matrix.sha }}
+          path: ${{ runner.temp }}/board/*.png
+          if-no-files-found: error
+          retention-days: 14

@@ -3,12 +3,17 @@ import SwiftUI
 let defaultEmoji = ["🔥", "🧪", "🐛", "🧹", "🚀", "📊", "🔐", "📝", "⚙️", "🩹", "🧩", "⏳"]
 
 struct ContentView: View {
-    @State private var state = AppState.shared
+    @Bindable var state: AppState
     @State private var showingPlugins = false
     @State private var listWidth: CGFloat = .infinity
     @State private var search = ""
-    @State private var collapsed = Set(UserDefaults.standard.stringArray(forKey: "collapsedIssues") ?? [])
+    @State private var collapsed: Set<String>
     @FocusState private var searchFocused: Bool
+
+    init(state: AppState, collapsed: Set<String> = []) {
+        self.state = state
+        _collapsed = State(initialValue: collapsed)
+    }
 
     private var searchTerm: String { search.trimmingCharacters(in: .whitespaces) }
 
@@ -38,7 +43,6 @@ struct ContentView: View {
         .sheet(item: Binding(get: { state.sheet }, set: { state.sheet = $0 })) { request in
             DetailSheetHost(request: request, state: state)
         }
-        .task { await state.autoRefresh() }
     }
 
     private var header: some View {
