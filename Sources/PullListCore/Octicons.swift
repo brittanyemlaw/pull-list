@@ -1,23 +1,9 @@
-import AppKit
-import SwiftUI
 
-// Octicons (MIT, github.com/primer/octicons) drawn in pills on both the Mac and the web, keyed by the SF Symbol names the models use.
+// Octicons (MIT, github.com/primer/octicons) drawn in pills on both the desktop and the web, keyed by the SF Symbol names the models use.
 enum Octicons {
     static func svg(for symbol: String) -> String {
         let inner = paths[names[symbol] ?? "dot-fill"] ?? ""
         return "<svg class=\"icon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\">\(inner)</svg>"
-    }
-
-    @MainActor private static var images: [String: NSImage] = [:]
-
-    @MainActor static func image(for symbol: String) -> NSImage? {
-        guard let name = names[symbol], let inner = paths[name] else { return nil }
-        if let cached = images[name] { return cached }
-        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" width=\"16\" height=\"16\">\(inner)</svg>"
-        guard let image = NSImage(data: Data(svg.utf8)) else { return nil }
-        image.isTemplate = true
-        images[name] = image
-        return image
     }
 
     private static let names: [String: String] = [

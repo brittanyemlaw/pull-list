@@ -3,3 +3,5 @@ build/
 .swiftpm/
 .DS_Store
 plugins.txt
+node_modules/
+dist/

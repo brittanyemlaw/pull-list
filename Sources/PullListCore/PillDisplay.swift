@@ -16,6 +16,7 @@ struct PillDisplay: Sendable, Equatable {
     var trailing: String? = nil
     var perform: Step.Action? = nil
     var opensPR = false
+    var link: String?
     var opens: DetailSheet? = nil
     /// Secondary one-tap actions shown beside the pill.
     var extras: [PillDisplay] = []
@@ -61,8 +62,8 @@ struct PillDisplay: Sendable, Equatable {
 }
 
 extension AppState {
-    func pill(for item: WorkItem) -> PillDisplay? {
-        guard var main = mainPill(for: item) else { return nil }
+    func pill(for item: WorkItem, desktop: Bool = false) -> PillDisplay? {
+        guard var main = mainPill(for: item, desktop: desktop) else { return nil }
         let note = annotation(for: item)
         guard !note.workingElsewhere, note.priority != .blocked else { return main }
         if let extra = workingPills(for: item).first(where: { $0.work != main.work }) {
@@ -91,7 +92,7 @@ extension AppState {
         return pills
     }
 
-    private func mainPill(for item: WorkItem) -> PillDisplay? {
+    private func mainPill(for item: WorkItem, desktop: Bool) -> PillDisplay? {
         let pr = withPendingCopilot(item)
         let input = progressInput(for: pr)
         let steps = Progression.steps(input)
@@ -106,7 +107,7 @@ extension AppState {
             return step.action == .autofix
                 ? PillDisplay(symbol: "wand.and.stars", text: "fix conflicts", tint: .red, dashed: true, trailing: "play.fill", perform: .autofix)
                 : PillDisplay(symbol: ShipState.conflicts.symbol, text: ShipState.conflicts.label, tint: .red)
-        case .checks?: return checksPill(pr, step: step)
+        case .checks?: return checksPill(pr, step: step, desktop: desktop)
         case .copilot?: return agentPill(pr) ?? .copilot(pr, step: step)
         case .review?, nil: return reviewPill(pr, step: step)
         }
@@ -138,10 +139,14 @@ extension AppState {
         }
     }
 
-    private func checksPill(_ pr: WorkItem, step: Step) -> PillDisplay {
+    private func checksPill(_ pr: WorkItem, step: Step, desktop: Bool) -> PillDisplay {
+        if rerunningChecks.contains(pr.id) {
+            return PillDisplay(symbol: PillDisplay.progress, text: step.action == .approveWorkflows ? "approving" : "rerunning", tint: .yellow)
+        }
         switch step.action {
         case .approveWorkflows?:
-            return PillDisplay(symbol: "hand.raised", text: "approve workflows", tint: .purple, dashed: true, trailing: "arrow.up.forward", opensPR: true)
+            return PillDisplay(symbol: "hand.raised", text: "approve workflows", tint: .purple, dashed: true,
+                               trailing: "arrow.up.forward", perform: desktop ? .approveWorkflows : nil, opensPR: !desktop)
         case .rerunChecks? where queuedReruns[pr.key] != nil:
             return PillDisplay(symbol: "clock.arrow.circlepath", text: "rerun queued", tint: .yellow)
         case .rerunChecks?:
@@ -222,8 +227,12 @@ extension AppState {
         case .done:
             let path = run.path
             if run.buildError != nil, canBuild(pr) { return PillDisplay(symbol: "exclamationmark.octagon.fill", text: path.failed, tint: .red, dashed: true, trailing: "arrow.clockwise", perform: .build) }
-            if let link = run.buildTaskURL, link.contains("/pull/") { return PillDisplay(symbol: "checkmark.circle.fill", text: path.opened, tint: .green, trailing: "arrow.up.forward.app") }
-            if run.buildStartedAt != nil, run.buildError == nil { return PillDisplay(symbol: path.runningSymbol, text: path.running, tint: .indigo, work: .build) }
+            if let link = run.buildTaskURL, link.contains("/pull/") { return PillDisplay(symbol: "checkmark.circle.fill", text: path.opened, tint: .green, trailing: "arrow.up.forward.app", link: link) }
+            if let start = run.buildStartedAt, run.buildError == nil {
+                let late = Date().timeIntervalSince(start) > 7200
+                return PillDisplay(symbol: path.runningSymbol, text: path.running + (late ? " · \(Self.shortAge(start))" : ""),
+                                   tint: late ? .gray : .indigo, link: run.buildTaskURL, work: .build)
+            }
             if canBuild(pr) { return PillDisplay(symbol: path.symbol, text: path.start, tint: .green, dashed: true, trailing: "play.fill", perform: .build) }
             let status = run.planStatus ?? .needsWork
             let tint: PillDisplay.Tint = status == .complete ? .green : status == .canBeClosed ? .blue : .purple

@@ -12,36 +12,38 @@ struct WebItem: Sendable {
     /// Which results pane to show.
     let pane: DetailSheet
     let canChat: Bool
-    /// Whether free text may go to this item's agent, its conversation, its autofix notes and Ask Autofix (false when they'd run on this Mac).
+    /// Whether free text may go to this item's agent, its conversation, its autofix notes and Ask Autofix (false when they'd run on this computer).
     var agentText = true
     var chatText = true
     var notesEditable = true
     var askAutofix = true
+    var desktop = false
 }
 
 extension AppState {
-    func webItem(key: String, pane: DetailSheet? = nil) -> WebItem? {
+    func webItem(key: String, pane: DetailSheet? = nil, desktop: Bool = false) -> WebItem? {
         guard let pr = pullRequests.first(where: { $0.key == key }) else { return nil }
         var item = WebItem(
-            row: webRow(pr), menu: menuItems(for: pr), notes: annotation(for: pr).autofixNotes,
+            row: webRow(pr, desktop: desktop), menu: menuItems(for: pr), notes: annotation(for: pr).autofixNotes,
             run: agentRuns[pr.key], test: codespaceTests[pr.key], chat: chats[pr.key],
             canRunAgent: canRunAgent(pr),
             buildDisabled: buildDisabled.contains(pr.key),
             pane: pane ?? (agentRuns[pr.key] != nil ? .agent : codespaceTests[pr.key] != nil ? .test : .chat),
-            canChat: canChat(pr)
+            canChat: canChat(pr), desktop: desktop
         )
-        item.agentText = !agentOnMac(agentRuns[pr.key]?.kind ?? (pr.isIssue ? .plan : .autofix), pr)
-        item.chatText = !chatOnMac(pr)
-        item.notesEditable = !notesOnMac(pr)
-        item.askAutofix = !agentOnMac(.autofix, pr)
+        if desktop { return item }
+        item.agentText = !agentOnDesktop(agentRuns[pr.key]?.kind ?? (pr.isIssue ? .plan : .autofix), pr)
+        item.chatText = !chatOnDesktop(pr)
+        item.notesEditable = !notesOnDesktop(pr)
+        item.askAutofix = !agentOnDesktop(.autofix, pr)
         return item
     }
 
-    /// Runs a button from a web results panel if it still applies, the same checks the Mac sheets make. Returns where to go next, or nil if the page was out of date.
-    func panelFromWeb(key: String, fields: [String: String]) -> String? {
+    /// Runs a button from a web results panel if it still applies, the same checks the desktop sheets make. Returns where to go next, or nil if the page was out of date.
+    func panelFromWeb(key: String, fields: [String: String], desktop: Bool = false) -> String? {
         guard let pr = pullRequests.first(where: { $0.key == key }) else { return nil }
         let command = fields["cmd"] ?? ""
-        if Self.carriesText(fields), panelTextOnMac(pr, command: command) { return "/?refused=text" }
+        if !desktop, Self.carriesText(fields), panelTextOnDesktop(pr, command: command) { return "/?refused=text" }
         let here = "/item?key=\(WebPages.query(key))&pane=agent"
         let chatHere = "/item?key=\(WebPages.query(key))&pane=chat"
         let list = "/#\(WebPages.anchor(key))"
@@ -164,7 +166,7 @@ extension WebPages {
         "<form class=\"act panel\" method=\"post\" action=\"/panel\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\">\(content)</form>"
     }
 
-    static let macNote = "<p class=\"detail note\">\(escape(AppState.macTextRefusal))</p>"
+    static let desktopNote = "<p class=\"detail note\">\(escape(AppState.desktopTextRefusal))</p>"
 
     /// Drops the free-text boxes from a panel and says why.
     private static func withoutText(_ html: String) -> String {
@@ -187,7 +189,7 @@ extension WebPages {
             sections = item.test.map { testSection($0, item: item) } ?? text("No codespace test yet.")
             polling = item.test?.status == .running || item.test?.status == .queued
         case .chat, .askAutofix, .notes:
-            sections = item.canChat ? chatSection(item) : text("Ask Copilot needs the copilot cli on the Mac.")
+            sections = item.canChat ? chatSection(item) : text("Ask Copilot needs the copilot cli on the desktop.")
             polling = item.chat?.isRunning == true
         case .agent:
             sections = item.run.map { agentSection($0, item: item) } ?? text("Nothing to show yet.")
@@ -208,6 +210,11 @@ extension WebPages {
         let isPlan = run.kind == .plan
         let name = isPlan ? "Plan" : (run.kind ?? .autofix).label.capitalized
         var html = "<h3 id=\"agent\">\(escape(name))\(run.round.map { " · round \($0)" } ?? "")</h3>" + (run.locationNote.map(text) ?? "")
+        if let model = run.model { html += text("Model: \(model)") }
+        if let link = run.taskURL { html += externalLink(link, "Open agent task") }
+        if let link = run.buildTaskURL { html += externalLink(link, "Open build task") }
+        if let error = run.buildError { html += text(error) }
+        if let progress = run.buildProgress { html += text(progress) }
         if run.phase == .failed {
             html += text(run.error ?? "The agent run failed.")
             if let message = run.finalMessage, !message.isEmpty { html += "<pre class=\"log\">\(escape(message))</pre>" }
@@ -217,7 +224,7 @@ extension WebPages {
             return html + text(run.progress ?? (isPlan ? "planning" : "running")) + panelForm(key, "<div class=\"buttons\">\(button("clearAgent", "Stop and Clear"))</div>")
         }
         let body = isPlan ? planBody(run, item: item) : autofixBody(run, item: item)
-        return html + (item.agentText ? body : macNote + withoutText(body))
+        return html + (item.agentText ? body : desktopNote + withoutText(body))
     }
 
     private static func autofixBody(_ run: AgentRun, item: WebItem) -> String {
@@ -227,8 +234,14 @@ extension WebPages {
         if let note = run.bodyNote { html += text(note) }
         if let note = run.resolveNote { html += text(note) }
         var form = ""
-        if run.previousBody != nil {
-            form += "<div class=\"finding\"><b>Description updated</b>\(run.bodySummary.map { "<p>\(escape($0))</p>" } ?? "")<div class=\"buttons\">\(button("undoBody", "Undo Description"))</div></div>"
+        if let previous = run.previousBody {
+            form += "<div class=\"finding\"><b>Description updated</b>\(run.bodySummary.map { "<p>\(escape($0))</p>" } ?? "")"
+            if let body = run.newBody {
+                let changes = AgentPrompt.bodyDiff(from: previous, to: body)
+                let lines = changes.removed.map { "- \($0)" } + changes.added.map { "+ \($0)" }
+                form += "<details><summary>Review changes</summary><pre class=\"log\">\(escape(lines.joined(separator: "\n")))</pre></details>"
+            }
+            form += "<div class=\"buttons\">\(button("undoBody", "Undo Description"))</div></div>"
         }
         let issues = (run.issues ?? []).sorted { a, b in
             let aOpen = a.status.needsYou || run.awaitingApproval(a)
@@ -321,6 +334,8 @@ extension WebPages {
         }
         var html = "<h3 id=\"test\">Codespace test</h3>" + text(status + (test.status == .running ? test.progress.map { ": \($0)" } ?? "" : ""))
         if let summary = test.summary { html += text(summary) }
+        if let name = test.codespace { html += text("Codespace: \(name)") }
+        if let details = test.details, !details.isEmpty { html += "<pre class=\"log\">\(escape(details))</pre>" }
         if let stack = test.stack, stack.count > 1 {
             html += text("Tested together with " + stack.filter { $0 != item.row.key }.joined(separator: ", "))
         }
@@ -351,6 +366,6 @@ extension WebPages {
         if chat != nil { buttons += button("newChat", "New Conversation") }
         if chat?.awaitingDone == true { buttons += button("doneChat", "Done") }
         let box = item.chatText ? "<textarea name=\"text\" placeholder=\"Message\"></textarea>" : ""
-        return html + (item.chatText ? "" : macNote) + panelForm(item.row.key, "\(box)<div class=\"buttons\">\(buttons)</div>")
+        return html + (item.chatText ? "" : desktopNote) + panelForm(item.row.key, "\(box)<div class=\"buttons\">\(buttons)</div>")
     }
 }

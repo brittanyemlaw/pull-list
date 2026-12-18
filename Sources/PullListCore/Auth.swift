@@ -1,50 +1,29 @@
 import Foundation
-import Security
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 public enum Auth {
     static let clientID = "Ov23ct5ebFlfpsfHfHaK"
     static let scopes = "repo read:org"
-    private static let service = "com.emlawsoftware.pulllist"
-    private static let account = "github"
 
-    public static func token() -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
-              let value = String(data: data, encoding: .utf8), !value.isEmpty
-        else { return nil }
-        return value
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var current: String?
+
+    public static func token() -> String? { lock.withLock { current } }
+
+    static func restore(_ token: String?) {
+        lock.withLock { current = token }
     }
 
     static func store(_ token: String) throws {
-        signOut()
-        let item: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrLabel as String: "Pull List GitHub sign-in",
-            kSecValueData as String: Data(token.utf8),
-        ]
-        let status = SecItemAdd(item as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw GitHubError(message: "couldn't save your sign-in to the keychain (\(status))")
-        }
+        try DesktopHost.send(["event": "credential", "value": token])
+        restore(token)
     }
 
     static func signOut() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
+        restore(nil)
+        DesktopHost.notify("credential", "")
     }
 
     struct DeviceCode: Decodable, Sendable {

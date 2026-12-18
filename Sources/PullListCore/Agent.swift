@@ -1,5 +1,7 @@
 import Foundation
-import AppKit
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 struct AgentIssue: Codable, Hashable, Identifiable, Sendable {
     enum Status: String, Codable, Sendable, CaseIterable {
@@ -547,7 +549,7 @@ enum AgentPrompt {
         }
     }
 
-    static func current(_ kind: AgentKind, defaults: UserDefaults = .standard) -> String {
+    static func current(_ kind: AgentKind, defaults: UserDefaults = Storage.defaults) -> String {
         let saved = defaults.string(forKey: key(kind))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return saved.isEmpty ? defaultPrompt(kind) : saved
     }
@@ -555,7 +557,7 @@ enum AgentPrompt {
     static let firstRound = "first round"
     static let noInput = "none"
 
-    static func render(for pr: WorkItem, kind: AgentKind, lastRound: String? = nil, humanInput: String? = nil, plan: String? = nil, notes: String? = nil, defaults: UserDefaults = .standard) -> String {
+    static func render(for pr: WorkItem, kind: AgentKind, lastRound: String? = nil, humanInput: String? = nil, plan: String? = nil, notes: String? = nil, defaults: UserDefaults = Storage.defaults) -> String {
         let general = defaults.string(forKey: generalKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? defaultGeneralPrompt
         var template = current(kind, defaults: defaults)
         if kind == .plan {
@@ -589,7 +591,7 @@ enum AgentPrompt {
         return (parts + standing + mode + reply).joined(separator: "\n\n")
     }
 
-    static func renderTest(for pr: WorkItem, codespace: String, stack: [WorkItem], alreadyRunning: Bool = false, defaults: UserDefaults = .standard) -> String {
+    static func renderTest(for pr: WorkItem, codespace: String, stack: [WorkItem], alreadyRunning: Bool = false, defaults: UserDefaults = Storage.defaults) -> String {
         let instructions = render(for: pr, kind: .test, defaults: defaults).replacingOccurrences(of: "{codespace}", with: codespace)
         var parts = [LocalPlan.unattended, instructions]
         if stack.count > 1 {
@@ -740,7 +742,7 @@ enum AgentClient {
     static let modelKey = "agentModel"
 
     static var model: String? {
-        let saved = UserDefaults.standard.string(forKey: modelKey) ?? ""
+        let saved = Storage.defaults.string(forKey: modelKey) ?? ""
         return saved.isEmpty ? nil : saved
     }
 
@@ -931,7 +933,7 @@ enum LocalPlan {
         }
         let name = projectName(repo: pr.repo, number: pr.number, round: round)
         guard let url = link(for: pr, instructions: instructions.path, name: name, extraRepos: extraRepos),
-              NSWorkspace.shared.open(url)
+              DesktopHost.open(url)
         else { return nil }
         return result.path
     }
@@ -942,7 +944,7 @@ enum LocalPlan {
         guard (try? text.write(to: instructions, atomically: true, encoding: .utf8)) != nil else { return false }
         let name = projectName(repo: pr.repo, number: pr.number)
         guard let url = link(for: pr, instructions: instructions.path, name: name, extraRepos: extraRepos) else { return false }
-        return NSWorkspace.shared.open(url)
+        return DesktopHost.open(url)
     }
 
     static func projectName(repo: String, number: Int, round: Int? = nil) -> String {
@@ -1147,7 +1149,7 @@ enum AgentModels {
     private static let cacheKey = "agentModelsCache"
 
     static var cached: [AgentModel] {
-        guard let data = UserDefaults.standard.data(forKey: cacheKey) else { return [] }
+        guard let data = Storage.defaults.data(forKey: cacheKey) else { return [] }
         return (try? JSONDecoder().decode([AgentModel].self, from: data)) ?? []
     }
 
@@ -1170,7 +1172,7 @@ enum AgentModels {
                   (entry["capabilities"] as? [String: Any])?["type"] as? String == "chat",
                   entry["model_picker_enabled"] as? Bool == true,
                   // Models with no policy block are usable; only an explicit non-enabled state hides one.
-                  ((entry["policy"] as? [String: Any])?["state"] as? String).map { $0 == "enabled" } ?? true,
+                  ((entry["policy"] as? [String: Any])?["state"] as? String).map({ $0 == "enabled" }) ?? true,
                   seen.insert(id).inserted
             else { return nil }
             return AgentModel(id: id, name: (entry["name"] as? String) ?? id)
@@ -1179,7 +1181,7 @@ enum AgentModels {
 
         guard !models.isEmpty else { return cached }
         if let encoded = try? JSONEncoder().encode(models) {
-            UserDefaults.standard.set(encoded, forKey: cacheKey)
+            Storage.defaults.set(encoded, forKey: cacheKey)
         }
         return models
     }

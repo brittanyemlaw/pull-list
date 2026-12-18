@@ -102,7 +102,7 @@ struct SettingsFile: Codable {
 
     @MainActor
     func restore(defaults: UserDefaults, codespaces: CodespacePools, lanesURL: URL,
-                 installed: [any PullListPlugin] = []) throws -> [LaneSpec] {
+                 installed: [any PullListPlugin] = [], replacing: Bool = true) throws -> [LaneSpec] {
         try validate()
         let poolData = try JSONEncoder().encode(pools)
         // Keep matching plugin lanes under the plugin toggle rather than pinning local copies.
@@ -110,8 +110,10 @@ struct SettingsFile: Codable {
         let localLanes = lanes.filter { !provided.contains($0) }
         // Finish all fallible file work before changing any live preference.
         try CheckLaneImport.replace(localLanes, at: lanesURL)
-        defaults.set(false, forKey: "autoMode")
-        defaults.set(false, forKey: WebServer.enabledKey)
+        if replacing {
+            defaults.set(false, forKey: "autoMode")
+            defaults.set(false, forKey: WebServer.enabledKey)
+        }
         defaults.set(defaultModel, forKey: AgentClient.modelKey)
         defaults.set(clonesFolder, forKey: CLIRunner.clonesKey)
         defaults.set(generalPrompt, forKey: AgentPrompt.generalKey)

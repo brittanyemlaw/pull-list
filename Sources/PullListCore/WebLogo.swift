@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 
 /// The web view's logo: a simplified version of Icon/draw-icon.swift (same gradient, cards, dots and pills; no shadows, subtitles or accent bar).
 enum WebLogo {
@@ -24,19 +24,5 @@ enum WebLogo {
         """
     }
 
-    /// Inlined because iOS fetches Home Screen icons separately, and that fetch doesn't trust the self-signed certificate.
-    static let touchIconLink = "<link rel=\"apple-touch-icon\" href=\"data:image/png;base64,\(touchIcon.base64EncodedString())\">"
-
-    /// Square PNG for the iOS Home Screen, which doesn't take SVG and rounds the corners itself.
-    static let touchIcon: Data = {
-        let pixels = 180
-        guard let image = NSImage(data: Data(svg(rounded: false).utf8)),
-              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
-        else { return Data() }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        image.draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels))
-        NSGraphicsContext.restoreGraphicsState()
-        return rep.representation(using: .png, properties: [:]) ?? Data()
-    }()
+    static let touchIconLink = "<link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\">"
 }

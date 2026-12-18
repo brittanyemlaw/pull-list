@@ -23,13 +23,13 @@ enum CodespaceRunner {
         let label = codespace.displayName.isEmpty ? codespace.name : codespace.displayName
         let endpoint = "user/codespaces/\(codespace.name)"
         func currentState() -> String? {
-            CLIRunner.shell("gh api \(endpoint) --jq .state").map {
+            CLIRunner.command("gh", ["api", endpoint, "--jq", ".state"]).map {
                 String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
         let state = currentState() ?? codespace.state
         if state == "Available" { return }
-        if state != "Starting", CLIRunner.shell("gh api -X POST \(endpoint)/start", timeout: 60) == nil {
+        if state != "Starting", CLIRunner.command("gh", ["api", "-X", "POST", "\(endpoint)/start"], timeout: 60) == nil {
             throw CLIRunner.Failure(message: "Couldn't start \(label) (\(state)). Check its status on GitHub.")
         }
         let deadline = Date().addingTimeInterval(300)
@@ -224,7 +224,7 @@ enum CodespaceRunner {
         let base = CLIRunner.folder.appendingPathComponent(id).path
         let marker = try JSONEncoder().encode(Remote(codespace: codespace, base: remoteBase))
         try marker.write(to: URL(fileURLWithPath: markerPath(base)))
-        FileManager.default.createFile(atPath: base + ".jsonl", contents: Data())
+        try Data().write(to: URL(fileURLWithPath: base + ".jsonl"))
         try "remote".write(toFile: base + ".pid", atomically: true, encoding: .utf8)
         return base
     }
@@ -280,19 +280,6 @@ enum CodespaceRunner {
     }
 
     static func ssh(_ codespace: String, _ script: String, timeout: TimeInterval) -> Data? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "env -u GH_TOKEN -u GITHUB_TOKEN gh codespace ssh -c \"$1\" -- \"$2\"", "sh", codespace, "bash -c \(quoted(script))"]
-        process.environment = CLIRunner.cleanEnvironment
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return nil }
-        let timer = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        timer.cancel()
-        return process.terminationStatus == 0 ? data : nil
+        CLIRunner.command("gh", ["codespace", "ssh", "-c", codespace, "--", "bash -c \(quoted(script))"], timeout: timeout)
     }
 }

@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 struct BoardEntry<Item: Sendable>: Identifiable, Sendable {
     enum Content: Sendable {
@@ -77,7 +77,9 @@ extension BoardEntry where Item == WorkItem {
         let selected = Set(offsets.map { visible[$0].id })
         let source = IndexSet(siblings.indices.filter { selected.contains(siblings[$0].id) })
         let target = siblingIndices.prefix { $0 < destination }.count
-        siblings.move(fromOffsets: source, toOffset: target)
+        let moving = source.map { siblings[$0] }
+        for index in source.reversed() { siblings.remove(at: index) }
+        siblings.insert(contentsOf: moving, at: target - source.count(in: 0..<target))
         for (index, item) in zip(indices, siblings) { items[index] = item }
     }
 }

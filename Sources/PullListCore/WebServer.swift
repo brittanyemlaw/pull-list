@@ -1,220 +1,22 @@
-import CryptoKit
 import Foundation
-import Hummingbird
-import HummingbirdTLS
-import NIOCore
-import NIOSSL
-import Observation
-import SystemConfiguration
 
-enum WebNetwork {
-    static func allows(_ address: SocketAddress?) -> Bool {
-        guard let ip = address?.ipAddress else { return false }
-        if ip.contains(":") { return allowsV6(ip.lowercased()) }
-        let parts = ip.split(separator: ".").compactMap { Int($0) }
-        guard parts.count == 4 else { return false }
-        switch (parts[0], parts[1]) {
-        case (127, _), (10, _), (192, 168), (169, 254): return true
-        case (172, 16...31): return true
-        default: return false
-        }
-    }
+enum WebServer {
+    static let enabledKey = "webServerEnabled"
+    static let portKey = "webServerPort"
 
-    private static func allowsV6(_ ip: String) -> Bool {
-        if ip == "::1" { return true }
-        if ip.hasPrefix("::ffff:") { return allows(try? SocketAddress(ipAddress: String(ip.dropFirst(7)), port: 0)) }
-        if ip.hasPrefix("fd7a:115c:a1e0:") { return false }
-        return ip.hasPrefix("fe80:") || ip.hasPrefix("fc") || ip.hasPrefix("fd")
-    }
-
-    static var bonjourName: String? {
-        SCDynamicStoreCopyLocalHostName(nil) as String?
-    }
-
-    static func lanAddresses() -> [String] {
-        var found: [String] = []
-        var head: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&head) == 0, let first = head else { return [] }
-        defer { freeifaddrs(head) }
-        var cursor: UnsafeMutablePointer<ifaddrs>? = first
-        while let entry = cursor?.pointee {
-            defer { cursor = entry.ifa_next }
-            guard let addr = entry.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET),
-                  String(cString: entry.ifa_name).hasPrefix("en")
-            else { continue }
-            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
-            let ip = String(cString: host)
-            if allows(try? SocketAddress(ipAddress: ip, port: 0)), !ip.hasPrefix("127."), !ip.hasPrefix("169.254.") {
-                found.append(ip)
-            }
-        }
-        return found
-    }
-}
-
-enum WebCertificate {
-    static let folder: URL = {
-        let url = Storage.directory.appendingPathComponent("web", isDirectory: true)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        return url
-    }()
-
-    static var certURL: URL { folder.appendingPathComponent("cert.pem") }
-    static var keyURL: URL { folder.appendingPathComponent("key.pem") }
-
-    struct Failure: Error {
-        let message: String
-    }
-
-    static func ensure() throws {
-        let manager = FileManager.default
-        guard !manager.fileExists(atPath: certURL.path) || !manager.fileExists(atPath: keyURL.path) else { return }
-        let names = ["DNS:localhost", "IP:127.0.0.1"] + (WebNetwork.bonjourName.map { ["DNS:\($0).local"] } ?? []) + WebNetwork.lanAddresses().map { "IP:\($0)" }
-        try run([
-            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve", "-nodes",
-            "-keyout", keyURL.path, "-out", certURL.path, "-days", "825",
-            "-subj", "/CN=Pull List", "-addext", "subjectAltName=" + names.joined(separator: ","),
-        ])
-        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
-    }
-
-    static func fingerprint() -> String? {
-        guard let pem = try? String(contentsOf: certURL, encoding: .utf8) else { return nil }
-        let base64 = pem.split(separator: "\n").filter { !$0.hasPrefix("-----") }.joined()
-        guard let der = Data(base64Encoded: base64) else { return nil }
-        return SHA256.hash(data: der).map { String(format: "%02X", $0) }.joined(separator: ":")
-    }
-
-    static func regenerate() throws {
-        try? FileManager.default.removeItem(at: certURL)
-        try? FileManager.default.removeItem(at: keyURL)
-        try ensure()
-    }
-
-    static func tlsConfiguration() throws -> TLSConfiguration {
-        try ensure()
-        let chain = try NIOSSLCertificate.fromPEMFile(certURL.path).map { NIOSSLCertificateSource.certificate($0) }
-        let key = try NIOSSLPrivateKey(file: keyURL.path, format: .pem)
-        return TLSConfiguration.makeServerConfiguration(certificateChain: chain, privateKey: .privateKey(key))
-    }
-
-    private static func run(_ args: [String]) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
-        process.arguments = args
-        let err = Pipe()
-        process.standardError = err
-        process.standardOutput = Pipe()
-        try process.run()
-        let errors = err.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw Failure(message: "openssl: " + (String(data: errors, encoding: .utf8) ?? "failed"))
-        }
-    }
-}
-
-struct WebDevice: Codable, Hashable, Sendable, Identifiable {
-    let id: UUID
-    let name: String
-    let tokenHash: String
-    let pairedAt: Date
-    var lastSeen: Date?
-}
-
-actor WebAuth {
-    static let shared = WebAuth()
-
-    private struct Pairing {
-        let code: String
-        let expires: Date
-        var attemptsLeft: Int
-    }
-
-    private var pairing: Pairing?
-    private var devices: [WebDevice]
-    private let url = Storage.directory.appendingPathComponent("web-devices.json")
-
-    init() {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        devices = (try? Data(contentsOf: Storage.directory.appendingPathComponent("web-devices.json")))
-            .flatMap { try? decoder.decode([WebDevice].self, from: $0) } ?? []
-    }
-
-    func newPairingCode() -> (code: String, expires: Date) {
-        let code = String(format: "%06d", Int.random(in: 0...999_999))
-        let expires = Date().addingTimeInterval(300)
-        pairing = Pairing(code: code, expires: expires, attemptsLeft: 5)
-        return (code, expires)
-    }
-
-    func pairingActive() -> Bool {
-        pairing.map { $0.expires > Date() } ?? false
-    }
-
-    func cancelPairing() {
-        pairing = nil
-    }
-
-    func pair(code: String, name: String) -> String? {
-        guard var current = pairing, current.expires > Date() else {
-            pairing = nil
-            return nil
-        }
-        guard code.trimmingCharacters(in: .whitespaces) == current.code else {
-            current.attemptsLeft -= 1
-            pairing = current.attemptsLeft > 0 ? current : nil
-            return nil
-        }
-        pairing = nil
-        var bytes = [UInt8](repeating: 0, count: 32)
-        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return nil }
-        let token = Data(bytes).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        let label = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
-        devices.append(WebDevice(id: UUID(), name: label.isEmpty ? "unnamed device" : label, tokenHash: Self.hash(token), pairedAt: Date()))
-        save()
-        return token
-    }
-
-    func device(for token: String?) -> WebDevice? {
-        guard let token, !token.isEmpty else { return nil }
-        let hash = Self.hash(token)
-        guard let index = devices.firstIndex(where: { $0.tokenHash == hash }) else { return nil }
-        if (devices[index].lastSeen ?? .distantPast).timeIntervalSinceNow < -300 {
-            devices[index].lastSeen = Date()
-            save()
-        }
-        return devices[index]
-    }
-
-    func list() -> [WebDevice] {
-        devices
-    }
-
-    func revoke(_ id: UUID) {
-        devices.removeAll { $0.id == id }
-        save()
-    }
-
-    private static func hash(_ token: String) -> String {
-        SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
-    }
-
-    private func save() {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(devices) else { return }
-        try? data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    static func log(_ message: String) {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
     }
 }
 
 struct WebRow: Sendable {
+    struct Lane: Sendable {
+        let label: String
+        let link: String?
+        let state: LaneState
+        let tint: String?
+        let symbol: String
+    }
     let key: String
     let repo: String
     let number: Int
@@ -225,236 +27,13 @@ struct WebRow: Sendable {
     let priority: String
     let pill: PillDisplay?
     let needsYou: Bool
-    let lanes: [String]
-}
-
-struct WebContext: RequestContext, RemoteAddressRequestContext {
-    var coreContext: CoreRequestContextStorage
-    let remoteAddress: SocketAddress?
-
-    init(source: ApplicationRequestContextSource) {
-        coreContext = .init(source: source)
-        remoteAddress = source.channel.remoteAddress
-    }
-}
-
-struct LocalNetworkOnly: RouterMiddleware {
-    typealias Context = WebContext
-
-    func handle(_ request: Request, context: Context, next: (Request, Context) async throws -> Response) async throws -> Response {
-        guard WebNetwork.allows(context.remoteAddress) else {
-            return Response(status: .forbidden)
-        }
-        var response = try await next(request, context)
-        response.headers[.contentSecurityPolicy] = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'"
-        response.headers[.cacheControl] = "no-store"
-        response.headers[.init("X-Content-Type-Options")!] = "nosniff"
-        response.headers[.init("Referrer-Policy")!] = "same-origin"
-        return response
-    }
-}
-
-@MainActor
-@Observable
-final class WebServer {
-    static let shared = WebServer()
-    static let enabledKey = "webServerEnabled"
-    static let portKey = "webServerPort"
-
-    @ObservationIgnored private var task: Task<Void, Never>?
-    private(set) var running = false
-    private(set) var lastError: String?
-
-    var port: Int {
-        let saved = UserDefaults.standard.integer(forKey: Self.portKey)
-        return (1024...65535).contains(saved) ? saved : 8443
-    }
-
-    var urls: [String] {
-        return ["https://localhost:\(port)"] + (WebNetwork.bonjourName.map { ["https://\($0).local:\(port)"] } ?? []) + WebNetwork.lanAddresses().map { "https://\($0):\(port)" }
-    }
-
-    func startIfEnabled() {
-        if UserDefaults.standard.bool(forKey: Self.enabledKey) { start() }
-    }
-
-    func start() {
-        guard task == nil else { return }
-        let port = port
-        do {
-            let tls = try WebCertificate.tlsConfiguration()
-            let router = Router(context: WebContext.self)
-            router.add(middleware: LocalNetworkOnly())
-            Self.routes(router)
-            let app = Application(
-                router: router,
-                server: try .tls(.http1(), tlsConfiguration: tls),
-                configuration: .init(address: .hostname("0.0.0.0", port: port), serverName: "Pull List")
-            )
-            lastError = nil
-            running = true
-            Self.log("starting on port \(port)")
-            task = Task.detached {
-                do {
-                    try await app.runService(gracefulShutdownSignals: [])
-                } catch {
-                    WebServer.log("stopped: \(error)")
-                    await MainActor.run {
-                        WebServer.shared.lastError = "\(error)"
-                    }
-                }
-                await MainActor.run {
-                    WebServer.shared.running = false
-                    WebServer.shared.task = nil
-                }
-            }
-        } catch {
-            lastError = (error as? WebCertificate.Failure)?.message ?? "\(error)"
-            Self.log("couldn't start: \(lastError ?? "")")
-            running = false
-        }
-    }
-
-    nonisolated static func log(_ line: String) {
-        let url = WebCertificate.folder.appendingPathComponent("server.log")
-        let entry = "\(Date().formatted(.iso8601)) \(line)\n"
-        if let handle = try? FileHandle(forWritingTo: url) {
-            handle.seekToEndOfFile()
-            handle.write(Data(entry.utf8))
-            try? handle.close()
-        } else {
-            try? entry.write(to: url, atomically: true, encoding: .utf8)
-        }
-    }
-
-    func stop() {
-        task?.cancel()
-        task = nil
-        running = false
-    }
-
-    nonisolated private static let cookie = "pl_session"
-
-    nonisolated private static func routes(_ router: Router<WebContext>) {
-        router.get("/") { request, _ -> Response in
-            guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
-                return redirect("/pair")
-            }
-            let (rows, auto, pool, autoOnAllowed) = await MainActor.run { (AppState.shared.webRows(), AppState.shared.autoMode, AppState.shared.codespaceUsage, AppState.shared.webCanTurnAutoOn) }
-            let error = await MainActor.run { AppState.shared.errorMessage }
-            let refused = request.uri.queryParameters["refused"].map(String.init)
-            let notice: String? = refused == "auto" ? AppState.autoOnRefusal
-                : refused != nil ? AppState.macTextRefusal
-                : request.uri.queryParameters["stale"] != nil ? "That had already changed, so nothing was done. Here's the current list." : error
-            return html(WebPages.list(rows, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice))
-        }
-        router.get("/pair") { _, _ -> Response in
-            html(WebPages.pair(error: nil))
-        }
-        router.post("/pair") { request, _ -> Response in
-            let body = try await request.body.collect(upTo: 4096)
-            let form = WebPages.form(String(buffer: body))
-            guard let token = await WebAuth.shared.pair(code: form["code"] ?? "", name: form["name"] ?? "") else {
-                return html(WebPages.pair(error: "That code didn't work. Make a new one in Pull List › Settings › Web."), status: .unauthorized)
-            }
-            var response = redirect("/")
-            response.headers[.setCookie] = "\(cookie)=\(token); Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Strict"
-            return response
-        }
-        router.post("/act") { request, _ -> Response in
-            guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
-                WebServer.log("act refused: not paired")
-                return redirect("/pair")
-            }
-            if let origin = request.headers[.origin], let host = request.head.authority, origin != "https://\(host)" {
-                WebServer.log("act refused: origin \(origin) for host \(host)")
-                return html(WebPages.message("That request didn't come from this page, so nothing was done."), status: .forbidden)
-            }
-            let body = try await request.body.collect(upTo: 4096)
-            let form = WebPages.form(String(buffer: body))
-            let key = form["key"] ?? "", action = form["action"] ?? ""
-            if form.keys.contains(where: { $0 != "key" && $0 != "action" }) {
-                WebServer.log("act refused: extra fields on \(key)")
-                return redirect("/?refused=text")
-            }
-            let done = await MainActor.run { AppState.shared.performFromWeb(key: key, action: action) }
-            WebServer.log("act \(action) on \(key): \(done ? "done" : "stale")")
-            return redirect(done ? "/#\(WebPages.anchor(key))" : "/?stale=1")
-        }
-        router.get("/item") { request, _ -> Response in
-            guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
-                return redirect("/pair")
-            }
-            let key = request.uri.queryParameters["key"].map(String.init) ?? ""
-            let pane = request.uri.queryParameters["pane"].flatMap { DetailSheet(rawValue: String($0)) }
-                ?? (request.uri.queryParameters["chat"] != nil ? .chat : nil)
-            guard let item = await MainActor.run(body: { AppState.shared.webItem(key: key, pane: pane) }) else { return redirect("/?stale=1") }
-            return html(WebPages.detail(item))
-        }
-        router.get("/actions") { request, _ -> Response in
-            guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
-                return redirect("/pair")
-            }
-            let key = request.uri.queryParameters["key"].map(String.init) ?? ""
-            guard let item = await MainActor.run(body: { AppState.shared.webItem(key: key) }) else { return redirect("/?stale=1") }
-            return html(WebPages.actions(item))
-        }
-        router.post("/panel") { request, _ -> Response in
-            if let refusal = await refuse(request) { return refusal }
-            let body = try await request.body.collect(upTo: 262_144)
-            let fields = WebPages.form(String(buffer: body))
-            let key = fields["key"] ?? ""
-            let next = await MainActor.run { AppState.shared.panelFromWeb(key: key, fields: fields) }
-            WebServer.log("panel \(fields["cmd"] ?? "") on \(key): \(next.map { $0.hasPrefix("/?refused") ? "refused" : "done" } ?? "stale")")
-            return redirect(next ?? "/?stale=1")
-        }
-        router.post("/menu") { request, _ -> Response in
-            if let refusal = await refuse(request) { return refusal }
-            let body = try await request.body.collect(upTo: 65_536)
-            let form = WebPages.form(String(buffer: body))
-            let key = form["key"] ?? "", command = form["cmd"] ?? ""
-            let next = await MainActor.run { AppState.shared.runFromWeb(key: key, command: command, fields: form) }
-            WebServer.log("menu \(command) on \(key): \(next.map { $0.hasPrefix("/?refused") ? "refused" : "done" } ?? "stale")")
-            return redirect(next ?? "/?stale=1")
-        }
-        router.post("/auto") { request, _ -> Response in
-            if let refusal = await refuse(request) { return refusal }
-            let body = try await request.body.collect(upTo: 256)
-            let on = WebPages.form(String(buffer: body))["on"] == "1"
-            if on, !(await MainActor.run { AppState.shared.webCanTurnAutoOn }) {
-                WebServer.log("auto on refused from the web")
-                return redirect("/?refused=auto")
-            }
-            await MainActor.run { AppState.shared.autoMode = on }
-            WebServer.log("auto turned \(on ? "on" : "off") from the web")
-            return redirect("/")
-        }
-        router.get("/logo.svg") { _, _ -> Response in
-            Response(status: .ok, headers: [.contentType: "image/svg+xml", .cacheControl: "max-age=86400"], body: .init(byteBuffer: ByteBuffer(string: WebLogo.svg())))
-        }
-        router.get("/apple-touch-icon.png") { _, _ -> Response in
-            Response(status: .ok, headers: [.contentType: "image/png", .cacheControl: "max-age=86400"], body: .init(byteBuffer: ByteBuffer(bytes: WebLogo.touchIcon)))
-        }
-        router.get("/app.js") { _, _ -> Response in
-            Response(status: .ok, headers: [.contentType: "text/javascript; charset=utf-8"], body: .init(byteBuffer: ByteBuffer(string: WebPages.script)))
-        }
-    }
-
-    nonisolated private static func refuse(_ request: Request) async -> Response? {
-        guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else { return Response(status: .unauthorized) }
-        if let origin = request.headers[.origin], let host = request.head.authority, origin != "https://\(host)" {
-            return Response(status: .forbidden)
-        }
-        return nil
-    }
-
-    nonisolated private static func html(_ page: String, status: HTTPResponse.Status = .ok) -> Response {
-        Response(status: status, headers: [.contentType: "text/html; charset=utf-8"], body: .init(byteBuffer: ByteBuffer(string: page)))
-    }
-
-    nonisolated private static func redirect(_ path: String) -> Response {
-        Response(status: .seeOther, headers: [.location: path])
-    }
+    let lanes: [Lane]
+    var working = false
+    var elsewhere = false
+    var redacted = false
+    var badge = ""
+    var reason: String?
+    var metadata: [String] = []
 }
 
 enum WebPages {
@@ -466,18 +45,8 @@ enum WebPages {
             .replacingOccurrences(of: "'", with: "&#39;")
     }
 
-    static func form(_ body: String) -> [String: String] {
-        var fields: [String: String] = [:]
-        for pair in body.split(separator: "&") {
-            let parts = pair.split(separator: "=", maxSplits: 1).map {
-                String($0).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? ""
-            }
-            if let key = parts.first { fields[key] = parts.count > 1 ? parts[1] : "" }
-        }
-        return fields
-    }
-
     static let style = """
+    <link rel="stylesheet" href="/app.css">
     <style>
     :root { color-scheme: light dark; --accent: #8250df; --line: rgba(128,128,128,.22); }
     * { box-sizing: border-box; }
@@ -534,9 +103,6 @@ enum WebPages {
       li { grid-template-columns: 34px minmax(0, 1fr) auto 36px; grid-template-areas: "emoji main pill more"; align-items: center; }
       .title { -webkit-line-clamp: 1; }
       .pillcell { justify-self: end; justify-content: flex-end; max-width: 360px; }
-    }
-    @container (min-width: 1100px) {
-      ul { columns: 2; column-gap: 0; column-rule: 1px solid var(--line); }
     }
     @media (horizontal-viewport-segments: 2) {
       main { container-type: normal; }
@@ -618,7 +184,7 @@ enum WebPages {
         """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pair · Pull List</title>\(style)</head><body>
         <header><h1><img class="logo" src="/logo.svg" alt="">Pair with Pull List</h1></header>
-        <p>In Pull List on the Mac, open Settings › Web and click Pair a Device, then enter the code here.</p>
+        <p>In Pull List on the desktop, open Settings › Web and click Pair a Device, then enter the code here.</p>
         \(error.map { "<p class=\"error\">\(escape($0))</p>" } ?? "")
         <form class="pair" method="post" action="/pair">
         <label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required autofocus></label>
@@ -637,6 +203,11 @@ enum WebPages {
             + (pill.companion.map { pillHTML($0, key: key, url: url).replacingOccurrences(of: "class=\"pill ", with: "class=\"pill companion ") } ?? "")
     }
 
+    static func externalLink(_ link: String, _ title: String) -> String {
+        guard let url = URL(string: link), ["http", "https"].contains(url.scheme) else { return "" }
+        return "<a href=\"\(escape(link))\" target=\"_blank\" rel=\"noopener noreferrer\">\(escape(title)) ↗</a> "
+    }
+
     static func pillHTML(_ pill: PillDisplay, key: String, url: String) -> String {
         let icon = pill.symbol == PillDisplay.progress ? "<span class=\"spin\" aria-hidden=\"true\"></span>" : Octicons.svg(for: pill.symbol)
         let trail = pill.trailing.map { "<span class=\"trail\">\(Octicons.svg(for: $0))</span>" } ?? ""
@@ -644,6 +215,9 @@ enum WebPages {
         let classes = "pill t-\(pill.tint.rawValue)\(pill.dashed ? " dashed" : "")"
         if let action = pill.perform {
             return "<form class=\"act\" method=\"post\" action=\"/act\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><input type=\"hidden\" name=\"action\" value=\"\(action.rawValue)\"><button type=\"submit\" class=\"\(classes)\">\(label)</button></form>"
+        }
+        if let link = pill.link, let target = URL(string: link), ["http", "https"].contains(target.scheme) {
+            return "<a class=\"\(classes)\" href=\"\(escape(link))\" target=\"_blank\" rel=\"noopener noreferrer\">\(label)</a>"
         }
         if pill.opensPR, pill.opens != .chat {
             return "<a class=\"\(classes)\" href=\"\(escape(url))\" target=\"_blank\" rel=\"noopener noreferrer\">\(label)</a>"
@@ -653,183 +227,6 @@ enum WebPages {
         }
         return "<span class=\"\(classes)\">\(label)</span>"
     }
-
-    static let script = """
-    (() => {
-      const onList = location.pathname === '/';
-      const layers = () => [...document.querySelectorAll('.layer')];
-      const top = () => layers().pop();
-
-      const updateGroups = () => {
-        let hiddenBelow = null;
-        for (const row of document.querySelectorAll('.board > li')) {
-          const depth = Number(row.dataset.depth);
-          if (hiddenBelow !== null && depth <= hiddenBelow) hiddenBelow = null;
-          row.hidden = hiddenBelow !== null;
-          const toggle = row.querySelector('.disclosure');
-          if (!toggle || row.hidden) continue;
-          const collapsed = localStorage.getItem(toggle.dataset.group) === 'closed';
-          toggle.setAttribute('aria-expanded', String(!collapsed));
-          if (collapsed) hiddenBelow = depth;
-        }
-      };
-      if (onList) updateGroups();
-
-      const swap = html => {
-        const next = new DOMParser().parseFromString(html, 'text/html');
-        const y = scrollY;
-        document.body.replaceChildren(...next.body.childNodes);
-        updateGroups();
-        scrollTo(0, y);
-      };
-
-      const fill = (layer, href, html) => {
-        const page = new DOMParser().parseFromString(html, 'text/html');
-        if (!page.querySelector('main.item')) return false;
-        const y = layer.scrollTop;
-        layer.replaceChildren(...page.body.querySelectorAll('header, main'));
-        layer.dataset.href = href;
-        layer.scrollTop = y;
-        return true;
-      };
-
-      setInterval(async () => {
-        const layer = top();
-        if (!layer || document.hidden || !layer.querySelector('main[data-poll]')) return;
-        const typing = [...layer.querySelectorAll('textarea')].some(t => t.value || t === document.activeElement);
-        if (typing || layer.style.transform) return;
-        try {
-          const response = await fetch(layer.dataset.href, { credentials: 'same-origin' });
-          if (response.ok) fill(layer, layer.dataset.href, await response.text());
-        } catch (e) {}
-      }, 3000);
-
-      const open = async href => {
-        try {
-          const response = await fetch(href, { credentials: 'same-origin' });
-          const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-          if (!page.querySelector('main.item')) return location.assign(href);
-          const layer = document.createElement('div');
-          layer.className = 'layer';
-          layer.dataset.href = href;
-          layer.append(...page.body.querySelectorAll('header, main'));
-          layer.style.transform = 'translateX(100%)';
-          document.body.append(layer);
-          layer.getBoundingClientRect();
-          layer.style.transition = 'transform .22s ease-out';
-          layer.style.transform = '';
-        } catch (error) {
-          location.assign(href);
-        }
-      };
-
-      const close = layer => {
-        layer.style.transition = 'transform .2s ease-in';
-        layer.style.transform = 'translateX(100%)';
-        setTimeout(() => {
-          layer.remove();
-        }, 190);
-      };
-
-      if (onList) {
-        let start = null, pull = 0;
-        const limit = 70;
-        const bar = () => document.getElementById('ptr');
-        addEventListener('touchstart', e => { if (scrollY <= 0 && !top()) start = e.touches[0].clientY; }, { passive: true });
-        addEventListener('touchmove', e => {
-          if (start === null) return;
-          pull = Math.max(0, e.touches[0].clientY - start);
-          bar().style.height = Math.min(pull / 2, limit) + 'px';
-          bar().textContent = pull > limit * 2 ? 'Release to reload' : 'Pull to reload';
-        }, { passive: true });
-        addEventListener('touchend', () => {
-          if (start === null) return;
-          start = null;
-          if (pull > limit * 2) {
-            bar().textContent = 'Reloading…';
-            location.reload();
-          } else {
-            bar().style.height = '0px';
-          }
-          pull = 0;
-        });
-
-        setInterval(async () => {
-          if (document.hidden || top()) return;
-          try {
-            const response = await fetch('/', { credentials: 'same-origin' });
-            if (response.ok && new URL(response.url).pathname === '/') swap(await response.text());
-          } catch (e) {}
-        }, 60000);
-      }
-
-      let from = null, dx = 0, dragged = null;
-      addEventListener('touchstart', e => {
-        const x = e.touches[0].clientX;
-        dragged = x < 28 ? top() : null;
-        from = dragged ? x : null;
-        dx = 0;
-        if (dragged) dragged.style.transition = 'none';
-      }, { passive: true });
-      addEventListener('touchmove', e => {
-        if (!dragged) return;
-        dx = Math.max(0, e.touches[0].clientX - from);
-        dragged.style.transform = `translateX(${dx}px)`;
-      }, { passive: true });
-      addEventListener('touchend', () => {
-        if (!dragged) return;
-        const layer = dragged;
-        dragged = null;
-        if (dx > 90) {
-          close(layer);
-        } else {
-          layer.style.transition = 'transform .18s';
-          layer.style.transform = '';
-        }
-      });
-
-      document.addEventListener('click', e => {
-        const toggle = e.target.closest('button.disclosure');
-        if (toggle) {
-          if (toggle.getAttribute('aria-expanded') === 'true') localStorage.setItem(toggle.dataset.group, 'closed');
-          else localStorage.removeItem(toggle.dataset.group);
-          updateGroups();
-          return;
-        }
-        const back = e.target.closest('a.back');
-        if (back) {
-          e.preventDefault();
-          const layer = back.closest('.layer');
-          if (layer) close(layer); else location.replace('/');
-          return;
-        }
-        const link = e.target.closest('a[href^="/item"], a[href^="/actions"]');
-        if (link && onList) { e.preventDefault(); open(link.getAttribute('href')); }
-      });
-
-      document.addEventListener('submit', async e => {
-        const form = e.target;
-        if (!form.matches('form.act, header form')) return;
-        e.preventDefault();
-        const data = new FormData(form);
-        if (e.submitter && e.submitter.name) data.set(e.submitter.name, e.submitter.value);
-        const button = e.submitter || form.querySelector('button');
-        if (button) button.disabled = true;
-        try {
-          const response = await fetch(form.getAttribute('action'), { method: 'POST', body: new URLSearchParams(data), credentials: 'same-origin' });
-          const url = new URL(response.url);
-          if (url.pathname === '/pair') return location.assign(url);
-          const html = await response.text();
-          const layer = form.closest('.layer');
-          if (layer && url.pathname !== '/' && fill(layer, url.pathname + url.search, html)) return;
-          if (!onList) return location.replace(response.url);
-          swap(html);
-        } catch (error) {
-          form.submit();
-        }
-      });
-    })();
-    """
 
     static func query(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
@@ -844,6 +241,13 @@ enum WebPages {
         let key = row.key
         var menu: [String] = []
         var forms: [String] = []
+        if let run = item.run {
+            if let link = run.taskURL { menu.append("<li>\(externalLink(link, "Open agent task"))</li>") }
+            if let link = run.buildTaskURL { menu.append("<li>\(externalLink(link, "Open build task"))</li>") }
+            if item.desktop, run.buildStartedAt != nil, run.buildError == nil {
+                menu.append("<li><form class=\"act\" method=\"post\" action=\"/desktop/cancel-build\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><button>Cancel Build…</button></form></li>")
+            }
+        }
         for entry in item.menu {
             switch entry.opens {
             case .agent? where item.run != nil, .test? where item.test != nil:
@@ -854,11 +258,11 @@ enum WebPages {
                 }
                 forms.append("<h3>Ask Copilot</h3>" + (item.chatText
                     ? "<form class=\"act text\" method=\"post\" action=\"/panel\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><textarea name=\"text\" placeholder=\"Ask anything about this \(item.row.isIssue ? "issue" : "pull request")\" required></textarea><button type=\"submit\" name=\"cmd\" value=\"send\"\(item.chat?.isRunning == true ? " disabled" : "")>Send</button></form>"
-                    : macNote))
+                    : desktopNote))
             case .notes? where !item.notesEditable:
-                forms.append("<h3>Autofix notes</h3>" + (item.notes.isEmpty ? "<p class=\"detail\">None.</p>" : "<p class=\"detail\">\(escape(item.notes))</p>") + macNote)
+                forms.append("<h3>Autofix notes</h3>" + (item.notes.isEmpty ? "<p class=\"detail\">None.</p>" : "<p class=\"detail\">\(escape(item.notes))</p>") + desktopNote)
             case .askAutofix? where !item.askAutofix:
-                forms.append("<h3>Ask Autofix</h3>" + macNote)
+                forms.append("<h3>Ask Autofix</h3>" + desktopNote)
             case .notes?:
                 forms.append("<h3>Autofix notes</h3><form class=\"act text\" method=\"post\" action=\"/menu\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><input type=\"hidden\" name=\"cmd\" value=\"notes\"><textarea name=\"text\" placeholder=\"Standing guidance added to every autofix run on this pull request\">\(escape(item.notes))</textarea><button type=\"submit\">Save Notes</button></form>")
             case .askAutofix?:
@@ -880,7 +284,7 @@ enum WebPages {
         <div class="meta">\(escape(row.repo))</div>
         <div class="pillcell">\(row.pill.map { pillCell($0, key: key, url: row.url) } ?? "")</div>
         <h3>Priority</h3><div class="prio">\(priorities)</div>
-        <h3>Actions</h3><ul class="menu"><li><a href="\(escape(row.url))" target="_blank" rel="noopener noreferrer">Open on GitHub<span>↗</span></a></li>\(menu.joined())</ul>
+        <h3>Actions</h3><ul class="menu"><li><a href="\(escape(row.url))" target="_blank" rel="noopener noreferrer">Open on GitHub<span>↗</span></a></li><li><button data-copy="\(escape(row.url))">Copy URL</button></li>\(menu.joined())</ul>
         \(forms.joined())</main><script src="/app.js"></script></body></html>
         """
     }
@@ -902,7 +306,7 @@ enum WebPages {
         return "<span class=\"pool\(pool.inUse == pool.total ? " full" : "")\" aria-label=\"\(label)\">\(Octicons.svg(for: "shippingbox"))\(pool.inUse)/\(pool.total)\(queued)</span>"
     }
 
-    static func list(_ rows: [BoardEntry<WebRow>], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil) -> String {
+    static func list(_ rows: [BoardEntry<WebRow>], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil, toolbar: String = "") -> String {
         let items = rows.map { entry -> String in
             let depth = "data-depth=\"\(entry.depth)\" style=\"--depth:\(entry.depth)\""
             let row: WebRow
@@ -917,24 +321,34 @@ enum WebPages {
                 row = item
                 childCount = count
             }
-            let classes = [row.needsYou ? "you" : nil, row.priority == "low" || row.priority == "blocked" ? "dim" : nil].compactMap { $0 }.joined(separator: " ")
-            let lanes = row.lanes.map { " · \(escape($0))" }.joined()
+            let classes = [row.needsYou ? "you" : nil, row.priority == "low" || row.priority == "blocked" || row.elsewhere ? "dim" : nil].compactMap { $0 }.joined(separator: " ")
+            let lanes = row.lanes.map { lane -> String in
+                let tint = lane.state == .passing ? PillDisplay.Tint(rawValue: lane.tint ?? "") ?? .green : lane.state == .pending ? .yellow : .red
+                let label = "<span class=\"pill t-\(tint.rawValue)\(lane.state == .failing && lane.link != nil ? " dashed" : "")\">\(Octicons.svg(for: lane.symbol))\(escape(lane.label))</span>"
+                guard let link = lane.link, let url = URL(string: link), ["http", "https"].contains(url.scheme) else { return label }
+                return "<a href=\"\(escape(link))\" target=\"_blank\" rel=\"noopener noreferrer\">\(label)</a>"
+            }.joined()
+            let number = Redactor.number(row.number, row.redacted)
+            let badge = row.badge.isEmpty ? "" : "<span class=\"badge\">\(escape(row.badge))</span>"
+            var metadata = [Redactor.text(row.repo, row.redacted)] + (row.isIssue ? ["issue"] : []) + row.metadata
+            if childCount > 0 { metadata.append("\(childCount) linked") }
+            if row.priority != "normal" { metadata.append(row.priority) }
             let disclosure = childCount == 0 ? "" : """
-            <button type="button" class="disclosure" data-group="collapsed:\(escape(row.key))" aria-expanded="true" aria-label="\(childCount) items under #\(row.number)"></button>
+            <button type="button" class="disclosure" data-group="collapsed:\(escape(row.key))" aria-expanded="true" aria-label="\(childCount) items under \(number)"></button>
             """
             return """
-            <li id="\(anchor(row.key))" class="\(classes)" \(depth)><div class="emoji">\(escape(row.emoji))\(disclosure)</div><div class="main">\
-            <a class="title\(row.priority == "high" ? " high" : "")" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num">#\(row.number)</span>\(escape(row.title))</a>\
-            <div class="meta">\(escape(row.repo))\(row.isIssue ? " · issue" : "")\(row.priority == "normal" ? "" : " · \(escape(row.priority))")\(lanes)</div></div>\
-            <div class="pillcell">\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>\
-            <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></li>
+            <li id="\(anchor(row.key))" class="\(classes)" \(depth) data-key="\(escape(row.key))" draggable="true"><div class="emoji"><button class="pick" aria-label="Choose emoji">\(row.emoji.isEmpty ? "＋" : escape(row.emoji))</button>\(disclosure)</div><div class="main">\
+            <a class="title\(row.priority == "high" ? " high" : "")" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num">\(number)</span>\(badge)<span class="subject">\(escape(Redactor.title(row.title, row.redacted)))</span></a>\
+            <div class="meta">\(escape(metadata.joined(separator: " · ")))</div></div>\
+            <div class="pillcell" title="\(escape(row.reason ?? ""))">\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")\(lanes)<button class="work" aria-label="Working on this until the next push" aria-pressed="\(row.working)" title="Working on this until the next push">\(Octicons.svg(for: "hammer"))</button></div>\
+            <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for \(number)">⋯</a></li>
             """
         }.joined(separator: "\n")
         return """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="60"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title>\(style)</head><body>
-        <header><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(autoControl(auto: auto, onAllowed: autoOnAllowed))\(poolHTML(pool))</header>
+        <header class="tools"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(toolbar)\(poolHTML(pool))\(autoControl(auto: auto, onAllowed: autoOnAllowed))</header>
         <div id="ptr" aria-live="polite"></div>
-        \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main><ul class="board">\(items)</ul></main><script src="/app.js"></script></body></html>
+        \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main><ul class="board">\(items)</ul><p id="empty" \(items.isEmpty ? "" : "hidden")>\(items.isEmpty ? "No open work on your board." : "No matching items.")</p></main><script src="/app.js"></script></body></html>
         """
     }
 }

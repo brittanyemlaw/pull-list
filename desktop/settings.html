@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Settings · Pull List</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/desktop/settings.js"></script>
+</head>
+<body class="preferences">
+  <header>
+    <a href="/" class="back">‹ Pull List</a><h1>Settings</h1>
+    <output id="status" role="status"></output>
+    <button class="primary" id="save" disabled>Save changes</button>
+  </header>
+  <main>
+    <nav aria-label="Settings">
+      <a href="#general">General</a><a href="#workflow">Workflow</a><a href="#agents">Agents</a>
+      <a href="#codespaces">Codespaces</a><a href="#web">Web</a><a href="#plugins">Plugins</a>
+    </nav>
+    <div id="pages" hidden>
+      <section id="general">
+        <h2>General</h2>
+        <label>Default model <input list="models" id="defaultModel" placeholder="Agent default"></label>
+        <datalist id="models"></datalist>
+        <label>Local clones folder <input id="clonesFolder" placeholder="~/workspace"></label>
+        <label>Instructions for every agent <textarea id="generalPrompt" rows="8"></textarea></label>
+        <div class="buttons"><button id="clear">Clear</button><button id="restore">Restore default</button></div>
+        <label><input type="checkbox" id="redacted"> Redact the board for screenshots</label>
+        <h3>Transfer settings</h3>
+        <p>Exports include prompts, paths, pools and lanes, but not sign-in, history, Auto or web access. Only import settings you trust.</p>
+        <div class="buttons"><button data-export="settings">Export settings…</button><button data-import="settings">Import settings…</button></div>
+        <h3>GitHub</h3><button id="logout">Sign out</button>
+      </section>
+      <section id="workflow" hidden>
+        <h2>Workflow</h2>
+        <label><input type="checkbox" id="auto"> Auto</label>
+        <p>Changes immediately. Auto can rerun checks, request enabled reviews, start tests and run agents that can push changes.</p>
+        <label><input type="checkbox" id="requestsCopilot"> Request Copilot reviews</label>
+        <label><input type="checkbox" id="groupsEmojiTests"> Group Codespace tests by emoji</label>
+        <label><input type="checkbox" id="rolloutBatching"> Batch issues for rollout</label>
+        <label>Hidden issue types <input id="hiddenIssueTypes" placeholder="Comma-separated names"></label>
+        <label>Repositories excluded from tests <input id="excluded" placeholder="owner/repo, owner/another"></label>
+        <h3>Check lanes</h3><p id="lanes"></p>
+        <div class="buttons"><button data-export="lanes">Export check lanes…</button><button data-import="lanes">Import check lanes…</button></div>
+      </section>
+      <section id="agents" hidden>
+        <h2>Agents</h2>
+        <label>Agent <select id="agent"></select></label>
+        <div id="agentEditor"></div>
+      </section>
+      <section id="codespaces" hidden>
+        <h2>Codespaces</h2>
+        <p>Enabled pools allow background discovery. Running jobs can start stopped Codespaces and incur charges. Agents reserve their own Codespace.</p>
+        <div id="pools"></div>
+        <button id="add">Add pool</button>
+        <h3>Discovered Codespaces</h3><p id="inventory"></p>
+      </section>
+      <section id="web" hidden>
+        <h2>Web access</h2>
+        <p>Allow paired devices on your private network to use the board over HTTPS. Changes here apply immediately.</p>
+        <label>Port <input id="port" type="number" min="1024" max="65535" value="8443"></label>
+        <div class="buttons"><button id="listen">Start web access</button><button id="pair" disabled>Pair a device</button></div>
+        <p id="urls"></p><p id="fingerprint"></p><strong id="code"></strong>
+        <h3>Paired devices</h3><div id="devices"></div>
+      </section>
+      <section id="plugins" hidden>
+        <h2>Plugins</h2><div id="installed"></div>
+      </section>
+    </div>
+  </main>
+  <input type="file" id="file" accept=".json,application/json" hidden>
+  <dialog id="preview"><h2>Review import</h2><p id="summary"></p><pre></pre>
+    <div class="buttons"><button id="cancel">Cancel</button><button class="primary" id="apply">Import</button></div>
+  </dialog>
+</body>
+</html>

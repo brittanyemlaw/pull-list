@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// GraphQL null is a valid answer for some fields. An omitted field isn't.
 @propertyWrapper
@@ -743,6 +746,7 @@ enum GitHubClient {
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: launchPath)
+                process.standardInput = FileHandle.nullDevice
                 process.arguments = args
 
                 let out = Pipe()

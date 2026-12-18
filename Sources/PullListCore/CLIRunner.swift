@@ -4,7 +4,7 @@ enum CLIRunner {
     static let clonesKey = "agentClonesFolder"
 
     static var clonesFolder: URL {
-        let saved = UserDefaults.standard.string(forKey: clonesKey)?.trimmingCharacters(in: .whitespaces) ?? ""
+        let saved = Storage.defaults.string(forKey: clonesKey)?.trimmingCharacters(in: .whitespaces) ?? ""
         let path = saved.isEmpty ? "~/workspace" : saved
         return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
     }
@@ -18,18 +18,43 @@ enum CLIRunner {
     static let worktrees = Storage.directory.appendingPathComponent("worktrees", isDirectory: true)
 
     static var executable: String? {
-        ["/opt/homebrew/bin/copilot", "/usr/local/bin/copilot", (("~/.local/bin/copilot") as NSString).expandingTildeInPath]
-            .first { FileManager.default.isExecutableFile(atPath: $0) }
+        tool("copilot")?.path
     }
 
     static var isAvailable: Bool { executable != nil }
 
-    private static let searchPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    #if os(Windows)
+    private static let separator: Character = ";"
+    private static let suffix = ".exe"
+    #else
+    private static let separator: Character = ":"
+    private static let suffix = ""
+    #endif
+
+    private static let searchPath: String = {
+        let env = ProcessInfo.processInfo.environment
+        var paths = (env["PATH"] ?? env["Path"] ?? "").split(separator: separator).map(String.init)
+        #if !os(Windows)
+        paths += [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path,
+                  "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        #endif
+        return paths.filter { ($0 as NSString).isAbsolutePath }.joined(separator: String(separator))
+    }()
+
+    static func tool(_ name: String) -> URL? {
+        for path in searchPath.split(separator: separator) {
+            let url = URL(fileURLWithPath: String(path)).appendingPathComponent(name + suffix)
+            if FileManager.default.isExecutableFile(atPath: url.path) { return url }
+        }
+        return nil
+    }
 
     static var cleanEnvironment: [String: String] {
         let inherited = ProcessInfo.processInfo.environment
         var env = ["PATH": searchPath, "GIT_TERMINAL_PROMPT": "0"]
-        for key in ["HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SSH_AUTH_SOCK", "SHELL"] {
+        for key in ["HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SSH_AUTH_SOCK", "SHELL",
+                    "USERPROFILE", "SystemRoot", "SYSTEMROOT", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP",
+                    "ProgramFiles", "PATHEXT", "ComSpec", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS"] {
             if let value = inherited[key] { env[key] = value }
         }
         return env
@@ -40,14 +65,17 @@ enum CLIRunner {
         let path: String
     }
 
-    struct Failure: Error {
+    struct Failure: LocalizedError {
         let message: String
+        var errorDescription: String? { message }
     }
 
     @discardableResult
     private static func git(_ args: [String], in directory: String? = nil) throws -> String {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        guard let git = tool("git") else { throw Failure(message: "Install Git and add it to PATH.") }
+        process.executableURL = git
+        process.standardInput = FileHandle.nullDevice
         process.arguments = (directory.map { ["-C", $0] } ?? []) + args
         process.environment = cleanEnvironment
         let out = Pipe()
@@ -207,20 +235,34 @@ enum CLIRunner {
     static func start(prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false) throws -> String {
         guard let executable else { throw Failure(message: "the copilot cli isn't installed") }
         let base = folder.appendingPathComponent(UUID().uuidString).path
-        var args = [executable, "-p", prompt, "--no-ask-user", "--output-format", "json"] + permissions(readOnly: readOnly)
+        var args = ["-p", prompt, "--no-ask-user", "--output-format", "json"] + permissions(readOnly: readOnly)
         if let model { args += ["--model", model] }
         if let resume { args += ["--resume", resume] }
         for dir in extraDirs { args += ["--add-dir", dir] }
         for rule in denied { args += ["--deny-tool", rule] }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "\"$@\" >\"$PL_BASE.jsonl\" 2>\"$PL_BASE.log\"; echo $? >\"$PL_BASE.exit\"", "sh"] + args
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = args
         process.currentDirectoryURL = URL(fileURLWithPath: directory)
-        var env = cleanEnvironment
-        env["PL_BASE"] = base
-        process.environment = env
+        process.environment = cleanEnvironment
+        process.standardInput = FileHandle.nullDevice
+        func log(_ suffix: String) throws -> FileHandle {
+            let url = URL(fileURLWithPath: base + suffix)
+            try Data().write(to: url)
+            return try FileHandle(forWritingTo: url)
+        }
+        process.standardOutput = try log(".jsonl")
+        process.standardError = try log(".log")
+        process.terminationHandler = { finished in
+            do {
+                try String(finished.terminationStatus).write(toFile: base + ".exit", atomically: true, encoding: .utf8)
+            } catch {
+                WebServer.log("Couldn't record agent exit: \(error.localizedDescription)")
+            }
+            processLock.withLock { running[base] = nil }
+        }
         try process.run()
-        try String(process.processIdentifier).write(toFile: base + ".pid", atomically: true, encoding: .utf8)
+        processLock.withLock { if process.isRunning { running[base] = process } }
         return base
     }
 
@@ -398,7 +440,7 @@ enum CLIRunner {
     }
 
     private static func fetchInventory() -> Data? {
-        shell("gh api --paginate --slurp 'user/codespaces?per_page=100'")
+        command("gh", ["api", "--paginate", "--slurp", "user/codespaces?per_page=100"])
     }
 
     static func codespaceInventory(fetch: () -> Data? = fetchInventory) throws -> [Codespace] {
@@ -434,15 +476,15 @@ enum CLIRunner {
     }
 
     static func verify(_ pool: CodespacePool) throws -> [String] {
-        guard shell("gh --version && env -u GH_TOKEN -u GITHUB_TOKEN gh codespace ssh --help") != nil else {
-            throw Failure(message: "Install or update GitHub CLI (gh) on this Mac.")
+        guard command("gh", ["codespace", "ssh", "--help"]) != nil else {
+            throw Failure(message: "Install or update GitHub CLI (gh) on this computer.")
         }
-        guard shell("gh auth status --hostname github.com --active") != nil else {
-            throw Failure(message: "Sign in with gh auth login on this Mac, then verify again.")
+        guard command("gh", ["auth", "status", "--hostname", "github.com", "--active"]) != nil else {
+            throw Failure(message: "Sign in with gh auth login on this computer, then verify again.")
         }
         if pool.tests {
-            guard let executable, shell("\(quoted(executable)) --version") != nil else {
-                throw Failure(message: "Tests require Copilot CLI on this Mac. Install it and run copilot login.")
+            guard command("copilot", ["--version"]) != nil else {
+                throw Failure(message: "Tests require Copilot CLI on this computer. Install it and run copilot login.")
             }
         }
         var candidate = pool
@@ -496,14 +538,12 @@ enum CLIRunner {
         return RepositoryScope(repository: path)?.rawValue
     }
 
-    private nonisolated static func quoted(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    nonisolated static func shell(_ command: String, timeout: TimeInterval = 30) -> Data? {
+    static func command(_ name: String, _ arguments: [String], timeout: TimeInterval = 30) -> Data? {
+        guard let url = tool(name) else { return nil }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", command]
+        process.executableURL = url
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
         process.environment = cleanEnvironment
         let out = Pipe()
         process.standardOutput = out
@@ -517,29 +557,25 @@ enum CLIRunner {
         return process.terminationStatus == 0 ? data : nil
     }
 
+    private static let processLock = NSLock()
+    nonisolated(unsafe) private static var running: [String: Process] = [:]
+
     static func isAlive(_ base: String) -> Bool {
         if CodespaceRunner.remote(base) != nil { return CodespaceRunner.isAlive(base) }
-        guard let pid = (try? String(contentsOfFile: base + ".pid", encoding: .utf8)).flatMap({ Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) else { return false }
-        return kill(pid, 0) == 0
+        return processLock.withLock { running[base] != nil }
     }
 
-    static let interrupted = "stopped before finishing, probably because Pull List or the Mac restarted. retry to run it again"
+    static let interrupted = "stopped before finishing, probably because Pull List or the desktop restarted. retry to run it again"
 
     static func stop(_ base: String) {
         if CodespaceRunner.remote(base) != nil { return CodespaceRunner.stop(base) }
-        guard let pid = (try? String(contentsOfFile: base + ".pid", encoding: .utf8)).flatMap({ Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) else { return }
-        let pgrep = Process()
-        pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        pgrep.arguments = ["-P", String(pid)]
-        let out = Pipe()
-        pgrep.standardOutput = out
-        try? pgrep.run()
-        let children = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        pgrep.waitUntilExit()
-        for child in children.split(whereSeparator: \.isNewline).compactMap({ Int32($0) }) {
-            kill(child, SIGTERM)
-        }
-        kill(pid, SIGTERM)
+        let process = processLock.withLock { running[base] }
+        if let process, process.isRunning { process.terminate() }
+    }
+
+    static func stopLocalRuns() {
+        let processes = processLock.withLock { Array(running.values) }
+        for process in processes where process.isRunning { process.terminate() }
     }
 
     static func cleanUp(_ base: String) {

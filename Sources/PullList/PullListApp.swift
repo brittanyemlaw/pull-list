@@ -1,13 +1,8 @@
-import SwiftUI
 import PullListCore
 
 @main
-struct PullListApp: App {
-    @NSApplicationDelegateAdaptor(PullListAppDelegate.self) var delegate
-
-    init() {
-        AppState.shared.install([])
+enum PullListApp {
+    static func main() async {
+        await DesktopHost.run()
     }
-
-    var body: some Scene { PullListWindow() }
 }

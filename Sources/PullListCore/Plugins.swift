@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 @MainActor
 public protocol PullListPlugin: AnyObject {
@@ -15,10 +15,6 @@ public protocol PullListPlugin: AnyObject {
 
     func isWorking(on item: WorkItem) -> Bool
     func attention(for item: WorkItem) -> String?
-
-    func accessory(for item: WorkItem) -> AnyView?
-    func issueDetail(for item: WorkItem) -> AnyView?
-    func toolbar() -> AnyView?
 }
 
 public extension PullListPlugin {
@@ -35,10 +31,6 @@ public extension PullListPlugin {
 
     func isWorking(on item: WorkItem) -> Bool { false }
     func attention(for item: WorkItem) -> String? { nil }
-
-    func accessory(for item: WorkItem) -> AnyView? { nil }
-    func issueDetail(for item: WorkItem) -> AnyView? { nil }
-    func toolbar() -> AnyView? { nil }
 }
 
 public struct IssueDetail: Sendable {

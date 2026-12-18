@@ -1,6 +1,7 @@
 import Foundation
 import Observation
-import AppKit
+
+let defaultEmoji = ["🔥", "🧪", "🐛", "🧹", "🚀", "📊", "🔐", "📝", "⚙️", "🩹", "🧩", "⏳"]
 
 struct CodespaceSnapshot: Sendable {
     let probedAt: Date
@@ -13,17 +14,17 @@ public final class AppState {
     var pullRequests: [WorkItem] = []
     var annotations: [String: Annotation] = [:]
     var sortMode: SortMode = .custom {
-        didSet { UserDefaults.standard.set(sortMode.rawValue, forKey: "sortMode") }
+        didSet { Storage.defaults.set(sortMode.rawValue, forKey: "sortMode") }
     }
     public var redacted = false {
-        didSet { UserDefaults.standard.set(redacted, forKey: "redacted") }
+        didSet { Storage.defaults.set(redacted, forKey: "redacted") }
     }
     var workflow: WorkflowPreferences {
-        didSet { workflow.save(to: .standard) }
+        didSet { workflow.save(to: Storage.defaults) }
     }
     var autoMode = false {
         didSet {
-            UserDefaults.standard.set(autoMode, forKey: "autoMode")
+            Storage.defaults.set(autoMode, forKey: "autoMode")
             if autoMode { runAuto() }
         }
     }
@@ -41,9 +42,8 @@ public final class AppState {
     var agentRuns: [String: AgentRun] = [:]
     var codespaceTests: [String: CodespaceTest] = [:]
     var chats: [String: ChatThread] = [:]
-    var sheet: SheetRequest?
     let codespaces = CodespacePools()
-    private var testedOn: [String: String] = UserDefaults.standard.dictionary(forKey: "testedOn") as? [String: String] ?? [:]
+    private var testedOn: [String: String] = Storage.defaults.dictionary(forKey: "testedOn") as? [String: String] ?? [:]
     private var copilotRequestedAt: [String: Date] = [:]
     private var remoteSyncedAt: [String: Date] = [:]
     private let chatStore = ChatStore()
@@ -58,7 +58,7 @@ public final class AppState {
     public static let shared = AppState()
     private(set) var installed: [any PullListPlugin] = []
     private var disabledPlugins: Set<String> = [] {
-        didSet { UserDefaults.standard.set(Array(disabledPlugins).sorted(), forKey: "disabledPlugins") }
+        didSet { Storage.defaults.set(Array(disabledPlugins).sorted(), forKey: "disabledPlugins") }
     }
     private var userLanes: [LaneSpec] = []
     private var hasSyncedThisLaunch = false
@@ -69,25 +69,25 @@ public final class AppState {
 
     init() {
         let base = Storage.directory
-        workflow = WorkflowPreferences.load(defaults: .standard, directory: base)
+        workflow = WorkflowPreferences.load(defaults: Storage.defaults, directory: base)
         AgentDispatch.migrate()
         storeURL = base.appendingPathComponent("annotations.json")
         cacheURL = base.appendingPathComponent("pull-requests.json")
         lanesURL = base.appendingPathComponent("lanes.json")
 
-        if let raw = UserDefaults.standard.string(forKey: "sortMode"),
+        if let raw = Storage.defaults.string(forKey: "sortMode"),
            let mode = SortMode(rawValue: raw) {
             sortMode = mode
         }
-        recentEmoji = UserDefaults.standard.stringArray(forKey: "recentEmoji") ?? defaultEmoji
-        agentDisabled = Set(UserDefaults.standard.stringArray(forKey: "agentDisabled") ?? [])
-        buildDisabled = Set(UserDefaults.standard.stringArray(forKey: "buildDisabled") ?? [])
-        testsDisabledRepos = Set(UserDefaults.standard.stringArray(forKey: "testsDisabledRepos") ?? [])
-        redacted = UserDefaults.standard.bool(forKey: "redacted")
-        autoMode = UserDefaults.standard.bool(forKey: "autoMode")
-        autoFired = UserDefaults.standard.dictionary(forKey: "autoFired") as? [String: String] ?? [:]
-        autoAutofixRuns = UserDefaults.standard.dictionary(forKey: "autoAutofixRuns") as? [String: Int] ?? [:]
-        disabledPlugins = Set(UserDefaults.standard.stringArray(forKey: "disabledPlugins") ?? [])
+        recentEmoji = Storage.defaults.stringArray(forKey: "recentEmoji") ?? defaultEmoji
+        agentDisabled = Set(Storage.defaults.stringArray(forKey: "agentDisabled") ?? [])
+        buildDisabled = Set(Storage.defaults.stringArray(forKey: "buildDisabled") ?? [])
+        testsDisabledRepos = Set(Storage.defaults.stringArray(forKey: "testsDisabledRepos") ?? [])
+        redacted = Storage.defaults.bool(forKey: "redacted")
+        autoMode = Storage.defaults.bool(forKey: "autoMode")
+        autoFired = Storage.defaults.dictionary(forKey: "autoFired") as? [String: String] ?? [:]
+        autoAutofixRuns = Storage.defaults.dictionary(forKey: "autoAutofixRuns") as? [String: Int] ?? [:]
+        disabledPlugins = Set(Storage.defaults.stringArray(forKey: "disabledPlugins") ?? [])
         load()
         loadLanes()
         loadCache()
@@ -151,7 +151,7 @@ public final class AppState {
         var updated = recentEmoji.filter { $0 != emoji }
         updated.insert(emoji, at: 0)
         recentEmoji = Array(updated.prefix(20))
-        UserDefaults.standard.set(recentEmoji, forKey: "recentEmoji")
+        Storage.defaults.set(recentEmoji, forKey: "recentEmoji")
     }
 
     var sorted: [WorkItem] {
@@ -223,11 +223,17 @@ public final class AppState {
 
     public func refresh() async {
         guard signedIn, !isLoading else { return }
+        let credential = Auth.token()
         refreshCodespacePool()
         isLoading = true
         errorMessage = nil
         do {
             let fetched = try await GitHubClient.fetch(lanes: lanes, hiddenIssueTypes: workflow.hiddenTypeNames)
+            guard signedIn, Auth.token() == credential else {
+                isLoading = false
+                if signedIn { await refresh() }
+                return
+            }
             if let warning = fetched.warnings.first {
                 errorMessage = "github hid some results: \(warning)"
             }
@@ -242,7 +248,7 @@ public final class AppState {
             retryQueuedReruns()
             runAuto()
         } catch is SignedOut {
-            signOut()
+            if Auth.token() == credential { signOut() }
         } catch {
             errorMessage = GitHubClient.friendlyMessage(error)
         }
@@ -257,9 +263,8 @@ public final class AppState {
                 let code = try await Auth.startDeviceFlow()
                 guard let self, !Task.isCancelled else { return }
                 self.signIn = .waiting(code: code.user_code, url: code.verification_uri)
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(code.user_code, forType: .string)
-                if let url = URL(string: code.verification_uri) { NSWorkspace.shared.open(url) }
+                DesktopHost.notify("copy", code.user_code)
+                if let url = URL(string: code.verification_uri) { DesktopHost.open(url) }
 
                 let token = try await Auth.waitForToken(code)
                 guard !Task.isCancelled else { return }
@@ -292,7 +297,10 @@ public final class AppState {
     }
 
     func signOut() {
+        cancelSignIn()
+        autoMode = false
         Auth.signOut()
+        DesktopHost.notify("stopWeb", "")
         signedIn = false
         pullRequests = []
         lastRefreshed = nil
@@ -393,13 +401,13 @@ public final class AppState {
             changed = true
             perform(action, on: pr, auto: true)
         }
-        if changed { UserDefaults.standard.set(autoFired, forKey: "autoFired") }
+        if changed { Storage.defaults.set(autoFired, forKey: "autoFired") }
     }
 
     private func resetAutoCount(_ pr: WorkItem) {
         guard autoAutofixRuns[pr.key] != nil else { return }
         autoAutofixRuns[pr.key] = nil
-        UserDefaults.standard.set(autoAutofixRuns, forKey: "autoAutofixRuns")
+        Storage.defaults.set(autoAutofixRuns, forKey: "autoAutofixRuns")
     }
 
     func markSeen(_ pr: WorkItem) {
@@ -410,7 +418,7 @@ public final class AppState {
 
     func open(_ pr: WorkItem) {
         markSeen(pr)
-        if let url = URL(string: pr.url) { NSWorkspace.shared.open(url) }
+        if let url = URL(string: pr.url) { DesktopHost.open(url) }
     }
 
     func approveWorkflows(_ pr: WorkItem) async {
@@ -506,7 +514,7 @@ public final class AppState {
 
     func setTestsDisabled(in repo: String, _ disabled: Bool) {
         if disabled { testsDisabledRepos.insert(repo.lowercased()) } else { testsDisabledRepos.remove(repo.lowercased()) }
-        UserDefaults.standard.set(testsDisabledRepos.sorted(), forKey: "testsDisabledRepos")
+        Storage.defaults.set(testsDisabledRepos.sorted(), forKey: "testsDisabledRepos")
     }
 
     func isAgentDisabled(_ pr: WorkItem) -> Bool {
@@ -520,7 +528,7 @@ public final class AppState {
         } else {
             agentDisabled.remove(pr.key)
         }
-        UserDefaults.standard.set(agentDisabled.sorted(), forKey: "agentDisabled")
+        Storage.defaults.set(agentDisabled.sorted(), forKey: "agentDisabled")
     }
 
     func canRunAgent(_ pr: WorkItem) -> Bool {
@@ -531,7 +539,7 @@ public final class AppState {
     func startAgent(_ pr: WorkItem, auto: Bool = false) {
         if auto, !pr.isIssue {
             autoAutofixRuns[pr.key, default: 0] += 1
-            UserDefaults.standard.set(autoAutofixRuns, forKey: "autoAutofixRuns")
+            Storage.defaults.set(autoAutofixRuns, forKey: "autoAutofixRuns")
         } else if !auto {
             resetAutoCount(pr)
         }
@@ -578,7 +586,7 @@ public final class AppState {
     func setBuildDisabled(_ pr: WorkItem, _ disabled: Bool) {
         guard pr.isIssue else { return }
         if disabled { buildDisabled.insert(pr.key) } else { buildDisabled.remove(pr.key) }
-        UserDefaults.standard.set(buildDisabled.sorted(), forKey: "buildDisabled")
+        Storage.defaults.set(buildDisabled.sorted(), forKey: "buildDisabled")
     }
 
     func canBuild(_ pr: WorkItem) -> Bool {
@@ -688,7 +696,7 @@ public final class AppState {
 
     func openBuildTask(_ pr: WorkItem) {
         guard let link = agentRuns[pr.key]?.buildTaskURL, let url = URL(string: link) else { return }
-        NSWorkspace.shared.open(url)
+        DesktopHost.open(url)
     }
 
     func cancelBuild(_ pr: WorkItem) {
@@ -698,9 +706,9 @@ public final class AppState {
             return
         }
         if let link = run.buildTaskURL, let url = URL(string: link) {
-            NSWorkspace.shared.open(url)
+            DesktopHost.open(url)
         } else if run.buildInApp == true, let url = URL(string: "ghapp://") {
-            NSWorkspace.shared.open(url)
+            DesktopHost.open(url)
         }
         forgetBuild(pr)
     }
@@ -1077,7 +1085,7 @@ public final class AppState {
             let queued = codespaceTests.filter { $0.value.status == .queued }.sorted { $0.value.startedAt < $1.value.startedAt }
             for (key, test) in queued where codespaceTests[key]?.status == .queued {
                 guard let pr = pullRequests.first(where: { $0.key == key }), canTest(pr), let pool = testPool(for: pr.repo) else {
-                    blockTest(key, message: "This PR needs a matching test pool in Settings > Codespaces and Copilot CLI on this Mac.")
+                    blockTest(key, message: "This PR needs a matching test pool in Settings > Codespaces and Copilot CLI on this computer.")
                     continue
                 }
                 let eligible = testStack(for: pr)
@@ -1127,7 +1135,7 @@ public final class AppState {
             codespaceTests[member.key]?.progress = "starting \(codespace)"
             testedOn[member.key] = codespace
         }
-        UserDefaults.standard.set(testedOn, forKey: "testedOn")
+        Storage.defaults.set(testedOn, forKey: "testedOn")
         testStore.save(codespaceTests)
         do {
             let base = try CLIRunner.start(prompt: prompt, directory: CLIRunner.testDirectory(for: pr.repo), extraDirs: [], model: AgentDispatch.model(for: .test), denied: CLIRunner.testDenied)
@@ -1153,7 +1161,7 @@ public final class AppState {
             + "\n\nDetails:\n\(test.details ?? "none")"
         if auto {
             autoAutofixRuns[pr.key, default: 0] += 1
-            UserDefaults.standard.set(autoAutofixRuns, forKey: "autoAutofixRuns")
+            Storage.defaults.set(autoAutofixRuns, forKey: "autoAutofixRuns")
         } else {
             resetAutoCount(pr)
         }
@@ -1264,7 +1272,7 @@ public final class AppState {
             guard let checkout = setup.checkouts.first else { throw CLIRunner.Failure(message: "couldn't check out \(head) of \(pr.repo) in the codespace") }
             if setup.readOnly.contains(pr.repo) {
                 await MainActor.run {
-                    self.updateRun(key) { $0.locationNote = "Ran on this Mac: the codespace can't push to \(pr.repo)." }
+                    self.updateRun(key) { $0.locationNote = "Ran on this computer: the codespace can't push to \(pr.repo)." }
                     self.launchCLIAutofix(pr, prompt: prompt, head: head, reviewOnly: reviewOnly, job: job)
                 }
                 return
@@ -1294,7 +1302,7 @@ public final class AppState {
             guard let home = setup.checkouts.first(where: { $0.repo == pr.repo }) else { throw CLIRunner.Failure(message: "couldn't check out \(pr.repo) in the codespace") }
             if setup.readOnly.contains(pr.repo) {
                 await MainActor.run {
-                    self.updateRun(key) { $0.locationNote = "Built on this Mac: the codespace can't push to \(pr.repo)." }
+                    self.updateRun(key) { $0.locationNote = "Built on this computer: the codespace can't push to \(pr.repo)." }
                     self.launchCLIBuild(pr, prompt: prompt, job: job)
                 }
                 return
@@ -1427,7 +1435,7 @@ public final class AppState {
 
     func openAgentTask(_ pr: WorkItem) {
         guard let link = agentRuns[pr.key]?.taskURL, let url = URL(string: link) else { return }
-        NSWorkspace.shared.open(url)
+        DesktopHost.open(url)
     }
 
     private func updateRun(_ key: String, _ mutate: (inout AgentRun) -> Void) {
@@ -1669,25 +1677,32 @@ public final class AppState {
         }
     }
 
-    func webRows() -> [BoardEntry<WebRow>] {
-        BoardRow.rows(sorted, annotations: annotations).map { $0.map(webRow) }
+    func webRows(desktop: Bool = false) -> [BoardEntry<WebRow>] {
+        BoardRow.rows(sorted, annotations: annotations).map { $0.map { webRow($0, desktop: desktop) } }
     }
 
-    func webRow(_ pr: WorkItem) -> WebRow {
+    func webRow(_ pr: WorkItem, desktop: Bool = false) -> WebRow {
         let note = annotation(for: pr)
         let current = step(for: pr)
         return WebRow(
             key: pr.key, repo: pr.repo, number: pr.number, title: pr.title, url: pr.url,
             emoji: note.emoji, isIssue: pr.isIssue, priority: note.priority.rawValue,
-            pill: pill(for: pr), needsYou: current?.engage == true,
-            lanes: pr.isIssue ? [] : visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } }
+            pill: pill(for: pr, desktop: desktop), needsYou: current?.engage == true,
+            lanes: pr.isIssue ? [] : visibleLanes.compactMap { spec in
+                guard let result = pr.lanes[spec.id] else { return nil }
+                let label = Redactor.scrub(spec.text(for: result.state), redacted, terms: redactionTerms)
+                return WebRow.Lane(label: label, link: pr.laneLink(spec), state: result.state, tint: spec.passingTint, symbol: spec.symbol(for: result.state))
+            },
+            working: isWorking(on: pr), elsewhere: note.workingElsewhere, redacted: redacted,
+            badge: pr.shipState.label, reason: redacted ? nil : attention(for: pr),
+            metadata: pr.relations.map(\.label).sorted() + (note.autofixNotes.isEmpty ? [] : ["notes"])
         )
     }
 
-    func performFromWeb(key: String, action: String) -> Bool {
+    func performFromWeb(key: String, action: String, desktop: Bool = false) -> Bool {
         guard let pr = pullRequests.first(where: { $0.key == key }),
               let wanted = Step.Action(rawValue: action),
-              let pill = pill(for: pr), pill.perform == wanted || pill.extras.contains(where: { $0.perform == wanted })
+              let pill = pill(for: pr, desktop: desktop), pill.perform == wanted || pill.extras.contains(where: { $0.perform == wanted })
         else { return false }
         if agentRuns[pr.key]?.isActive == true, [.autofix, .plan, .fixTest].contains(wanted) { return false }
         perform(wanted, on: pr)
@@ -1696,7 +1711,6 @@ public final class AppState {
 
     func autoRefresh(every seconds: UInt64 = 60) async {
         await codespaces.migrateLegacyPool()
-        WebServer.shared.startIfEnabled()
         pollAgents()
         await refresh()
         while !Task.isCancelled {
@@ -1787,13 +1801,15 @@ public final class AppState {
     }
 
     func exportSettings() throws -> Data {
-        try SettingsFile(defaults: .standard, workflow: workflow, pools: codespaces.pools, lanes: lanes).encoded()
+        try SettingsFile(defaults: Storage.defaults, workflow: workflow, pools: codespaces.pools, lanes: lanes).encoded()
     }
 
-    func importSettings(_ settings: SettingsFile) throws {
-        let localLanes = try settings.restore(defaults: .standard, codespaces: codespaces, lanesURL: lanesURL, installed: installed)
-        autoMode = false
-        WebServer.shared.stop()
+    func importSettings(_ settings: SettingsFile, replacing: Bool = true) throws {
+        let localLanes = try settings.restore(defaults: Storage.defaults, codespaces: codespaces, lanesURL: lanesURL, installed: installed, replacing: replacing)
+        if replacing {
+            autoMode = false
+            DesktopHost.notify("stopWeb", "")
+        }
         workflow = settings.workflow
         redacted = settings.redacted
         sortMode = settings.sortMode

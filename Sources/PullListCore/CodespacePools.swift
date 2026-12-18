@@ -14,7 +14,7 @@ final class CodespacePools {
     private(set) var error: String?
     private var preparing: [String: Task<Void, Error>] = [:]
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = Storage.defaults) {
         self.defaults = defaults
         guard let data = defaults.data(forKey: Self.key) else { return }
         do {
@@ -158,7 +158,7 @@ extension AppState {
     }
 
     func canChat(_ pr: WorkItem) -> Bool {
-        !chatOnMac(pr) || CLIRunner.isAvailable
+        !chatOnDesktop(pr) || CLIRunner.isAvailable
     }
 
     func testPool(for repo: String) -> CodespacePool? {

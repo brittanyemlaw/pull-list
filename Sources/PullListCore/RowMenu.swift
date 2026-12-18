@@ -1,6 +1,6 @@
 import Foundation
 
-/// One entry in a row's menu, shared by the Mac context menu and the web sheet.
+/// One entry in a row's menu, shared by the desktop context menu and the web sheet.
 struct RowMenuItem: Sendable, Equatable, Identifiable {
     enum Command: String, Sendable {
         case agentResults, testResults, askCopilot, askAutofix, notes
@@ -88,10 +88,6 @@ extension AppState {
     }
 
     func run(_ item: RowMenuItem, on pr: WorkItem) {
-        if let sheet = item.opens {
-            present(sheet, for: pr)
-            return
-        }
         switch item.command {
         case .workingElsewhere: update(pr) { $0.workingElsewhere.toggle() }
         case .batchForRollout: perform(.batchForRollout, on: pr)
@@ -115,12 +111,12 @@ extension AppState {
     }
 
     /// Runs a menu command posted from the web, only if the row still offers it. Sheets that need input are handled by their own forms.
-    func runFromWeb(key: String, command: String, fields: [String: String]) -> String? {
+    func runFromWeb(key: String, command: String, fields: [String: String], desktop: Bool = false) -> String? {
         let done = "/#\(WebPages.anchor(key))"
         let text = fields["text"]
         guard let pr = pullRequests.first(where: { $0.key == key }) else { return nil }
-        if command == "notes", notesOnMac(pr) { return "/?refused=text" }
-        if command == "askAutofix", agentOnMac(.autofix, pr) { return "/?refused=text" }
+        if !desktop, command == "notes", notesOnDesktop(pr) { return "/?refused=text" }
+        if !desktop, command == "askAutofix", agentOnDesktop(.autofix, pr) { return "/?refused=text" }
         if Self.carriesText(fields), command != "notes", command != "askAutofix" { return "/?refused=text" }
         if let priority = command.split(separator: ":").last.flatMap({ Priority(rawValue: String($0)) }), command.hasPrefix("priority:") {
             update(pr) { $0.priority = priority }
