@@ -271,6 +271,7 @@ extension WebPages {
         let path: PlanPath = item.buildDisabled ? .neither : run.path
         form += text("Path: \(path.label)" + (item.buildDisabled || run.pathOverride != nil ? " (your choice)" : run.pathReason.map { ", \($0)" } ?? ""))
         if let doc = run.document {
+            if !doc.summary.isEmpty { form += "<h3>Summary</h3>" + text(doc.summary) }
             if !doc.goal.isEmpty { form += "<h3>Goal</h3>" + text(doc.goal) }
             if !doc.assessment.isEmpty { form += "<h3>Assessment</h3>" + text(doc.assessment) }
             if !doc.plan.isEmpty { form += "<h3>Plan</h3><ol>" + doc.plan.map { "<li>\(escape($0))</li>" }.joined() + "</ol>" }

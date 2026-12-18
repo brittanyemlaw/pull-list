@@ -60,6 +60,29 @@ struct AgentPromptTests {
         #expect(test.hasSuffix(AgentPrompt.testContract))
     }
 
+    @Test func planReviewShowsTheApproachBeforeTheGoalWhenAvailable() throws {
+        let row = WebRow(key: "team/tool#7", repo: "team/tool", number: 7, title: "Example", url: "https://github.com/team/tool/issues/7",
+                         emoji: "", isIssue: true, priority: "", pill: nil, needsYou: false, lanes: [])
+        func review(_ response: String) throws -> String {
+            let plan = try #require(AgentPrompt.parsePlan(response))
+            let run = AgentRun(phase: .done, kind: .plan, repo: row.repo, headRef: "", baseRef: "main",
+                               prompt: "", startedAt: .now, updatedAt: .now, planStatus: plan.status, planState: plan.state)
+            return WebPages.detail(WebItem(row: row, menu: [], notes: "", run: run, test: nil, chat: nil,
+                                           canRunAgent: true, buildDisabled: false, pane: .agent, canChat: false))
+        }
+
+        let html = try review(#"{"planStatus":"complete","summary":"Reuse the cache & refresh it.","goal":"Reduce requests."}"#)
+        let beforeGoal = try #require(html.range(of: "<h3>Goal</h3>")).lowerBound
+        #expect(html[..<beforeGoal].contains("<h3>Summary</h3>"))
+        #expect(html[..<beforeGoal].contains("Reuse the cache &amp; refresh it."))
+
+        let legacy = try review(#"{"planStatus":"complete","goal":"Reduce requests."}"#)
+        #expect(!legacy.contains("<h3>Summary</h3>"))
+        #expect(legacy.contains("Reduce requests."))
+        let blank = try review(#"{"planStatus":"needs work","summary":"  \n"}"#)
+        #expect(!blank.contains("<h3>Summary</h3>"))
+    }
+
     @Test func stackKeepsCustomInstructionsAndAddsPerPRContextAndSafeguards() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

@@ -89,6 +89,7 @@ struct PlanDocument: Sendable {
         let answer: String?
     }
 
+    let summary: String
     let goal: String
     let assessment: String
     let plan: [String]
@@ -112,6 +113,7 @@ struct PlanDocument: Sendable {
             let single = text(value)
             return single.isEmpty ? [] : [single]
         }
+        summary = text(object["summary"]).trimmingCharacters(in: .whitespacesAndNewlines)
         goal = text(object["goal"])
         assessment = text(object["assessment"])
         plan = list(object["plan"])
@@ -357,11 +359,12 @@ enum AgentPrompt {
 
     /// The plan reply format, always added to plan prompts.
     static let planContract = """
-    Reply with the complete JSON object below: the whole working state, updated, not a summary or diff. Nothing after it.
+    Reply with the complete JSON object below: the whole working state, updated, not just a summary or diff. Nothing after it.
 
     Use this JSON structure:
 
     {
+      "summary": "Describe only the current proposed approach in two or three plain-language sentences. Use an empty string if there is no proposed approach yet.",
       "goal": "The functional goal as currently understood",
       "planStatus": "complete | complete with questions | needs work | can be closed",
       "descriptionAccurate": true,
