@@ -47,7 +47,7 @@ Pull List checks branch protection and repository rules to identify required CI.
 - **Set your own order.** Add emoji, set priorities, or drag rows to switch to manual sorting. You can also sort by priority, repository, or last update.
 - **Quiet a row.** The hammer marks it as yours until the next push. **Working Elsewhere** stays on across pushes. **Blocked** also moves the row down in priority. Blocked and Working Elsewhere rows are dimmed and skipped by Auto.
 
-The board refreshes every two minutes unless GitHub's rate limit is low. Press `⌘R` to refresh manually. Each refresh searches for up to 30 authored PRs, 15 assigned PRs, and 30 assigned issues, excluding archived repositories.
+The board refreshes every two minutes unless GitHub's rate limit is low. Press `⌘R` to refresh manually. Each refresh searches for up to 30 authored PRs, 15 assigned PRs, and 30 assigned issues, excluding archived repositories. Pull List loads PRs five at a time to avoid GitHub timeouts. If a page fails, the board keeps its last successful refresh.
 
 ## Workflow
 
