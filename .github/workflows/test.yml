@@ -39,7 +39,7 @@ jobs:
         with:
           ref: ${{ matrix.sha }}
           persist-credentials: false
-      - name: Run tests and capture the native board
+      - name: Run Swift tests and capture macOS and web boards
         env:
           PULL_LIST_SCREENSHOTS: ${{ runner.temp }}/board
         run: swift test
@@ -48,8 +48,8 @@ jobs:
         env:
           SIDE: ${{ matrix.side }}
         run: |
-          if [[ "$SIDE" == base && ! -f Tests/PullListCoreTests/BoardScreenshotTests.swift ]]; then
-            echo "::warning::This base predates board screenshots. No before images are available."
+          if [[ ! -f Tests/PullListCoreTests/BoardScreenshotTests.swift && ( "$SIDE" == base || "$GITHUB_EVENT_NAME" == workflow_dispatch ) ]]; then
+            echo "::warning::No screenshot test on $SIDE. Swift tests ran without images."
             exit 0
           fi
           cd "$RUNNER_TEMP/board"

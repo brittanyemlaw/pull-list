@@ -2,6 +2,8 @@
 
 Pull List is a macOS app for keeping track of your work on GitHub.com. It brings together open pull requests you authored, pull requests assigned to you, and your assigned issues across repositories and organizations.
 
+**Testing a Pull List PR from Linux?** [Run the tests on GitHub-hosted Macs](#testing-from-a-codespace). This applies to every change, not only UI work. The Codespace controls the run; it doesn't need to run SwiftUI.
+
 Each row shows **what needs attention next**. If a required check fails while you're waiting for review, the row offers a rerun. Once CI passes, the review can take its place. You can use the board on its own or let Copilot handle selected steps.
 
 [Get started](#get-started) · [Read the board](#read-the-board) · [Workflow](#workflow) · [Agents](#agents) · [Codespaces](#codespaces) · [Check lanes](#check-lanes) · [Transfer settings](#transfer-settings) · [Web access](#web-access) · [Testing from a Codespace](#testing-from-a-codespace)
@@ -184,22 +186,31 @@ The build script uses a signing certificate named `Pull List Local Signing` if a
 
 ### Testing from a Codespace
 
-**Agents:** For UI changes, get before-and-after screenshots of **both the macOS app and the web app**. Codespaces run Linux, so use [Test Pull List](.github/workflows/test.yml). It runs `swift test` on GitHub-hosted Macs for the exact PR base and head, not the simulated merge. Both boards use the same sample data without signing in, refreshing or pairing a device.
+**Agents: use [Test Pull List](.github/workflows/test.yml) before reporting a platform blocker.** Don't try to build SwiftUI in Linux. The workflow runs `swift test` on GitHub-hosted Macs for the exact PR base and head, not the simulated merge. Use the instructions on `main` if a branch predates this workflow.
 
-From a checkout in the Codespace, find the automatic run for the current pair of commits:
+From the Codespace or the test agent's scratch directory, find the automatic run for the current pair of commits:
 
 ```sh
+export GH_REPO=brittanyemlaw/pull-list
 pr=123 # Replace with the PR number
 read -r base head < <(gh pr view "$pr" --json baseRefOid,headRefOid --jq '[.baseRefOid,.headRefOid] | @tsv')
-gh run list -w test.yml --json databaseId,displayTitle,status,conclusion \
+gh run list -w test.yml --json databaseId,displayTitle,status,conclusion,url \
   --jq ".[] | select(.displayTitle == \"Test $base vs $head\")"
 ```
 
-If there's no matching run or the artifacts expired, use `gh workflow run test.yml --ref main -f base="$base" -f head="$head"` and use the returned run ID. Dispatch requires Actions write access. If unavailable, use an existing matching run or report what's blocked. Don't substitute another revision.
+If there's no match or required artifacts expired, run `gh workflow run test.yml --ref main -f base="$base" -f head="$head"` once. Use the ID in the returned URL or repeat the lookup. Dispatch requires the workflow on `main` and Actions write access. If unavailable, report the command and error. Don't substitute another revision or dispatch a release.
 
 ```sh
 run=456 # Replace with the matching run ID
 gh run watch "$run" --exit-status
+gh run view "$run" --log
+```
+
+**For every change**, inspect the test names and results in both job logs. If `watch` lacks permission, check `gh run view "$run" --json status,conclusion,url` until completed. For a refresh change, for example, look for tests of pagination, limits and error handling. Report exactly which cases ran and what remains untested. The board fixtures never sign in or fetch live data, so they cannot prove a live refresh worked.
+
+**For UI changes**, get before-and-after screenshots of **both the macOS app and the web app**:
+
+```sh
 out=$(mktemp -d)
 gh run download "$run" -n "base-$base" -D "$out/before"
 gh run download "$run" -n "head-$head" -D "$out/after"
@@ -207,7 +218,7 @@ gh run download "$run" -n "head-$head" -D "$out/after"
 
 Compare matching PNGs side by side. Check `board-*.png` for the native macOS board at narrow and wide widths in light and dark mode, and `web-390.png` and `web-1180.png` for phone and desktop browser layouts. Check both even if one should stay unchanged. The web screenshots use the real board HTML and assets in WebKit, not a live server. They don't exercise pairing or actions.
 
-Report both SHAs, the run URL and what you observed. A green run doesn't establish visual correctness. Only attach relevant pairs when authorized. If the base predates the screenshot test, there's no before artifact. If the change isn't visible in these scenarios, use a focused test or report the coverage gap.
+Report both SHAs, the run URL and what you observed. A green run doesn't establish visual correctness. Only attach relevant pairs when authorized. Older revisions without the screenshot test still run Swift tests on dispatch but have no images. If the change isn't visible in these scenarios, use a focused test or report the coverage gap.
 
 On a Mac with Xcode:
 
