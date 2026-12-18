@@ -205,6 +205,22 @@ Inspect matching PNGs side by side. Check the changed behavior and a nearby unch
 
 On a Mac with Xcode, run `PULL_LIST_SCREENSHOTS="$PWD/build/screenshots" swift test --filter boardScreenshots`. Add scenarios to [BoardScreenshotTests.swift](Tests/PullListCoreTests/BoardScreenshotTests.swift) using only public-safe fixtures. Artifacts are retained for 14 days.
 
+### macOS releases
+
+[Release Pull List](.github/workflows/release.yml) runs on every push to `main`, including merges. It tests and builds the Apple silicon app without local plugins. The release tag and `CFBundleVersion` are the workflow run number (`1`, `2`, `3`, ...). Reruns keep their number. Skipped or failed releases leave gaps. macOS gets the corresponding three-part `CFBundleShortVersionString`, for example `3.0.0`. No version file needs updating.
+
+Publishing waits for these **environment secrets** under **Settings › Environments › release**. Restrict the environment to the `main` branch. Never put credentials in the repository or a PR.
+
+| Secret | Value |
+| --- | --- |
+| `DEVELOPER_ID_P12_BASE64` | Base64-encoded, password-protected `.p12` containing the Developer ID Application certificate and private key. |
+| `DEVELOPER_ID_PASSWORD` | Password for the `.p12`. |
+| `APPLE_ID` | Apple account used for notarization. |
+| `APPLE_TEAM_ID` | Apple Developer team that issued the certificate. |
+| `APPLE_APP_PASSWORD` | App-specific password for notarization, not the account password. |
+
+With no secrets the workflow stops after building. Partial configuration, failed signing or failed notarization blocks publication. Once configured, rerun the latest `main` build or wait for the next merge. The workflow signs with the hardened runtime, notarizes, staples the ticket and checks Gatekeeper before publishing `Pull-List-arm64.zip` and `Pull-List-arm64.zip.sha256` to [GitHub Releases](https://github.com/brittanyemlaw/pull-list/releases). Verify the download with `shasum -a 256 -c Pull-List-arm64.zip.sha256` in the directory containing both files. The app doesn't install updates automatically.
+
 ### Plugins
 
 Plugins are Swift packages compiled into the app. Copy [plugins.example.txt](plugins.example.txt) to `plugins.txt`, add one `<module> <location>` per line, and rebuild with `./make-app.sh`. A location can be a local package path or a Git URL whose `main` branch will be used. Toggle installed plugins with the puzzle piece in the header.

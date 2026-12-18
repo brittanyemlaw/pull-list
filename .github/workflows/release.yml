@@ -1,0 +1,67 @@
+name: Release Pull List
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: pull-list-releases
+  queue: max
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test
+        run: swift test
+      - name: Build Apple silicon app
+        env:
+          PULL_LIST_BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          ./make-app.sh
+          app="build/Pull List.app"
+          test "$(lipo -archs "$app/Contents/MacOS/PullList")" = arm64
+          test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$GITHUB_RUN_NUMBER"
+      - name: Sign, notarize and package
+        id: package
+        env:
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_ID_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [[ -z "$DEVELOPER_ID_P12_BASE64$DEVELOPER_ID_PASSWORD$APPLE_ID$APPLE_TEAM_ID$APPLE_APP_PASSWORD" ]]; then
+            echo "::warning::Apple signing is not configured. Built the app without publishing a release."
+            exit 0
+          fi
+          bash .github/scripts/sign-release.sh
+          echo "notarized=true" >> "$GITHUB_OUTPUT"
+      - name: Publish numbered release
+        if: steps.package.outputs.notarized == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tags=$(git ls-remote --refs --tags origin)
+          if grep -q "refs/tags/$GITHUB_RUN_NUMBER$" <<< "$tags"; then
+            echo "::error::Tag $GITHUB_RUN_NUMBER already exists. Refusing to replace an existing build."
+            exit 1
+          fi
+          # A delayed run or a rerun must not move Latest back to an older build.
+          newest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' |
+            awk '/^[0-9]+$/ && $1+0 > n { n=$1+0 } END { print n+0 }')
+          latest=true
+          if (( newest > GITHUB_RUN_NUMBER )); then latest=false; fi
+          gh release create "$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA" \
+            --title "Pull List $GITHUB_RUN_NUMBER" --generate-notes --latest="$latest" \
+            build/Pull-List-arm64.zip build/Pull-List-arm64.zip.sha256

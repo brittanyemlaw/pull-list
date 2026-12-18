@@ -17,6 +17,11 @@ for arg in "$@"; do
   esac
 done
 
+if [[ -n "${PULL_LIST_BUILD_NUMBER:-}" && ! "$PULL_LIST_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+  echo "PULL_LIST_BUILD_NUMBER must be a positive integer" >&2
+  exit 1
+fi
+
 MODULES=()
 LOCATIONS=()
 if [ -f plugins.txt ]; then
@@ -150,6 +155,11 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+if [[ -n "${PULL_LIST_BUILD_NUMBER:-}" ]]; then
+  plutil -replace CFBundleVersion -string "$PULL_LIST_BUILD_NUMBER" "$APP/Contents/Info.plist"
+  plutil -replace CFBundleShortVersionString -string "$PULL_LIST_BUILD_NUMBER.0.0" "$APP/Contents/Info.plist"
+fi
 
 SIGN_IDENTITY="${PULL_LIST_SIGN_IDENTITY:-Pull List Local Signing}"
 if security find-certificate -c "$SIGN_IDENTITY" >/dev/null 2>&1; then
