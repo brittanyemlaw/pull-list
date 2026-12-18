@@ -11,20 +11,17 @@ jobs:
         os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
-      - uses: swift-actions/setup-swift@v2
-        if: runner.os != 'Windows'
-        with:
-          swift-version: "6.3"
       - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
         if: runner.os == 'Windows'
         with:
           swift-version: swift-6.3-release
           swift-build: 6.3-RELEASE
+      - run: swift --version
       - run: npm ci
       - run: npm test
       - run: npm run package

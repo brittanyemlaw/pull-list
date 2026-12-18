@@ -1098,7 +1098,8 @@ final class ChatStore {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(chats) else { return }
-        try? data.write(to: url, options: .atomic)
+        do { try data.writeAtomically(to: url) }
+        catch { WebServer.log("Couldn't save chats: \(error.localizedDescription)") }
     }
 }
 
@@ -1117,7 +1118,8 @@ final class CodespaceTestStore {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(tests) else { return }
-        try? data.write(to: url, options: .atomic)
+        do { try data.writeAtomically(to: url) }
+        catch { WebServer.log("Couldn't save tests: \(error.localizedDescription)") }
     }
 }
 
@@ -1136,7 +1138,8 @@ final class AgentStore {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(runs) else { return }
-        try? data.write(to: url, options: .atomic)
+        do { try data.writeAtomically(to: url) }
+        catch { WebServer.log("Couldn't save agent runs: \(error.localizedDescription)") }
     }
 }
 

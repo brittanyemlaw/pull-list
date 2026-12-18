@@ -1735,7 +1735,8 @@ public final class AppState {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let snapshot = Snapshot(fetchedAt: lastRefreshed ?? Date(), pullRequests: pullRequests)
         guard let data = try? encoder.encode(snapshot) else { return }
-        try? data.write(to: cacheURL, options: .atomic)
+        do { try data.writeAtomically(to: cacheURL) }
+        catch { errorMessage = "Couldn't save the board: \(error.localizedDescription)" }
     }
 
     private struct Snapshot: Codable {
@@ -1840,7 +1841,7 @@ public final class AppState {
     private func quarantine(_ data: Data, reason: String) {
         let backup = storeURL.deletingLastPathComponent()
             .appendingPathComponent("annotations.recovered.json")
-        try? data.write(to: backup, options: .atomic)
+        try? data.writeAtomically(to: backup)
         errorMessage = "your tags \(reason). a copy is saved at annotations.recovered.json"
     }
 
@@ -1848,7 +1849,8 @@ public final class AppState {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(annotations) else { return }
-        try? data.write(to: storeURL, options: .atomic)
+        do { try data.writeAtomically(to: storeURL) }
+        catch { errorMessage = "Couldn't save annotations: \(error.localizedDescription)" }
     }
 }
 

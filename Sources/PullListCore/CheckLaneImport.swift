@@ -81,7 +81,7 @@ struct CheckLaneImport: Identifiable {
 
     static func replace(_ lanes: [LaneSpec], at url: URL) throws {
         try validateConfiguration(lanes)
-        try encode(lanes).write(to: url, options: .atomic)
+        try encode(lanes).writeAtomically(to: url)
     }
 
     func save() throws -> [LaneSpec] {
@@ -92,7 +92,7 @@ struct CheckLaneImport: Identifiable {
         let merged = existing.map { updates[$0.id] ?? $0 } + incoming.filter { lane in
             !existing.contains { $0.id == lane.id }
         }
-        try Self.encode(merged).write(to: destination, options: .atomic)
+        try Self.encode(merged).writeAtomically(to: destination)
         return merged
     }
 }
