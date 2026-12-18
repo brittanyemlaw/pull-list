@@ -1563,6 +1563,9 @@ struct AgentResults: View {
                     section("Why \(run.path.label)") { markdown(reason) }
                 }
                 if let doc = run.document, !state.redacted {
+                    if !doc.summary.isEmpty {
+                        section("Summary") { markdown(doc.summary) }
+                    }
                     section("Goal") { markdown(doc.goal) }
                     section("Assessment") { markdown(doc.assessment) }
                     if !doc.plan.isEmpty {

@@ -78,7 +78,7 @@ For a question rather than a fix, choose **Ask Copilot…**. On fork PRs, chat u
 
 ### Go from issue to draft PR
 
-1. Click **Plan** on an issue. Review the proposed approach, answer questions, and use **Next Round** to revise it.
+1. Click **Plan** on an issue. Read **Summary** for the proposed approach and **Plan** for the detailed steps. Answer questions and use **Next Round** to revise the plan.
 2. Choose **Approve Plan** when the plan is complete. Revising, retrying, or reverting a plan clears approval.
 3. Click **Build** for an implementation or **Draft ADR** for an architecture decision record. Both ask the agent to open a draft PR. A plan can also recommend **Neither** if there's nothing to build.
 
