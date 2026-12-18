@@ -52,7 +52,8 @@ jobs:
             echo "::warning::This base predates board screenshots. No before images are available."
             exit 0
           fi
-          for file in "$RUNNER_TEMP"/board/board-{wide,narrow}-{light,dark}.png; do
+          cd "$RUNNER_TEMP/board"
+          for file in board-{wide,narrow}-{light,dark}.png web-{390,1180}.png; do
             test -s "$file" || { echo "::error::Missing $file"; exit 1; }
           done
           echo "available=true" >> "$GITHUB_OUTPUT"

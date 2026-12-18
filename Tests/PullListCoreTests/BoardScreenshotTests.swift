@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import WebKit
 @testable import PullListCore
 
 private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: ReviewState,
@@ -36,6 +37,43 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
         item(45, "Add a keyboard shortcut to recenter the map", .success, .none, draft: true),
     ])
 
+    try await captureWebBoard(state, in: directory)
+    try await captureMacBoard(state, in: directory)
+}
+
+@MainActor private func captureWebBoard(_ state: AppState, in directory: URL) async throws {
+    // Serve the same assets from disk without starting a listener or pairing a device.
+    let assets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: assets) }
+    let html = WebPages.list(state.webRows(), autoOnAllowed: false)
+        .replacingOccurrences(of: "\"/logo.svg\"", with: "\"logo.svg\"")
+        .replacingOccurrences(of: "\"/app.js\"", with: "\"app.js\"")
+    let page = assets.appendingPathComponent("web.html")
+    try html.write(to: page, atomically: true, encoding: .utf8)
+    try WebLogo.svg().write(to: assets.appendingPathComponent("logo.svg"), atomically: true, encoding: .utf8)
+    try WebPages.script.write(to: assets.appendingPathComponent("app.js"), atomically: true, encoding: .utf8)
+    for (width, height) in [(390, 844), (1180, 700)] {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: configuration)
+        web.appearance = NSAppearance(named: .aqua)
+        _ = try #require(web.loadFileURL(page, allowingReadAccessTo: assets))
+        for _ in 0..<250 {
+            if !web.isLoading { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(!web.isLoading)
+        let rows = try await web.evaluateJavaScript("document.querySelectorAll('.board > li').length")
+        try #require(rows as? Int == state.pullRequests.count)
+        let image = try await web.takeSnapshot(configuration: nil)
+        let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        try png.write(to: directory.appendingPathComponent("web-\(width).png"))
+    }
+}
+
+@MainActor private func captureMacBoard(_ state: AppState, in directory: URL) async throws {
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
             let frame = NSRect(x: 0, y: 0, width: width, height: height)

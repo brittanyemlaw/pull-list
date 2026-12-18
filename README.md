@@ -180,7 +180,7 @@ The build script uses a signing certificate named `Pull List Local Signing` if a
 
 ### Testing from a Codespace
 
-**Agents:** Use [Test Pull List](.github/workflows/test.yml) for this repository. Codespaces run Linux. The workflow runs `swift test` on GitHub-hosted Macs for the exact PR base and head, not the simulated merge. It captures the native board at two widths in light and dark mode with sample data, without signing in or refreshing.
+**Agents:** For UI changes, get before-and-after screenshots of **both the macOS app and the web app**. Codespaces run Linux, so use [Test Pull List](.github/workflows/test.yml). It runs `swift test` on GitHub-hosted Macs for the exact PR base and head, not the simulated merge. Both boards use the same sample data without signing in, refreshing or pairing a device.
 
 From a checkout in the Codespace, find the automatic run for the current pair of commits:
 
@@ -201,9 +201,17 @@ gh run download "$run" -n "base-$base" -D "$out/before"
 gh run download "$run" -n "head-$head" -D "$out/after"
 ```
 
-Inspect matching PNGs side by side. Check the changed behavior and a nearby unchanged case. Report both SHAs, the run URL and what you observed. A green run doesn't establish visual correctness. Only attach relevant pairs when authorized. If the base predates the screenshot test, there's no before artifact. If the change isn't visible in these scenarios, use a focused test or report the coverage gap.
+Compare matching PNGs side by side. Check `board-*.png` for the native macOS board at narrow and wide widths in light and dark mode, and `web-390.png` and `web-1180.png` for phone and desktop browser layouts. Check both even if one should stay unchanged. The web screenshots use the real board HTML and assets in WebKit, not a live server. They don't exercise pairing or actions.
 
-On a Mac with Xcode, run `PULL_LIST_SCREENSHOTS="$PWD/build/screenshots" swift test --filter boardScreenshots`. Add scenarios to [BoardScreenshotTests.swift](Tests/PullListCoreTests/BoardScreenshotTests.swift) using only public-safe fixtures. Artifacts are retained for 14 days.
+Report both SHAs, the run URL and what you observed. A green run doesn't establish visual correctness. Only attach relevant pairs when authorized. If the base predates the screenshot test, there's no before artifact. If the change isn't visible in these scenarios, use a focused test or report the coverage gap.
+
+On a Mac with Xcode:
+
+```sh
+PULL_LIST_SCREENSHOTS="$PWD/build/screenshots" swift test --filter boardScreenshots
+```
+
+Add scenarios to [BoardScreenshotTests.swift](Tests/PullListCoreTests/BoardScreenshotTests.swift) using only public-safe fixtures. Artifacts are retained for 14 days.
 
 ### macOS releases
 
