@@ -21,7 +21,7 @@ The board works without Copilot, Codespaces, the GitHub CLI, or local clones of 
 
 ## Read the board
 
-Click a title to open it on GitHub. Right-click a row for actions specific to that PR or issue.
+Number badges are lightly tinted blue for issues and purple for PRs. Click a title to open it on GitHub. Right-click a row for actions specific to that PR or issue.
 
 The **main pill** shows the current step. A smaller pill can show work running alongside it, such as `testing` while a PR is waiting for review. [Check lanes](#check-lanes) appear separately when there's room.
 

@@ -513,7 +513,9 @@ enum WebPages {
     .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: inherit; text-decoration: none; padding: 2px 0; }
     .title.high { font-weight: 700; }
     .meta { font-size: 13px; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .num { font: 600 13px ui-monospace, monospace; opacity: .7; margin-right: 6px; }
+    .num { font: 600 13px ui-monospace, monospace; color: color-mix(in srgb, CanvasText 70%, Canvas); background: color-mix(in srgb, var(--kind-tint) 16%, transparent); border-radius: 5px; padding: 2px 6px; margin-right: 6px; }
+    .num.issue { --kind-tint: #4493f8; }
+    .num.pr { --kind-tint: #a371f7; }
     .pillcell { grid-area: pill; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
     .pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow: hidden; font-size: 13px; font-weight: 500; padding: 4px 10px; border-radius: 999px; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) 13%, transparent); border: 1px solid color-mix(in srgb, var(--c) 25%, transparent); }
     form.act { display: inline; margin: 0; }
@@ -924,7 +926,7 @@ enum WebPages {
             """
             return """
             <li id="\(anchor(row.key))" class="\(classes)" \(depth)><div class="emoji">\(escape(row.emoji))\(disclosure)</div><div class="main">\
-            <a class="title\(row.priority == "high" ? " high" : "")" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num">#\(row.number)</span>\(escape(row.title))</a>\
+            <a class="title\(row.priority == "high" ? " high" : "")" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num \(row.isIssue ? "issue" : "pr")">#\(row.number)</span>\(escape(row.title))</a>\
             <div class="meta">\(escape(row.repo))\(row.isIssue ? " · issue" : "")\(row.priority == "normal" ? "" : " · \(escape(row.priority))")\(lanes)</div></div>\
             <div class="pillcell">\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>\
             <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></li>

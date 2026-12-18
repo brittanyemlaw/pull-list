@@ -718,7 +718,7 @@ struct WorkItemRow: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                    .background((pr.isIssue ? Color.blue : Color.purple).opacity(0.16), in: RoundedRectangle(cornerRadius: 5))
                     .layoutPriority(1)
 
                 if pr.shipState != .none { shipBadge }
