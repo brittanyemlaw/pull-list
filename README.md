@@ -111,6 +111,8 @@ New installations have no pools. A pool tells Pull List **which work it covers**
 
 **Agents always have a reserved Codespace.** Tests can't use it, even through another pool. You need at least two Codespaces to run both roles. A tests-only pool doesn't reserve one. Enabled pools allow background discovery and read-only checks of Pull List's test worktrees. Jobs can start stopped Codespaces and incur charges.
 
+Before launching an agent, Pull List checks for 10 GiB of free space in the Codespace's `/workspaces` volume. If space is low and no Pull List agent is running there, it can remove clean worktrees at least an hour old from both its current and legacy storage directories. Plan and autofix worktrees must still be at their original checkout on a remote-tracking branch. Build worktrees can be removed when their commits are still on the local build branch, which Pull List keeps. It leaves worktrees with local changes or ignored files, chat and test worktrees, and other checkouts alone. If there's still too little space, the launch reports how much is free.
+
 The **Codespace test** agent runs on your Mac and connects over SSH. Its default prompt compares the PR's base and head in isolated worktrees. It asks for evidence appropriate to the change, such as CLI output, API responses, or before-and-after screenshots. For visual changes it can update the PR's screenshots section. Right-click a PR to see results, retry, skip the test, or turn testing off for that repository.
 
 **Upgrading from a version without pools?** If past test assignments or an agent reservation identify one source repository, Pull List creates an editable pool covering all repositories. You can narrow its scope or delete it. Pull List won't recreate a deleted pool.

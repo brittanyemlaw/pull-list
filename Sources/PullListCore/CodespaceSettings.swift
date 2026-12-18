@@ -22,6 +22,10 @@ struct CodespaceSettings: View {
             Text("Each role uses the most specific enabled pool: repository, then owner, then all repositories. Choose where each agent runs under Agents.")
             Text("Enabled pools allow background listing and read-only SSH checks of Pull List test checkouts. Jobs can start Codespaces and create checkouts under \(CodespaceRunner.root). Tests may stop a Codespace they started. Running Codespaces can incur charges.")
                 .foregroundStyle(.secondary)
+            if settings.pools.contains(where: { $0.enabled && $0.agents }) {
+                Text("Before launching an agent, Pull List checks disk space and may remove unused plan, autofix and build worktrees it created. It keeps local changes and build branches.")
+                    .foregroundStyle(.secondary)
+            }
             if let error = settings.error { Text(error).foregroundStyle(.orange) }
             if settings.pools.contains(where: { $0.enabled && $0.tests }), !CLIRunner.isAvailable {
                 Text("Tests need Copilot CLI on this Mac. Install it and run copilot login.").foregroundStyle(.orange)
