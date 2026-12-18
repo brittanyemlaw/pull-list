@@ -33,7 +33,8 @@ private func makeClone(_ url: URL, origin: String) throws {
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     for args in [["init", "--quiet"], ["remote", "add", "origin", origin]] {
         let git = Process()
-        git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        let executable = try #require(CLIRunner.tool("git"))
+        git.executableURL = executable
         git.currentDirectoryURL = url
         git.arguments = args
         try git.run()

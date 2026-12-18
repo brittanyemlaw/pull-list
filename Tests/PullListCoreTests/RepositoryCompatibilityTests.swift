@@ -40,6 +40,46 @@ private func pull(
     #expect(!item.readyToShip)
 }
 
+@Test @MainActor func pairedRequestsCannotUseDesktopControlsOrSendLocalInstructions() async throws {
+    let state = AppState()
+    state.signedIn = true
+    var item = pull()
+    item.pendingWorkflowRuns = [42]
+    state.pullRequests = [item]
+    func request(_ path: String, method: String = "GET", desktop: Bool = false,
+                 fields: [String: String] = [:]) async throws -> PageResponse {
+        try await DesktopHost.route(PageRequest(id: 1, desktop: desktop, method: method, path: path, fields: fields), state: state)
+    }
+    let local = try await request("/", desktop: true)
+    let paired = try await request("/", fields: ["desktop": "true"])
+    #expect(local.body.contains("/desktop/settings"))
+    #expect(!paired.body.contains("/desktop/settings"))
+    #expect(local.body.contains("value=\"approveWorkflows\""))
+    #expect(!paired.body.contains("value=\"approveWorkflows\""))
+    let forbidden = try await request("/desktop/export")
+    #expect(forbidden.status == 404)
+    let text = try await request("/panel", method: "POST", fields: ["key": item.key, "cmd": "send", "text": "Local instruction"])
+    #expect(text.location == "/?refused=text")
+    let auto = try await request("/auto", method: "POST", fields: ["on": "1"])
+    #expect(auto.location == "/?refused=auto")
+    #expect(!state.autoMode)
+}
+
+@Test func draggingRowsReordersOnlySiblingsAndKeepsChildrenTogether() {
+    func issue(_ number: Int, parent: String? = nil) -> WorkItem {
+        WorkItem(id: "\(number)", kind: .issue, number: number, title: "Example", repo: "team/project", url: "",
+                 isDraft: false, updatedAt: .distantPast, checks: .none, review: .none, copilot: .absent,
+                 lastFeedbackAt: nil, mergeable: nil, lanes: [:], queueState: nil, queuePosition: nil,
+                 headOid: nil, checksDeferred: false, headCommittedAt: nil, copilotReviewedAt: nil, relations: [.assigned], parentID: parent)
+    }
+    var items = [issue(1), issue(2, parent: "1"), issue(3), issue(4, parent: "3"), issue(5, parent: "1")]
+    let rows = BoardRow.rows(items)
+    BoardRow.move(&items, visible: rows, from: IndexSet(integer: 1), to: 3)
+    #expect(BoardRow.rows(items).map(\.id) == ["1", "5", "2", "3", "4"])
+    BoardRow.move(&items, visible: BoardRow.rows(items), from: IndexSet(integer: 3), to: 0)
+    #expect(BoardRow.rows(items).map(\.id) == ["3", "4", "1", "5", "2"])
+}
+
 @Test func graphqlNullIsDifferentFromMissingOrErroredFields() throws {
     let json = """
     {"data":{"results":{"nodes":[null,
@@ -109,10 +149,13 @@ private func pull(
     @discardableResult
     func git(_ args: String...) throws -> String {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        let git = try #require(CLIRunner.tool("git"))
+        process.executableURL = git
         process.currentDirectoryURL = root
         process.arguments = Array(args)
-        process.environment = ["GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"]
+        process.environment = CLIRunner.cleanEnvironment.merging([
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": root.appendingPathComponent("no-config").path
+        ]) { _, value in value }
         let out = Pipe()
         process.standardOutput = out
         try process.run()

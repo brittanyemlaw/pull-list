@@ -1,6 +1,6 @@
 # Pull List
 
-Pull List is a macOS app for keeping track of your work on GitHub.com. It brings together open pull requests you authored, pull requests assigned to you, and your assigned issues across repositories and organizations.
+Pull List is an Electron app for Windows, Linux, and macOS. It brings together open GitHub.com pull requests you authored, pull requests assigned to you, and your assigned issues across repositories and organizations.
 
 Each row shows **what needs attention next**. If a required check fails while you're waiting for review, the row offers a rerun. Once CI passes, the review can take its place. You can use the board on its own or let Copilot handle selected steps.
 
@@ -8,14 +8,16 @@ Each row shows **what needs attention next**. If a required check fails while yo
 
 ## Get started
 
-You'll need macOS 14 or later and Swift 6 from Xcode or the Command Line Tools. From the repository root:
+To build from source, install Node.js 24, Git, and [Swift 6.3](https://www.swift.org/install/) for your OS. On Windows, follow Swift's Visual Studio prerequisites and use a new terminal after installation. On macOS, use macOS 14 or later. From the repository root:
 
 ```sh
-./make-app.sh --install
-open "$HOME/Applications/Pull List.app"
+npm ci
+npm start
 ```
 
-Choose **Sign in with GitHub**, open GitHub in your browser, and enter the code the app copied to your clipboard. If your organization hasn't approved the app, you can use a personal access token instead. Classic tokens need `repo` and `read:org`. Pull List stores your sign-in in the macOS Keychain.
+Choose **Sign in with GitHub**, open GitHub in your browser, and enter the code the app copied to your clipboard. If your organization hasn't approved the app, you can use a personal access token instead. Classic tokens need `repo` and `read:org`. Electron encrypts your sign-in using the system credential store. Linux needs a supported, unlocked Secret Service or KWallet keyring; Pull List won't use plaintext storage.
+
+**Coming from the SwiftUI app?** Export your settings in the old app, then import them in Electron. Your previous installation and its local data stay separate. Sign in again and re-pair devices. Quit the old app before enabling Auto in the new one so both copies don't act on the same work.
 
 The board works without Copilot, Codespaces, the GitHub CLI, or local clones of the repositories you follow.
 
@@ -40,16 +42,16 @@ Pull List checks branch protection and repository rules to identify required CI.
 
 ### Organize your work
 
-- **Find a row.** Press `⌘F` and enter a title, `#42`, or `owner/repo#42`. Search reveals matches inside collapsed groups. Press `Esc` to clear it.
+- **Find a row.** Press `Ctrl+F` and enter a title, `#42`, or `owner/repo#42`. Search reveals matches inside collapsed groups. Press `Esc` to clear it. Use `⌘` instead of `Ctrl` on macOS.
 - **Expand an issue.** See linked PRs already on the board and open sub-issues assigned to you or unassigned. Collapsing a group doesn't pause automation.
 - **Set your own order.** Add emoji, set priorities, or drag rows to switch to manual sorting. You can also sort by priority, repository, or last update.
 - **Quiet a row.** The hammer marks it as yours until the next push. **Working Elsewhere** stays on across pushes. **Blocked** also moves the row down in priority. Blocked and Working Elsewhere rows are dimmed and skipped by Auto.
 
-The board refreshes every minute unless GitHub's rate limit is low. Press `⌘R` to refresh manually. Each refresh searches for up to 30 authored PRs, 15 assigned PRs, and 30 assigned issues, excluding archived repositories.
+The board refreshes every minute unless GitHub's rate limit is low. Press `Ctrl+R` to refresh manually. Each refresh searches for up to 30 authored PRs, 15 assigned PRs, and 30 assigned issues, excluding archived repositories.
 
 ## Workflow
 
-Open **Settings › Workflow** (`⌘,`) to choose which steps belong on your board. On a new installation, Auto and the optional workflows are off, and no issue types are hidden.
+Open **Settings › Workflow** (`Ctrl+,`) to choose which steps belong on your board. Click **Save changes** to apply edits. Auto and web access change immediately. On a new installation, Auto and the optional workflows are off, and no issue types are hidden.
 
 | Setting | Effect |
 | --- | --- |
@@ -91,9 +93,9 @@ In **Settings › Agents**, select an agent to choose its environment, model, an
 | Environment | How it works |
 | --- | --- |
 | Cloud agent | Runs against the item's repository using GitHub's Copilot cloud agent. Requires access to cloud agent tasks. |
-| Copilot app | Opens a local project for planning, builds, or ADRs. The app chooses the model. |
-| This Mac | Runs Copilot CLI in local Git worktrees using your access. Install and sign in to [GitHub CLI](https://cli.github.com/) and Copilot CLI first. |
-| Codespace | Runs Copilot CLI in a reserved Codespace using that Codespace's access. If it can read but can't push to the primary repo, a write task can fall back to your Mac. |
+| Copilot app | Opens a local project for planning, builds, or ADRs. Requires a Copilot app that handles `ghapp://` links. The app chooses the model. |
+| This computer | Runs Copilot CLI in local Git worktrees using your access. Install Git, [GitHub CLI](https://cli.github.com/) and Copilot CLI on `PATH` and sign in first. On Windows use native executables, not `.cmd` wrappers. |
+| Codespace | Runs Copilot CLI in a reserved Codespace using that Codespace's access. If it can read but can't push to the primary repo, a write task can fall back to your computer. |
 
 For Plan, Build, and Draft ADR outside the cloud, you can add extra repositories. A repository override replaces the owner's list, and an owner override replaces the default. Leave an override empty to include no extras. For example, put `team/api` and `team/docs` on the `team` owner so personal projects don't pick them up.
 
@@ -111,7 +113,7 @@ New installations have no pools. A pool tells Pull List **which work it covers**
 
 **Agents always have a reserved Codespace.** Tests can't use it, even through another pool. You need at least two Codespaces to run both roles. A tests-only pool doesn't reserve one. Enabled pools allow background discovery and read-only checks of Pull List's test worktrees. Jobs can start stopped Codespaces and incur charges.
 
-The **Codespace test** agent runs on your Mac and connects over SSH. Its default prompt compares the PR's base and head in isolated worktrees. It asks for evidence appropriate to the change, such as CLI output, API responses, or before-and-after screenshots. For visual changes it can update the PR's screenshots section. Right-click a PR to see results, retry, skip the test, or turn testing off for that repository.
+The **Codespace test** agent runs on your computer and connects over SSH. Its default prompt compares the PR's base and head in isolated worktrees. It asks for evidence appropriate to the change, such as CLI output, API responses, or before-and-after screenshots. For visual changes it can update the PR's screenshots section. Right-click a PR to see results, retry, skip the test, or turn testing off for that repository.
 
 **Upgrading from a version without pools?** If past test assignments or an agent reservation identify one source repository, Pull List creates an editable pool covering all repositories. You can narrow its scope or delete it. Pull List won't recreate a deleted pool.
 
@@ -145,43 +147,45 @@ Only `id`, `label`, and `match` are required. Matching is a case-insensitive sub
 
 Choose **Settings › General › Export Settings…** to save `pull-list-settings.json`. It includes your prompts, models, agent environments, clone path, repository overrides, workflow preferences, Codespace pools, repository test exclusions, active check lanes, disabled plugins, sort order, and screenshot redaction preference.
 
-On the receiving Mac, choose **Import Settings…**, review the file, then click **Replace Settings**. This replaces the settings above rather than merging them. Empty lists clear previous entries. Export your current setup first if you want a backup.
+On the receiving computer, choose **Import settings…**, review the file, then click **Replace settings**. This replaces the settings above rather than merging them. Empty lists clear previous entries. Export your current setup first if you want a backup. Check that the local clones path makes sense on the new OS.
 
-**Auto and web access are never exported. Import turns both off.** Re-enable them in Workflow and Web if needed. Your local port, paired devices, sign-in, per-item notes, chats, and run history stay on the Mac.
+**Auto and web access are never exported. Import turns both off.** Re-enable them in Workflow and Web if needed. Your local port, paired devices, sign-in, per-item notes, chats, and run history stay on the computer.
 
 Settings files are plain text. Review prompts, internal links, repository names, and paths before sharing. Only import files you trust: enabled pools allow background Codespace checks, and prompts guide future agent actions. To share just the CI rules, use [Export Check Lanes](#check-lanes) instead.
 
 ## Web access
 
-To use the board on another device, leave Pull List running on your Mac. In **Settings › Web**, enable local network access and open one of the listed HTTPS addresses on the device. The default port is `8443`.
+To use the board on another device, leave Pull List running on your computer. In **Settings › Web**, enable local network access and open one of the listed HTTPS addresses on the device. The default port is `8443`.
 
-The certificate is self-signed. Compare its SHA-256 fingerprint with the one in Settings before proceeding. Click **Pair a Device** on the Mac and enter the six-digit code in the browser. The code expires after five minutes or five attempts. Use **Revoke** in Settings to remove a device.
+The certificate is self-signed. Compare its SHA-256 fingerprint with the one in Settings before proceeding. Click **Pair a device** on the desktop and enter the six-digit code in the browser. The code expires after five minutes or five attempts. Use **Revoke** in Settings to remove a device.
 
-Paired devices can take actions, including approving proposals and retrying jobs. The web view blocks free-text instructions to agents that run on the Mac or could fall back to it. It also blocks turning on Auto when an agent could run locally.
+Paired devices can take actions, including approving proposals and retrying jobs. They can't change desktop settings, approve workflow runs directly, send free text to agents that run locally or could fall back to this computer, or turn on Auto when an agent could run locally.
 
 ## Local data and privacy
 
-Pull List keeps the board cache, annotations, imported `lanes.json`, chats, agent results, logs, and worktrees under `~/Library/Application Support/PullList/`. These files can contain private repository details. To share check lanes, send only the JSON file, not the whole folder.
+The board cache, annotations, imported `lanes.json`, chats, agent results, logs, and worktrees live in `Pull List Desktop/data` under `%APPDATA%` on Windows, `$XDG_CONFIG_HOME` (usually `~/.config`) on Linux, or `~/Library/Application Support` on macOS. Swift preferences use a separate suite per profile. These files can contain private repository details. To share check lanes, send only the JSON file, not the whole folder.
 
 Local clones default to `~/workspace/<owner>/<repo>`. Pull List reuses an existing `~/workspace/<repo>` clone when its origin matches. Codespace agent checkouts live under `/workspaces/.pull-list`.
 
-Use **Developer › Redact for Screenshots** (`⌘⇧H`) to hide repository names, numbers, and titles on the board. Check the rest of the window before sharing.
+Use **Settings › General › Redact the board for screenshots** (`Ctrl+Shift+H` on the board) to hide repository names, numbers, and titles. Check the rest of the window before sharing.
 
 ## Development
 
 | Command | Purpose |
 | --- | --- |
-| `swift run PullList` | Run the app from source without plugins. |
-| `./make-app.sh` | Build `build/Pull List.app` without replacing the installed copy. |
-| `swift test` | Run the test suite with a toolchain that includes Swift Testing. |
-| `swift Icon/draw-icon.swift Icon/icon-1024.png` | Regenerate the app icon. |
+| `npm start` | Build Swift and launch Electron. |
+| `npm run preview` | Use a separate `Pull List Preview` profile, starting with Auto and web access off. |
+| `npm run package` | Build the current OS and architecture into `dist/`. Distribute the whole output directory or Mac app, not just the executable. |
+| `npm test` | Run Swift Testing and Node HTTPS tests. |
+| `npm run build` then `npm run smoke` | Exercise the Electron renderer and backend with a temporary profile. |
+| `swift Icon/draw-icon.swift Icon/icon-1024.png` | Regenerate the source icon on macOS only. |
 
-The build script uses a signing certificate named `Pull List Local Signing` if available. Set `PULL_LIST_SIGN_IDENTITY` to use a different certificate. Otherwise it signs ad hoc, which can cause repeated Keychain prompts after rebuilds.
+Electron serves the desktop UI on a private application scheme and starts a bundled Swift executable over standard input and output. It doesn't open a listening port unless web access is enabled. Build on each target OS: Linux packages statically link Swift, Windows packages include the Swift runtime DLLs, and macOS supplies its system runtime. Packaging doesn't sign for distribution or notarize the app.
 
 ### Plugins
 
-Plugins are Swift packages compiled into the app. Copy [plugins.example.txt](plugins.example.txt) to `plugins.txt`, add one `<module> <location>` per line, and rebuild with `./make-app.sh`. A location can be a local package path or a Git URL whose `main` branch will be used. Toggle installed plugins with the puzzle piece in the header.
+Plugins are Swift packages compiled into the backend. Copy [plugins.example.txt](plugins.example.txt) to `plugins.txt`, add one `<module> <location>` per line, and rebuild with `npm start` or `npm run package`. A location can be a local package path or a Git URL whose `main` branch will be used. Toggle installed plugins in **Settings › Plugins**.
 
-Each package depends on `PullListCore` and exports `@MainActor public func pullListPlugins() -> [any PullListPlugin]`. See [PullListPlugin](Sources/PullListCore/Plugins.swift) for hooks to add lanes, mark work in progress, flag rows for attention, or add controls to the board.
+Each package depends on `PullListCore` and exports `@MainActor public func pullListPlugins() -> [any PullListPlugin]`. See [PullListPlugin](Sources/PullListCore/Plugins.swift) for hooks to add lanes, mark work in progress or flag rows for attention. SwiftUI views don't render in Electron. Plugins must support the target platform and use stderr for diagnostics; stdout is reserved for the desktop connection.
 
 Emoji search uses English CLDR annotations © Unicode, Inc., under the [Unicode License v3](https://www.unicode.org/license.txt). The app also uses [Octicons](https://github.com/primer/octicons) under the MIT license.
