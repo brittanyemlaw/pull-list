@@ -117,6 +117,7 @@ struct RolloutTests {
         try "0".write(toFile: base + ".exit", atomically: true, encoding: .utf8)
         state.checkCLIBuild(key: issue, base: base)
         await cleanup.waitForStart()
+        #expect(!state.commands.hasPendingCancellations)
         #expect(state.agentRuns[issue]?.buildTaskURL == "https://github.com/team/app/pull/2")
         await state.refresh { .init(account: "preview", items: [item(1)], details: [:], warnings: []) }
         #expect(state.pullRequests.first?.key == issue)
@@ -150,16 +151,21 @@ struct RolloutTests {
         state.agentRuns[issue]?.cliBase = base
         let sync = Task { await state.commands.sync(base) }
         await syncing.waitForStart()
+        #expect(!state.commands.hasPendingCancellations)
         state.clearAgentRun(item(1))
         #expect(state.agentRuns[issue] == nil)
+        #expect(state.commands.hasPendingCancellations)
+        let quit = Task { await state.commands.waitForCancellations() }
         syncing.release.signal()
         await stopping.waitForStart()
+        #expect(state.commands.hasPendingCancellations)
         var replacement = run()
         replacement.cliBase = "replacement"
         state.agentRuns[issue] = replacement
         stopping.release.signal()
+        await quit.value
+        #expect(!state.commands.hasPendingCancellations)
         await sync.value
-        await state.commands.pending[base]?.value
         state.checkCLIPlan(key: issue, base: base)
         #expect(state.agentRuns[issue] == replacement)
         #expect(events.withLock { $0 } == ["synced", "stopped", "removed"])
