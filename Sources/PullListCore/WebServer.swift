@@ -511,7 +511,7 @@ enum WebPages {
     ul { list-style: none; padding: 0; margin: 0; }
     li { display: grid; grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; column-gap: 10px; row-gap: 6px; padding: 10px 14px 10px 11px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; break-inside: avoid; }
     li.you { border-left-color: var(--accent); background: rgba(130,80,223,.07); }
-    li.dim { opacity: .55; }
+    li.dim, li.dim-content > :not(.pillcell) { opacity: .55; }
     .board > li { padding-left: calc(11px + min(var(--depth), 4) * 12px); }
     .board > li[hidden] { display: none; }
     .board .disclosure { display: flex; align-items: center; justify-content: center; gap: 3px; width: 38px; min-height: 38px; padding: 0; margin: 0 -2px; font-size: 13px; color: inherit; background: transparent; border: 0; }
@@ -930,7 +930,8 @@ enum WebPages {
                 row = item
                 childCount = count
             }
-            let classes = [row.needsYou ? "you" : nil, row.priority == "low" || row.priority == "blocked" ? "dim" : nil].compactMap { $0 }.joined(separator: " ")
+            let dimClass = row.pill?.tint.rgb == nil ? "dim" : "dim-content"
+            let classes = [row.needsYou ? "you" : nil, row.priority == "low" || row.priority == "blocked" ? dimClass : nil].compactMap { $0 }.joined(separator: " ")
             let lanes = row.lanes.map { " · \(escape($0))" }.joined()
             let disclosure = childCount == 0 ? "" : """
             <button type="button" class="disclosure" data-group="collapsed:\(escape(row.key))" aria-expanded="true" aria-label="\(childCount) items under #\(row.number)"></button>

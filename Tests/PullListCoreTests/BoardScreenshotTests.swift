@@ -50,7 +50,9 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
                            headRef: "", baseRef: "main", prompt: "", startedAt: .now, updatedAt: .now)
         switch row.number {
         case 47: run.planStatus = .completeWithQuestions
-        case 48: run.planStatus = .complete
+        case 48:
+            run.planStatus = .complete
+            agents.annotations[row.key] = Annotation(priority: .low)
         case 49: run.planStatus = .needsWork
         case 50: run.phase = .running
         default:
@@ -95,6 +97,17 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
         try #require(!web.isLoading)
         let rows = try await web.evaluateJavaScript("document.querySelectorAll('.board > li').length")
         try #require(rows as? Int == state.pullRequests.count)
+        if let low = state.pullRequests.first(where: { state.annotation(for: $0).priority == .low }) {
+            let opacity = try await web.evaluateJavaScript("""
+            (() => {
+                const row = document.getElementById('\(WebPages.anchor(low.key))');
+                const effective = el => el ? Number(getComputedStyle(el).opacity) * effective(el.parentElement) : 1;
+                return [effective(row.querySelector('.main')), effective(row.querySelector('.pill'))];
+            })()
+            """)
+            let expected = [0.55, state.boardColorScheme == .classic ? 0.55 : 1.0]
+            #expect(opacity as? [Double] == expected)
+        }
         let image = try await web.takeSnapshot(configuration: nil)
         let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
         let png = try #require(bitmap.representation(using: .png, properties: [:]))

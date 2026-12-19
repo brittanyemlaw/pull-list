@@ -533,6 +533,9 @@ struct WorkItemRow: View {
         }
     }
 
+    private var dimmed: Bool { annotation.priority == .low || parked }
+    private var contentOpacity: Double { scheme == .interactionBased && dimmed ? 0.55 : 1 }
+
     var body: some View {
         let attention = state.attention(for: pr)
 
@@ -541,10 +544,11 @@ struct WorkItemRow: View {
                 .fill(attention == nil ? Color.clear : Color.accentColor)
                 .frame(width: 3)
                 .clipShape(Capsule())
+                .opacity(contentOpacity)
 
-            emojiButton
+            emojiButton.opacity(contentOpacity)
             if inline {
-                titleBlock
+                titleBlock.opacity(contentOpacity)
                 Spacer(minLength: 8)
                 if pr.isIssue {
                     issueColumn
@@ -553,7 +557,7 @@ struct WorkItemRow: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    titleBlock
+                    titleBlock.opacity(contentOpacity)
                     if pr.isIssue {
                         issueColumn
                     } else {
@@ -562,13 +566,13 @@ struct WorkItemRow: View {
                 }
                 Spacer(minLength: 8)
             }
-            sessionButton
-            priorityMenu
+            sessionButton.opacity(contentOpacity)
+            priorityMenu.opacity(contentOpacity)
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 4)
-        .background(rowBackground(attention: attention))
-        .opacity(annotation.priority == .low || parked ? 0.55 : 1)
+        .background(rowBackground(attention: attention).opacity(contentOpacity))
+        .opacity(scheme == .classic && dimmed ? 0.55 : 1)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { state.open(pr) }
         .contextMenu {
@@ -617,7 +621,7 @@ struct WorkItemRow: View {
                 planChip
             }
             companionChip
-            issueDetail
+            issueDetail.opacity(contentOpacity)
         }
     }
 
