@@ -136,6 +136,18 @@ struct RolloutTests {
         #expect(state.rolloutRows?.first?.flags.names == ["Gate", "gate"])
     }
 
+    @Test func removalBeforeFirstRefreshSurvivesMigration() async throws {
+        let state = AppState(previewItems: [item(1)])
+        state.workflow.rolloutBatching = true
+        state.annotations[issue] = try JSONDecoder().decode(Annotation.self, from: Data(#"{"batchedForRollout":true}"#.utf8))
+        state.perform(.batchForRollout, on: item(1))
+        #expect(state.unbatch(issue, account: "preview"))
+        let data = try JSONEncoder().encode(state.annotations)
+        state.annotations = try JSONDecoder().decode([String: Annotation].self, from: data)
+        try await state.refreshBatch()
+        #expect(state.rolloutRows?.isEmpty == true)
+    }
+
     @Test func missingRowsNeedPositiveClosureEvidence() async throws {
         let state = AppState(previewItems: [item(1)])
         state.workflow.rolloutBatching = true

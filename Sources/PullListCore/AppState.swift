@@ -248,6 +248,7 @@ public final class AppState {
     func unbatch(_ key: String, account: String) -> Bool {
         guard signedIn, workflow.rolloutBatching, rolloutAccount == account,
               annotations[key]?.rollouts[account]?.batchTitle != nil else { return false }
+        annotations[key]?.batchedForRollout = false
         annotations[key]?.rollouts[account]?.batchTitle = nil
         verifiedBatch.remove(key)
         save()
