@@ -96,8 +96,8 @@ struct FocusTests {
         let pool = CodespacePool(id: UUID(), enabled: true, scope: scope, source: .repository("team/dev"),
                                  tests: false, agents: true, reservation: .automatic)
         let issue = item(1)
-        let pools = CodespacePools(defaults: defaults, loadSaved: false)
-        let state = AppState(previewItems: [issue], previewPools: pools)
+        let state = AppState(previewItems: [issue], previewDefaults: defaults)
+        let pools = state.codespaces
         pools.save([pool])
         let focus = state.focus
         let request = FocusRequest(state: state, scope: scope, defaults: defaults)

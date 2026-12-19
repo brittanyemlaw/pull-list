@@ -4,7 +4,7 @@ import Testing
 import WebKit
 @testable import PullListCore
 
-private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: ReviewState,
+func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: ReviewState,
                   issue: Bool = false, parent: String? = nil, draft: Bool = false) -> WorkItem {
     WorkItem(id: "\(number)", kind: issue ? .issue : .pullRequest, number: number, title: title,
              repo: "sample/atlas", url: "https://example.org/\(number)", isDraft: draft,
@@ -40,6 +40,7 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
     state.focus.key = "sample/atlas#40"
     try await captureWebBoard(state, in: directory)
     try await captureMacBoard(state, in: directory)
+    try captureCodespaceSettings(in: directory)
 }
 
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL) async throws {
@@ -91,12 +92,47 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
                 if table(in: host)?.numberOfRows == state.pullRequests.count { break }
             }
             try #require(table(in: host)?.numberOfRows == state.pullRequests.count)
-            window.displayIfNeeded()
-            host.layoutSubtreeIfNeeded()
-            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            let png = try #require(bitmap.representation(using: .png, properties: [:]))
-            try png.write(to: directory.appendingPathComponent("board-\(size)-\(theme).png"))
+            try capture(host, in: window, to: directory.appendingPathComponent("board-\(size)-\(theme).png"))
         }
     }
+}
+
+@MainActor private func captureCodespaceSettings(in directory: URL) throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    for (name, enabled, agents) in [("disabled", false, false), ("tests", true, false), ("both", true, true)] {
+        let state = AppState(previewItems: [], previewDefaults: defaults)
+        var draft = PoolDraft()
+        draft.scope = "*"
+        draft.source = "sample/atlas"
+        draft.enabled = enabled
+        draft.agents = agents
+        let pool = try draft.pool()
+        state.codespaces.save([pool])
+        try #require(state.codespaces.pools == [pool])
+
+        for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            let frame = NSRect(x: 0, y: 0, width: 620, height: 620)
+            let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.appearance = try #require(NSAppearance(named: appearance))
+            let settings = CodespaceSettings(state: state).frame(width: frame.width).fixedSize(horizontal: false, vertical: true)
+            let host = NSHostingView(rootView: settings.frame(height: frame.height, alignment: .top)
+                .background(Color(nsColor: .windowBackgroundColor)))
+            window.contentView = host
+            window.setContentSize(frame.size)
+            window.layoutIfNeeded()
+            try #require(NSHostingView(rootView: settings).fittingSize.height <= frame.height)
+            try capture(host, in: window, to: directory.appendingPathComponent("codespaces-\(name)-\(theme).png"))
+        }
+    }
+}
+
+@MainActor private func capture(_ host: NSView, in window: NSWindow, to url: URL) throws {
+    window.displayIfNeeded()
+    host.layoutSubtreeIfNeeded()
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let png = try #require(bitmap.representation(using: .png, properties: [:]))
+    try png.write(to: url)
 }

@@ -18,10 +18,12 @@ enum CodespaceRunner {
     }
 
     /// Starts a stopped codespace and waits up to 5 minutes for it to be ready.
-    static func ensureStarted(_ codespace: CLIRunner.Codespace,
-                              shell: @Sendable (String, TimeInterval) -> Data? = CLIRunner.shell) async throws {
+    @discardableResult
+    static func ensureStarted(_ codespace: CLIRunner.Codespace, forTests: Bool = false,
+                              readinessTimeout: TimeInterval = 300,
+                              shell: (String, TimeInterval) -> Data? = CLIRunner.shell) async throws -> Bool {
         try Task.checkCancellation()
-        if codespace.available { return }
+        if codespace.available { return false }
         let label = codespace.displayName.isEmpty ? codespace.name : codespace.displayName
         let endpoint = "user/codespaces/\(codespace.name)"
         func currentState() -> String? {
@@ -31,16 +33,34 @@ enum CodespaceRunner {
         }
         let state = currentState() ?? codespace.state
         try Task.checkCancellation()
-        if state == "Available" { return }
-        if state != "Starting", shell("gh api -X POST \(endpoint)/start", 60) == nil {
+        if state == "Available" { return false }
+        let started = state != "Starting"
+        if started, shell("gh api -X POST \(endpoint)/start", 60) == nil {
             throw CLIRunner.Failure(message: "Couldn't start \(label) (\(state)). Check its status on GitHub.")
         }
-        let deadline = Date().addingTimeInterval(300)
+        let deadline = Date().addingTimeInterval(readinessTimeout)
         while Date() < deadline {
             try await Task.sleep(for: .seconds(10))
-            if currentState() == "Available" { return }
+            if currentState() == "Available" { return started }
         }
-        throw CLIRunner.Failure(message: "\(label) didn't start within 5 minutes. Retry once it's running.")
+        let timeout = "\(label) didn't start within 5 minutes."
+        if forTests && started {
+            do {
+                try stopAfterFailedTestSetup(codespace.name, shell: shell)
+            } catch {
+                NSLog("%@", error.message)
+                throw CLIRunner.Failure(message: "\(timeout) \(error.message)")
+            }
+            throw CLIRunner.Failure(message: "\(timeout) Pull List requested a stop. Retry the test.")
+        }
+        throw CLIRunner.Failure(message: "\(timeout) Retry once it's running.")
+    }
+
+    static func stopAfterFailedTestSetup(_ codespace: String,
+                                         shell: (String, TimeInterval) -> Data? = CLIRunner.shell) throws(CLIRunner.Failure) {
+        guard shell("gh api -X POST user/codespaces/\(codespace)/stop", 60) != nil else {
+            throw CLIRunner.Failure(message: "Couldn't stop \(codespace) after test setup failed. Check its status on GitHub.")
+        }
     }
 
     /// A git credential helper that hands git the codespace's own token whenever it's needed, including lazy blob fetches while the agent reads files. The token isn't stored.
