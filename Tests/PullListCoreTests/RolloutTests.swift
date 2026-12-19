@@ -199,7 +199,7 @@ struct RolloutTests {
         #expect(state.pill(for: first)?.perform == .batchForRollout)
         #expect(state.performFromWeb(key: issue, action: "batchForRollout"))
         state.perform(.batchForRollout, on: item(3))
-        state.annotations.record(AgentPrompt.buildPulls(report), issue: issue, account: "preview")
+        state.annotations.record(AgentPrompt.buildPulls(report), issue: "Team/App#1", account: "preview")
         let other = #"{"pullRequests":[{"url":"https://github.com/team/app/pull/5","featureFlags":["gate","<other>"]}]}"#
         state.annotations.record(AgentPrompt.buildPulls(other), issue: "team/app#3", account: "preview")
         let rows = try #require(state.rolloutRows)

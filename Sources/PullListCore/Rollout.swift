@@ -36,10 +36,10 @@ extension AppState {
     var rolloutRows: [RolloutRow]? {
         guard signedIn, workflow.rolloutBatching, let account = rolloutAccount else { return nil }
         let notes = annotations.compactMapValues { $0.rollouts[account] }
-        let reports = Dictionary(grouping: notes.values, by: \.issue)
+        let reports = Dictionary(grouping: notes.values) { $0.issue?.lowercased() }
         let batch = notes.compactMap { key, note -> (key: String, title: String, flags: RolloutFlags)? in
             guard let title = note.batchTitle else { return nil }
-            return (key, title, RolloutFlags(reports[key] ?? []))
+            return (key, title, RolloutFlags(reports[key.lowercased()] ?? []))
         }
         let counts = Dictionary(grouping: batch.flatMap(\.flags.names), by: { $0 })
         let shared = Set(counts.filter { $0.value.count > 1 }.keys)
