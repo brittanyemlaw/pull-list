@@ -242,17 +242,19 @@ struct RolloutTests {
         #expect(state.rolloutRows?.isEmpty == true)
     }
 
-    @Test func newerBoardRefreshSupersedesPendingClosure() async throws {
+    @Test(arguments: [true, false])
+    func newerBoardRefreshSupersedesPendingClosure(refreshBatchBeforeReply: Bool) async throws {
         let state = AppState(previewItems: [])
         state.workflow.rolloutBatching = true
         state.perform(.batchForRollout, on: item(1))
         let check = try #require(state.refreshBatch { _ in
             state.pullRequests = [item(1)]
-            state.refreshBatch()
+            if refreshBatchBeforeReply { state.refreshBatch() }
             return .closed
         })
         #expect(state.pullRequests.isEmpty)
         await check.value
+        if !refreshBatchBeforeReply { state.refreshBatch() }
         #expect(state.verifiedBatch == [issue])
         #expect(state.isBatched(item(1)))
     }

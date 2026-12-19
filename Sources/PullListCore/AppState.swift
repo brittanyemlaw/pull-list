@@ -330,6 +330,7 @@ public final class AppState {
         do {
             let issue = try await lookup(key)
             guard !Task.isCancelled, rolloutAccount == account,
+                  !pullRequests.contains(where: { $0.isIssue && $0.key.lowercased() == key.lowercased() }),
                   annotations[key]?.rollouts[account]?.batchTitle != nil else { return }
             switch issue {
             case .open(let title):
