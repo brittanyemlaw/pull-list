@@ -63,8 +63,8 @@ struct FocusRequest: Equatable, Sendable {
                 return "\(step.id):\(mode)"
             }
             var pending: [String] = []
-            if state.requestingCopilot.contains(pr.key) { pending.append("requesting review") }
-            if state.rerunningChecks.contains(pr.key) { pending.append("rerunning checks") }
+            if state.requestingCopilot.contains(pr.id) { pending.append("requesting review") }
+            if state.rerunningChecks.contains(pr.id) { pending.append("rerunning checks") }
             if input.elsewhere { pending.append("working elsewhere") }
             let parent = pr.parentID.flatMap { keys[$0] }
             let roles = pr.relations.filter { $0 != .subIssue || parent != nil }

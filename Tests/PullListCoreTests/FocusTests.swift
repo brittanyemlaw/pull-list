@@ -53,6 +53,19 @@ struct FocusTests {
         #expect(state.focus.key == nil)
     }
 
+    @Test func pendingActionsMatchTheirPullRequests() throws {
+        let review = item(1, issue: false)
+        let rerun = item(2, issue: false)
+        let state = AppState(previewItems: [review, rerun])
+        let scope = try #require(RepositoryScope(rawValue: "*"))
+        state.requestingCopilot.insert(review.id)
+        state.rerunningChecks.insert(rerun.id)
+
+        let request = FocusRequest(state: state, scope: scope)
+        #expect(request.items.first { $0.key == review.key }?.pending == ["requesting review"])
+        #expect(request.items.first { $0.key == rerun.key }?.pending == ["rerunning checks"])
+    }
+
     @Test func waitingWorkAndFailureRecovery() async throws {
         let issue = item(1)
         let state = AppState(previewItems: [issue])
