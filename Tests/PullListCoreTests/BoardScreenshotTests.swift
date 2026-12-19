@@ -61,7 +61,14 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ||
                ProcessInfo.processInfo.environment["PULL_LIST_HOVER"] == "1"))
-@MainActor func agentDiskTooltip() async throws {
+func agentDiskTooltip() async {
+    // AppKit owns the event loop. A normal exit before the tooltip appears isn't a pass.
+    await #expect(processExitsWith: .exitCode(42)) {
+        try await showDiskTooltip()
+    }
+}
+
+@MainActor private func showDiskTooltip() async throws {
     _ = NSApplication.shared
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -91,37 +98,50 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     window.center()
     window.acceptsMouseMovedEvents = true
     NSApp.setActivationPolicy(.accessory)
-    NSApp.activate(ignoringOtherApps: true)
-    let session = NSApp.beginModalSession(for: window)
-    defer { NSApp.endModalSession(session) }
-    for _ in 0..<20 {
-        NSApp.runModalSession(session)
-        try await Task.sleep(for: .milliseconds(50))
-    }
+    window.orderFrontRegardless()
+    window.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(500))
+    try runHover(window: window, host: host)
+}
+
+@MainActor private func runHover(window: NSWindow, host: NSView) throws {
     let original = try #require(CGEvent(source: nil)?.location)
-    defer { CGWarpMouseCursorPosition(original) }
     let screenHeight = try #require(NSScreen.screens.first).frame.maxY
     // With no test pool the warning is centered on the narrow board's second row.
     let point = NSPoint(x: host.bounds.midX, y: host.bounds.height - 55)
     let target = window.convertPoint(toScreen: point)
-    try #require(CGWarpMouseCursorPosition(CGPoint(x: target.x, y: screenHeight - target.y)) == .success)
-    let move = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
-                                              timestamp: ProcessInfo.processInfo.systemUptime,
-                                              windowNumber: window.windowNumber, context: nil,
-                                              eventNumber: 0, clickCount: 0, pressure: 0))
-    NSApp.postEvent(move, atStart: false)
-    for _ in 0..<60 {
-        NSApp.runModalSession(session)
-        if NSApp.windows.contains(where: { $0 !== window && $0.isVisible }) { break }
-        try await Task.sleep(for: .milliseconds(50))
+    Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { _ in
+        MainActor.assumeIsolated {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
     }
-    let panels = NSApp.windows.filter { $0 !== window && $0.isVisible }
-    print("Hover", NSEvent.mouseLocation, window.isKeyWindow, panels, panels.map { $0.contentView?.subviews as Any }, host.accessibilityHitTest(target) as Any)
-    let help = panels.compactMap(\.contentView).flatMap { tooltipText(in: $0) }.joined(separator: "\n")
-    #expect(help.components(separatedBy: "\n") == [
-        "Agent disk space on /workspaces", "alpha: 8 GiB free", "beta: 18 GiB free",
-        "failed: Check failed", "offline: Stopped",
-    ])
+    Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { _ in
+        MainActor.assumeIsolated {
+            CGWarpMouseCursorPosition(CGPoint(x: target.x, y: screenHeight - target.y))
+            if let move = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                                             timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: window.windowNumber, context: nil,
+                                             eventNumber: 0, clickCount: 0, pressure: 0) {
+                NSApp.postEvent(move, atStart: false)
+            }
+        }
+    }
+    Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { _ in
+        MainActor.assumeIsolated {
+            let panels = NSApp.windows.filter { $0 !== window && $0.isVisible }
+            let help = panels.compactMap(\.contentView).flatMap { tooltipText(in: $0) }.joined(separator: "\n")
+            CGWarpMouseCursorPosition(original)
+            let expected = [
+                "Agent disk space on /workspaces", "alpha: 8 GiB free", "beta: 18 GiB free",
+                "failed: Check failed", "offline: Stopped",
+            ]
+            if help.components(separatedBy: "\n") == expected { exit(42) }
+            Issue.record("Expected the disk tooltip, got \(help) in \(panels), \(panels.map { $0.contentView?.subviews as Any }), \(host.accessibilityHitTest(target) as Any)")
+            exit(1)
+        }
+    }
+    NSApp.run()
 }
 
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL) async throws {
