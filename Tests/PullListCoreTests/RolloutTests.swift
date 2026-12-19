@@ -164,12 +164,14 @@ struct RolloutTests {
     }
 
     @Test func missingRowsNeedPositiveClosureEvidence() async throws {
-        let state = AppState(previewItems: [item(1)])
+        let state = AppState(previewItems: [item(1), item(5)])
         state.workflow.rolloutBatching = true
         state.annotations[issue] = try JSONDecoder().decode(Annotation.self, from: Data(#"{"batchedForRollout":true}"#.utf8))
+        state.annotations["team/app#5"] = state.annotations[issue]
         state.perform(.batchForRollout, on: item(3))
         state.perform(.batchForRollout, on: item(4))
         state.perform(.batchForRollout, on: item(5))
+        state.pullRequests.removeLast()
         let report = #"{"pullRequests":[{"url":"https://github.com/team/app/pull/9","featureFlags":[]}]}"#
         state.annotations.record(AgentPrompt.buildPulls(report), issue: "team/app#3", account: "preview")
         var checked = Set<String>()

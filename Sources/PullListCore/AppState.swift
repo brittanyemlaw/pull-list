@@ -498,7 +498,10 @@ public final class AppState {
         case .batchForRollout, .unbatchForRollout:
             guard !auto, signedIn, pr.isIssue, workflow.rolloutBatching, let account = rolloutAccount else { return }
             if action == .batchForRollout {
-                update(pr) { $0.rollouts[account, default: RolloutNote()].batchTitle = pr.title }
+                update(pr) {
+                    $0.batchedForRollout = false
+                    $0.rollouts[account, default: RolloutNote()].batchTitle = pr.title
+                }
                 if !isShowingCache, errorMessage == nil { verifiedBatch.insert(pr.key) }
             } else {
                 unbatch(pr.key, account: account)
