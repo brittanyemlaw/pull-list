@@ -18,23 +18,26 @@ enum CodespaceRunner {
     }
 
     /// Starts a stopped codespace and waits up to 5 minutes for it to be ready.
-    static func ensureStarted(_ codespace: CLIRunner.Codespace) throws {
+    static func ensureStarted(_ codespace: CLIRunner.Codespace,
+                              shell: @Sendable (String, TimeInterval) -> Data? = CLIRunner.shell) async throws {
+        try Task.checkCancellation()
         if codespace.available { return }
         let label = codespace.displayName.isEmpty ? codespace.name : codespace.displayName
         let endpoint = "user/codespaces/\(codespace.name)"
         func currentState() -> String? {
-            CLIRunner.shell("gh api \(endpoint) --jq .state").map {
+            shell("gh api \(endpoint) --jq .state", 30).map {
                 String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
         let state = currentState() ?? codespace.state
+        try Task.checkCancellation()
         if state == "Available" { return }
-        if state != "Starting", CLIRunner.shell("gh api -X POST \(endpoint)/start", timeout: 60) == nil {
+        if state != "Starting", shell("gh api -X POST \(endpoint)/start", 60) == nil {
             throw CLIRunner.Failure(message: "Couldn't start \(label) (\(state)). Check its status on GitHub.")
         }
         let deadline = Date().addingTimeInterval(300)
         while Date() < deadline {
-            Thread.sleep(forTimeInterval: 10)
+            try await Task.sleep(for: .seconds(10))
             if currentState() == "Available" { return }
         }
         throw CLIRunner.Failure(message: "\(label) didn't start within 5 minutes. Retry once it's running.")

@@ -12,6 +12,20 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
     CLIRunner.Codespace(name: name, displayName: name, repository: repo, state: state, lastUsedAt: nil)
 }
 
+@Test func cancelledStartupDoesNotStartAStoppedCodespace() async {
+    let startup = Task {
+        try await CodespaceRunner.ensureStarted(space("dev", state: "Shutdown")) { command, _ in
+            if command.contains("/start") {
+                Issue.record("Started a Codespace after cancellation")
+                return nil
+            }
+            withUnsafeCurrentTask { $0?.cancel() }
+            return Data("Shutdown".utf8)
+        }
+    }
+    await #expect(throws: CancellationError.self) { try await startup.value }
+}
+
 @Test func disabledPoolsDoNotDiscoverOrRoute() throws {
     var disabled = try pool("*")
     disabled.enabled = false

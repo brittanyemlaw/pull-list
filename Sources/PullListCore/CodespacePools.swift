@@ -108,7 +108,7 @@ final class CodespacePools {
             if let previous {
                 _ = await previous.result
             }
-            try CodespaceRunner.ensureStarted(selected)
+            try await CodespaceRunner.ensureStarted(selected)
             try CodespaceRunner.ensureDiskSpace(in: selected.name)
             try await operation(selected.name)
         }

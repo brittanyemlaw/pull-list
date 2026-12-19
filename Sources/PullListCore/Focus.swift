@@ -152,7 +152,7 @@ extension AppState {
             let selected = try codespaceRouting.agent(in: pool, pinned: nil)
             focus.codespace = selected.name
             // No checkout setup: a board query must not trigger worktree cleanup.
-            try await Task.detached { try CodespaceRunner.ensureStarted(selected) }.value
+            try await CodespaceRunner.ensureStarted(selected)
             try Task.checkCancellation()
             guard focusRequest == request else { throw CancellationError() }
             _ = try codespaceRouting.agent(in: pool, pinned: selected.name)
