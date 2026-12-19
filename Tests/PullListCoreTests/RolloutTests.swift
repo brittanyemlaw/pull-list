@@ -144,8 +144,23 @@ struct RolloutTests {
         #expect(state.unbatch(issue, account: "preview"))
         let data = try JSONEncoder().encode(state.annotations)
         state.annotations = try JSONDecoder().decode([String: Annotation].self, from: data)
-        try await state.refreshBatch()
+        await state.refreshBatch()?.value
         #expect(state.rolloutRows?.isEmpty == true)
+    }
+
+    @Test func newerBoardRefreshSupersedesPendingClosure() async throws {
+        let state = AppState(previewItems: [])
+        state.workflow.rolloutBatching = true
+        state.perform(.batchForRollout, on: item(1))
+        let check = try #require(state.refreshBatch { _ in
+            state.pullRequests = [item(1)]
+            state.refreshBatch()
+            return .closed
+        })
+        #expect(state.pullRequests.isEmpty)
+        await check.value
+        #expect(state.verifiedBatch == [issue])
+        #expect(state.isBatched(item(1)))
     }
 
     @Test func missingRowsNeedPositiveClosureEvidence() async throws {
@@ -158,25 +173,25 @@ struct RolloutTests {
         let report = #"{"pullRequests":[{"url":"https://github.com/team/app/pull/9","featureFlags":[]}]}"#
         state.annotations.record(AgentPrompt.buildPulls(report), issue: "team/app#3", account: "preview")
         var checked = Set<String>()
-        try await state.refreshBatch { key in
+        await state.refreshBatch { key in
             checked.insert(key)
             switch key {
             case "team/app#3": return .open("Updated title")
             case "team/app#4": return .closed
             default: throw GitHubError(message: "not found")
             }
-        }
+        }?.value
         #expect(checked == ["team/app#3", "team/app#4", "team/app#5"])
         let rows = try #require(state.rolloutRows)
         #expect(rows.map(\.title) == ["Issue 1", "Updated title", "Issue 5"])
         #expect(rows.map(\.verified) == [true, true, false])
         #expect(rows.map(\.flagStatus) == ["Flags not reported", "No flags needed", "Flags not reported"])
         state.pullRequests = []
-        try await state.refreshBatch { _ in throw URLError(.timedOut) }
+        await state.refreshBatch { _ in throw URLError(.timedOut) }?.value
         #expect(state.rolloutRows?.map(\.title) == rows.map(\.title))
         #expect(state.verifiedBatch.isEmpty)
         #expect(WebPages.list([], rollout: state.rolloutRows, showingRollout: true).contains("Couldn't verify issue"))
-        try await state.refreshBatch { _ in .closed }
+        await state.refreshBatch { _ in .closed }?.value
         #expect(WebPages.list([], rollout: state.rolloutRows, showingRollout: true).contains("No issues batched"))
         #expect(state.annotations["team/app#9"]?.rollouts["preview"]?.flags == [])
     }
