@@ -106,11 +106,8 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
                                                timestamp: ProcessInfo.processInfo.systemUptime,
                                                windowNumber: window.windowNumber, context: nil,
                                                eventNumber: 0, clickCount: 0, pressure: 0))
-    NSApp.sendEvent(event)
+    window.sendEvent(event)
     for _ in 0..<60 {
-        while let next = NSApp.nextEvent(matching: [.mouseEntered, .mouseMoved, .mouseExited], until: .distantPast, inMode: .default, dequeue: true) {
-            NSApp.sendEvent(next)
-        }
         if NSApp.windows.contains(where: { $0 !== window && $0.isVisible }) { break }
         try await Task.sleep(for: .milliseconds(50))
     }
