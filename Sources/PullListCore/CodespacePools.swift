@@ -7,6 +7,7 @@ final class CodespacePools {
     typealias Inventory = @Sendable ([CodespacePool]) throws -> [CLIRunner.Codespace]
     private static let key = "codespacePools"
     private let defaults: UserDefaults
+    @ObservationIgnored var now: () -> Date = { Date() }
     private(set) var pools: [CodespacePool] = []
     private(set) var list: [CLIRunner.Codespace] = []
     private(set) var checkedAt: Date?
@@ -87,7 +88,7 @@ final class CodespacePools {
             list = items
             let running = Set(items.filter(\.available).map(\.name))
             agentDisks = agentDisks.filter { running.contains($0.key) }
-            checkedAt = Date()
+            checkedAt = now()
             error = nil
         } catch {
             if revision == version {
@@ -139,13 +140,13 @@ final class CodespacePools {
                      await Task.detached { CodespaceRunner.freeKiB(in: name) }.value
                  }) async {
         guard !checking, pools.contains(where: \.enabled),
-              force || refreshedAt.map({ Date().timeIntervalSince($0) > 300 }) ?? true else { return }
+              force || refreshedAt.map({ now().timeIntervalSince($0) > 300 }) ?? true else { return }
         checking = true
         defer { checking = false }
         let version = revision
         do { try await discover(inventory: inventory) } catch { return } // discover reports the error in Settings.
         guard version == revision else { return }
-        refreshedAt = Date()
+        refreshedAt = now()
         for name in state.codespaceRouting.runningReservations.sorted() {
             guard state.codespaceRouting.runningReservations.contains(name) else { continue }
             let free = await disk(name)

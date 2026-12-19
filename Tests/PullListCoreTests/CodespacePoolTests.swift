@@ -42,6 +42,37 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
     #expect(settings.agentDisks.isEmpty)
 }
 
+@Test @MainActor func discoveryDoesNotDelayAgentDiskRefresh() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let state = AppState(previewItems: [], previewDefaults: defaults)
+    let settings = state.codespaces
+    try settings.save([pool("*", tests: false)])
+    let inventory: CodespacePools.Inventory = { _ in [space("one")] }
+    let start = Date(timeIntervalSince1970: 1_700_000_000)
+    var elapsed = 0
+    settings.now = { start.addingTimeInterval(TimeInterval(elapsed)) }
+    var checks: [Int] = []
+    func refresh() async {
+        await settings.refresh(for: state, force: false, inventory: inventory) { _ in
+            checks.append(elapsed)
+            return 8 * 1024 * 1024
+        }
+    }
+
+    await refresh()
+    for seconds in [60, 180, 299] {
+        elapsed = seconds
+        try await settings.discover(inventory: inventory)
+        await refresh()
+    }
+    #expect(checks == [0])
+    elapsed = 301
+    await refresh()
+    #expect(checks == [0, 301])
+}
+
 @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_RUNNING_CODESPACE"] != nil))
 @MainActor func liveAgentDiskRefresh() async throws {
     let environment = ProcessInfo.processInfo.environment
