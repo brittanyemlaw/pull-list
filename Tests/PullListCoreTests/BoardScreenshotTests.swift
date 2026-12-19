@@ -53,7 +53,7 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
         batch.annotations.record([report], issue: "sample/atlas#\(number)", account: "preview")
     }
     batch.pullRequests.removeLast()
-    try await batch.refreshBatch { _ in throw URLError(.timedOut) }
+    await batch.refreshBatch { _ in throw URLError(.timedOut) }?.value
     try await captureWebBoard(batch, in: directory, rollout: true)
     try await captureMacBoard(batch, in: directory, rollout: true)
 }
