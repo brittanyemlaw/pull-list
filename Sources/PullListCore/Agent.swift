@@ -1120,7 +1120,11 @@ struct ChatThread: Codable, Hashable, Sendable {
 }
 
 final class ChatStore {
-    private let url = Storage.directory.appendingPathComponent("chats.json")
+    private let url: URL
+
+    init(directory: URL) {
+        url = directory.appendingPathComponent("chats.json")
+    }
 
     func load() -> [String: ChatThread] {
         guard let data = try? Data(contentsOf: url) else { return [:] }
