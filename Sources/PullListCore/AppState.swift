@@ -1576,6 +1576,7 @@ public final class AppState {
         }
         guard let id = run.buildTaskID else { return }
         let session = pendingAccount
+        var pendingReport: AgentClient.AgentTask?
         do {
             let result = try await task(run.repo, id)
             guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
@@ -1598,13 +1599,20 @@ public final class AppState {
                 finishBuild(key: key, message: "", failure: "the build finished without a session", taskURL: result.html_url)
                 return
             }
+            pendingReport = result
             let message = try await reply(buildSession.id)
             guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
             finishBuild(key: key, message: message ?? "", taskURL: result.html_url)
         } catch {
             guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
             if error is SignedOut { return signOut() }
-            updateRun(key) { $0.buildProgress = "couldn't check build: \(GitHubClient.friendlyMessage(error))" }
+            updateRun(key) {
+                if let pendingReport {
+                    $0.buildTaskState = pendingReport.state
+                    if let url = pendingReport.html_url { $0.buildTaskURL = url }
+                }
+                $0.buildProgress = "couldn't check build: \(GitHubClient.friendlyMessage(error))"
+            }
         }
     }
 

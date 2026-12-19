@@ -35,9 +35,12 @@ enum BoardColorScheme: String, Codable, Sendable {
     }
 
     func buildInProgress(_ run: AgentRun) -> PillDisplay {
-        let queued = self == .interactionBased && run.buildTaskID != nil && run.buildTaskState == "queued"
-        return PillDisplay(symbol: run.path.runningSymbol, text: queued ? "build queued" : run.path.running,
-                           tint: queued ? .waiting : running, work: .build)
+        if self == .interactionBased, run.buildTaskID != nil, let state = run.buildTaskState,
+           state == "queued" || AgentClient.terminal.contains(state) {
+            return PillDisplay(symbol: run.path.runningSymbol, text: state == "queued" ? "build queued" : "fetching report",
+                               tint: .waiting, work: .build)
+        }
+        return PillDisplay(symbol: run.path.runningSymbol, text: run.path.running, tint: running, work: .build)
     }
 
     func plan(_ run: AgentRun) -> Tint {

@@ -197,6 +197,17 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
     #expect(state.pill(for: issue)?.tint == .active)
     #expect(state.workingPills(for: issue).first?.text == "building")
     #expect(state.agentRuns[issue.key]?.buildProgress == nil)
+
+    state.agentRuns[issue.key] = queued
+    let reportURL = "https://github.com/task/completed"
+    await state.checkBuild(key: issue.key, run: queued, task: { _, id in
+        .init(id: id, html_url: reportURL, state: "completed",
+              sessions: [.init(id: "session", state: "completed", created_at: nil)])
+    }, reply: { _ in throw URLError(.timedOut) })
+    #expect(state.agentRuns[issue.key]?.buildTaskURL == reportURL)
+    #expect(state.agentRuns[issue.key]?.buildTaskState == "completed")
+    #expect(state.pill(for: issue)?.text == "fetching report")
+    #expect(state.workingPills(for: issue).first?.tint == .waiting)
 }
 
 @Test @MainActor func queuedAgentsWaitUntilExecutionStarts() async throws {

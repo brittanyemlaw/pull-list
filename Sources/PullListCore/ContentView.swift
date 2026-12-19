@@ -1056,7 +1056,7 @@ struct WorkItemRow: View {
                 let tint: Color = scheme == .classic && late ? .gray : scheme.agent(run).color
                 HStack(spacing: 5) {
                     ProgressView().controlSize(.mini).scaleEffect(0.7)
-                    Text(runningLabel(run))
+                    Text(scheme.queuedLabel(run) ?? runningLabel(run))
                         .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                         .truncationMode(.tail)
