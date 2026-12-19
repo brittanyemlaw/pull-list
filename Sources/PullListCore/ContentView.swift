@@ -1027,7 +1027,7 @@ struct WorkItemRow: View {
     private var copilotChip: some View {
         if parked {
             elsewhereChip(width: ChipMetrics.copilot)
-        } else if let run = state.agentRuns[pr.key], run.kind == .plan || run.phase != .done || run.needsYou {
+        } else if let run = state.agentRuns[pr.key], run.kind == .plan || run.phase != .done || run.needsYou || run.blocked(on: pr) {
             agentChip(run)
         } else if state.agentRuns[pr.key] != nil {
             copilotReviewChip
@@ -1086,6 +1086,12 @@ struct WorkItemRow: View {
                     trailing: outdated ? "doc.badge.ellipsis" : nil,
                     dashed: run.needsYou
                 )
+            }
+            .buttonStyle(.plain)
+        case .done where !run.needsYou && run.blocked(on: pr):
+            let pill = PillDisplay.blockedAgent(run)
+            Button { state.present(.agent, for: pr) } label: {
+                StatusChip(symbol: pill.symbol, text: pill.text, tint: pill.tint.color, width: agentWidth(run), trailing: pill.trailing)
             }
             .buttonStyle(.plain)
         case .done where !run.needsYou:
@@ -1357,7 +1363,7 @@ enum ChipMetrics {
         let verdicts = CopilotVerdict.allCases.map(\.label)
         return fit(verdicts + verdicts.map { "\($0) · stale" } + [
             CopilotReview.absent.label, "copilot review pending", "requesting",
-            "agent finished", "agent failed", "fixhelp finished", "fixhelp failed", "fixhelp: 9 for you", "working elsewhere", "answering question", "question answered",
+            "agent finished", "agent failed", "fixhelp finished", "fixhelp failed", "fixhelp: 9 for you", "Autofix: blocked", "Fixhelp: blocked", "working elsewhere", "answering question", "question answered",
         ]) + 14
     }
 
@@ -1837,6 +1843,8 @@ struct AgentIssueRow: View {
     @ViewBuilder
     private var controls: some View {
         switch issue.status {
+        case .blocked:
+            EmptyView()
         case .proposal:
             HStack(spacing: 6) {
                 decisionButton("Accept", .accept, symbol: "checkmark")
@@ -1926,7 +1934,7 @@ struct AgentIssueRow: View {
         case .humanInput: return .purple
         case .proposal: return .blue
         case .complete: return .green
-        case .rejected: return .secondary
+        case .blocked, .rejected: return .secondary
         }
     }
 }

@@ -27,6 +27,11 @@ struct PillDisplay: Sendable, Equatable {
 
     enum Work: String, Sendable { case test, agent, build, chat }
 
+    static func blockedAgent(_ run: AgentRun) -> PillDisplay {
+        PillDisplay(symbol: "pause.circle", text: "\(run.kind == .fixhelp ? "Fixhelp" : "Autofix"): blocked",
+                    tint: .gray, trailing: "arrow.up.forward.app", opens: .agent)
+    }
+
     static func rollout(batched: Bool) -> PillDisplay {
         batched
             ? PillDisplay(symbol: "shippingbox", text: "Batched for rollout", tint: .blue, perform: .unbatchForRollout)
@@ -133,6 +138,8 @@ extension AppState {
             return PillDisplay(symbol: "exclamationmark.octagon.fill", text: "\(name) failed", tint: .red, dashed: true, opens: .agent)
         case .done where run.kind != .plan && run.needsYou:
             return PillDisplay(symbol: "person.crop.circle.badge.exclamationmark", text: "\(name): \(run.openIssues.count) for you", tint: .purple, trailing: "arrow.up.forward.app", opens: .agent)
+        case .done where run.blocked(on: pr):
+            return .blockedAgent(run)
         case .done:
             return nil
         }
