@@ -31,7 +31,7 @@ struct GitHubError: LocalizedError {
 enum GitHubClient {
     private static let issueQuery = """
     query($q: String!, $first: Int!, $after: String) {
-      viewer { login }
+      viewer { id login }
       results: search(query: $q, type: ISSUE, first: $first, after: $after) {
         issueCount
         pageInfo { hasNextPage endCursor }
@@ -77,7 +77,7 @@ enum GitHubClient {
 
     private static let query = """
     query($q: String!, $first: Int!, $after: String) {
-      viewer { login }
+      viewer { id login }
       results: search(query: $q, type: ISSUE, first: $first, after: $after) {
         issueCount
         pageInfo { hasNextPage endCursor }
@@ -138,6 +138,7 @@ enum GitHubClient {
     """
 
     struct Fetched {
+        let account: String?
         let items: [WorkItem]
         let details: [String: IssueDetail]
         let warnings: [String]
@@ -383,7 +384,8 @@ enum GitHubClient {
             if let sha = item.headOid, let ids = waiting["\(item.repo)#\(sha)"] { item.pendingWorkflowRuns = ids }
             return item
         }
-        return Fetched(items: gated + issues, details: details, warnings: warnings)
+        let account = authored.pages.first?.data.viewer?.id ?? issueResponse.pages.first?.data.viewer?.id
+        return Fetched(account: account, items: gated + issues, details: details, warnings: warnings)
     }
 
     private static func rulesetChecks(for keys: Set<String>) async -> [String: Set<String>] {
@@ -1014,7 +1016,7 @@ enum GitHubClient {
                 return "\(stamp)|\(done)/\(total)|\(open)|c\(lastComment)|s\(subTouched)|sc\(subComments)"
             }
         }
-        struct Viewer: Decodable { let login: String? }
+        struct Viewer: Decodable { let id: String?; let login: String? }
         struct Search<Item: Decodable>: Decodable {
             struct PageInfo: Decodable {
                 let hasNextPage: Bool
