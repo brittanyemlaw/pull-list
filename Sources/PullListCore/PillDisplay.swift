@@ -211,7 +211,7 @@ extension AppState {
     private func issuePill(_ pr: WorkItem, steps: [Step], note: Annotation) -> PillDisplay? {
         if let chat = chats[pr.key], chat.isRunning || chat.awaitingDone { return chatPill(pr) }
         if note.workingElsewhere || note.priority == .blocked { return parkedPill(note) }
-        if workflow.showsRollout(for: pr, batched: note.batchedForRollout) { return .rollout(batched: note.batchedForRollout) }
+        if workflow.showsRollout(for: pr, batched: isBatched(pr)) { return .rollout(batched: isBatched(pr)) }
         if hidesIssuePill(pr) { return nil }
         guard let run = agentRuns[pr.key] else {
             return canRunAgent(pr) ? PillDisplay(symbol: "list.bullet.clipboard", text: "plan", tint: .indigo, dashed: true, trailing: "play.fill", perform: .plan) : nil
