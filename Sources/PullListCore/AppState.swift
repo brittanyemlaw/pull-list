@@ -1151,7 +1151,7 @@ public final class AppState {
             }
             var started = false
             do {
-                started = try await Task.detached { try CodespaceRunner.ensureStarted(item) }.value
+                started = try await Task.detached { try CodespaceRunner.ensureStarted(item, forTests: true) }.value
                 guard members.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
                 try await Task.detached { try CodespaceRunner.ensureDiskSpace(in: codespace, forTests: true) }.value
                 guard members.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }

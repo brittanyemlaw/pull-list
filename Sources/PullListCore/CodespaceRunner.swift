@@ -19,31 +19,44 @@ enum CodespaceRunner {
 
     /// Starts a stopped codespace and waits up to 5 minutes for it to be ready.
     @discardableResult
-    static func ensureStarted(_ codespace: CLIRunner.Codespace) throws -> Bool {
+    static func ensureStarted(_ codespace: CLIRunner.Codespace, forTests: Bool = false,
+                              readinessTimeout: TimeInterval = 300,
+                              shell: (String, TimeInterval) -> Data? = CLIRunner.shell) throws -> Bool {
         if codespace.available { return false }
         let label = codespace.displayName.isEmpty ? codespace.name : codespace.displayName
         let endpoint = "user/codespaces/\(codespace.name)"
         func currentState() -> String? {
-            CLIRunner.shell("gh api \(endpoint) --jq .state").map {
+            shell("gh api \(endpoint) --jq .state", 30).map {
                 String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
         let state = currentState() ?? codespace.state
         if state == "Available" { return false }
         let started = state != "Starting"
-        if started, CLIRunner.shell("gh api -X POST \(endpoint)/start", timeout: 60) == nil {
+        if started, shell("gh api -X POST \(endpoint)/start", 60) == nil {
             throw CLIRunner.Failure(message: "Couldn't start \(label) (\(state)). Check its status on GitHub.")
         }
-        let deadline = Date().addingTimeInterval(300)
+        let deadline = Date().addingTimeInterval(readinessTimeout)
         while Date() < deadline {
             Thread.sleep(forTimeInterval: 10)
             if currentState() == "Available" { return started }
         }
-        throw CLIRunner.Failure(message: "\(label) didn't start within 5 minutes. Retry once it's running.")
+        let timeout = "\(label) didn't start within 5 minutes."
+        if forTests && started {
+            do {
+                try stopAfterFailedTestSetup(codespace.name, shell: shell)
+            } catch {
+                NSLog("%@", error.message)
+                throw CLIRunner.Failure(message: "\(timeout) \(error.message)")
+            }
+            throw CLIRunner.Failure(message: "\(timeout) Pull List requested a stop. Retry the test.")
+        }
+        throw CLIRunner.Failure(message: "\(timeout) Retry once it's running.")
     }
 
-    static func stopAfterFailedTestSetup(_ codespace: String) throws {
-        guard CLIRunner.shell("gh api -X POST user/codespaces/\(codespace)/stop", timeout: 60) != nil else {
+    static func stopAfterFailedTestSetup(_ codespace: String,
+                                         shell: (String, TimeInterval) -> Data? = CLIRunner.shell) throws(CLIRunner.Failure) {
+        guard shell("gh api -X POST user/codespaces/\(codespace)/stop", 60) != nil else {
             throw CLIRunner.Failure(message: "Couldn't stop \(codespace) after test setup failed. Check its status on GitHub.")
         }
     }
