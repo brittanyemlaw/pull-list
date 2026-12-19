@@ -529,7 +529,7 @@ enum CLIRunner {
     final class Commands {
         private let ssh: CodespaceRunner.SSH
         private(set) var pending: [String: Task<Void, Never>] = [:]
-        private var cancellations: Set<Task<Void, Never>> = []
+        private var cancellations: [String: Task<Void, Never>] = [:]
 
         init(ssh: @escaping CodespaceRunner.SSH = CodespaceRunner.ssh) {
             self.ssh = ssh
@@ -545,10 +545,10 @@ enum CLIRunner {
                 work()
             }
             pending[base] = task
-            if stopping { cancellations.insert(task) }
+            if stopping { cancellations[base] = task }
             Task {
                 await task.value
-                cancellations.remove(task)
+                if cancellations[base] == task { cancellations[base] = nil }
                 if pending[base] == task { pending[base] = nil }
             }
             return task
@@ -557,9 +557,9 @@ enum CLIRunner {
         var hasPendingCancellations: Bool { !cancellations.isEmpty }
 
         func waitForCancellations() async {
-            while let task = cancellations.first {
+            while let (base, task) = cancellations.first {
                 await task.value
-                cancellations.remove(task)
+                if cancellations[base] == task { cancellations[base] = nil }
             }
         }
 
@@ -568,6 +568,7 @@ enum CLIRunner {
         }
 
         func stop(_ base: String) {
+            guard cancellations[base] == nil else { return }
             guard CodespaceRunner.remote(base) != nil else { return stopLocal(base) }
             enqueue(base, stopping: true) { [ssh] in CodespaceRunner.stop(base, ssh: ssh) }
         }
@@ -577,8 +578,9 @@ enum CLIRunner {
                 if stopping { stopLocal(base) }
                 return cleanUpLocal(base)
             }
+            let needsStop = stopping && cancellations[base] == nil
             enqueue(base, stopping: stopping) { [ssh] in
-                if stopping { CodespaceRunner.stop(base, ssh: ssh) }
+                if needsStop { CodespaceRunner.stop(base, ssh: ssh) }
                 CodespaceRunner.cleanUp(base, ssh: ssh)
                 cleanUpLocal(base)
             }

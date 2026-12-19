@@ -174,6 +174,30 @@ struct RolloutTests {
         }
     }
 
+    @Test func clearingChatReusesPendingStop() async throws {
+        let base = try remoteRun()
+        let stopping = DelayedCommand()
+        let events = OSAllocatedUnfairLock(initialState: [String]())
+        let state = AppState(previewItems: []) { _, script, _ in
+            if script.hasPrefix("P=") {
+                if events.withLock({ $0.isEmpty }) { stopping.block() }
+                events.withLock { $0.append("stopped") }
+            } else if script.hasPrefix("rm -f ") {
+                events.withLock { $0.append("removed") }
+            }
+            return Data()
+        }
+        state.chats[issue] = ChatThread(base: base)
+        state.stopChat(item(1))
+        await stopping.waitForStart()
+        state.stopChat(item(1))
+        state.clearChat(item(1))
+        stopping.release.signal()
+        await state.commands.waitForCancellations()
+        #expect(events.withLock { $0 } == ["stopped", "removed"])
+        #expect(CodespaceRunner.remote(base) == nil)
+    }
+
     @Test func stoppingRemoteChatKeepsFilesUntilClear() async throws {
         let base = try remoteRun()
         let stops = OSAllocatedUnfairLock(initialState: 0)
