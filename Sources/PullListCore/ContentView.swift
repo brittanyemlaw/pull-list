@@ -1121,6 +1121,8 @@ struct WorkItemRow: View {
     @ViewBuilder
     private func buildChip(_ run: AgentRun) -> some View {
         let path = run.path
+        let progress = scheme.buildInProgress(run)
+        let tint: Color = scheme == .classic && overdue(run.buildStartedAt) ? .gray : progress.tint.color
         Group {
             if run.buildError != nil {
                 Button { state.startBuild(pr) } label: {
@@ -1132,12 +1134,10 @@ struct WorkItemRow: View {
                 }
             } else if run.buildTaskURL != nil {
                 Button { state.openBuildTask(pr) } label: {
-                    StatusChip(symbol: path.runningSymbol, text: path.running + staleSuffix(since: run.buildStartedAt), tint: runningTint(run.buildStartedAt), width: ChipMetrics.plan, trailing: "arrow.up.forward.app")
+                    StatusChip(symbol: progress.symbol, text: progress.text + staleSuffix(since: run.buildStartedAt), tint: tint, width: ChipMetrics.plan, trailing: "arrow.up.forward.app")
                 }
-            } else if run.buildOnMac == true || run.buildCLIBase != nil {
-                StatusChip(symbol: path.runningSymbol, text: path.running + staleSuffix(since: run.buildStartedAt), tint: runningTint(run.buildStartedAt), width: ChipMetrics.plan)
-            } else if run.buildInApp == true {
-                StatusChip(symbol: path.runningSymbol, text: path.running + staleSuffix(since: run.buildStartedAt), tint: runningTint(run.buildStartedAt), width: ChipMetrics.plan)
+            } else if run.buildOnMac == true || run.buildCLIBase != nil || run.buildInApp == true || (run.buildTaskID != nil && scheme == .interactionBased) {
+                StatusChip(symbol: progress.symbol, text: progress.text + staleSuffix(since: run.buildStartedAt), tint: tint, width: ChipMetrics.plan)
             } else if run.buildStartedAt != nil {
                 StatusChip(symbol: path.symbol, text: path.starting, tint: scheme.running.color, width: ChipMetrics.plan)
             } else {
@@ -1159,10 +1159,6 @@ struct WorkItemRow: View {
             }
             agentMenuItems
         }
-    }
-
-    private func runningTint(_ start: Date?) -> Color {
-        scheme == .classic && overdue(start) ? .gray : scheme.running.color
     }
 
     private func agentLabel(_ run: AgentRun) -> String {

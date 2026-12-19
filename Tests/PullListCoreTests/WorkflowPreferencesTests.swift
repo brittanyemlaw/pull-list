@@ -165,6 +165,34 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
     #expect(state.workingPills(for: issue).first?.tint == .active)
 }
 
+@Test @MainActor func cloudBuildFollowsQueueStateWithoutAURLChange() async throws {
+    let issue = workflowItem(.issue)
+    let state = AppState(previewItems: [issue])
+    let start = Date()
+    state.agentRuns[issue.key] = AgentRun(phase: .done, kind: .plan, repo: issue.repo, headRef: "", baseRef: "main",
+                                          prompt: "", startedAt: start, updatedAt: start, planStatus: .complete, planState: "{}",
+                                          buildStartedAt: start, planApproved: true)
+    state.agentRuns[issue.key]?.buildTaskID = "build"
+    let url = "https://github.com/task"
+    state.agentRuns[issue.key]?.buildTaskURL = url
+    let starting = try #require(state.agentRuns[issue.key])
+    await state.checkBuild(key: issue.key, run: starting, task: { _, id in
+        .init(id: id, html_url: url, state: "queued", sessions: [])
+    })
+    #expect(state.pill(for: issue)?.tint == .waiting)
+    #expect(state.workingPills(for: issue).first?.text == "build queued")
+    state.boardColorScheme = .classic
+    #expect(state.pill(for: issue)?.tint == .indigo)
+    #expect(state.pill(for: issue)?.text == "building")
+    state.boardColorScheme = .interactionBased
+    let run = try #require(state.agentRuns[issue.key])
+    await state.checkBuild(key: issue.key, run: run, task: { _, id in
+        .init(id: id, html_url: url, state: "running", sessions: [])
+    })
+    #expect(state.pill(for: issue)?.tint == .active)
+    #expect(state.workingPills(for: issue).first?.text == "building")
+}
+
 @Test @MainActor func queuedAgentsWaitUntilExecutionStarts() {
     for kind in [AgentKind.plan, .autofix, .fixhelp] {
         let item = workflowItem(kind == .plan ? .issue : .pullRequest)

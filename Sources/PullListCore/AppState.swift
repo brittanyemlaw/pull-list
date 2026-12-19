@@ -736,7 +736,10 @@ public final class AppState {
         case .success(let task):
             updateRun(key) {
                 $0.buildTaskURL = task.html_url
-                if kind == .build { $0.buildTaskID = task.id }
+                if kind == .build {
+                    $0.buildTaskID = task.id
+                    $0.buildProgress = task.state
+                }
             }
             pollAgents()
         case .failure(let error):
@@ -800,6 +803,7 @@ public final class AppState {
             $0.buildTaskURL = nil
             $0.buildTaskID = nil
             $0.buildResultPath = nil
+            $0.buildProgress = nil
             $0.buildStartedAt = nil
             $0.buildError = nil
             $0.buildInApp = nil
@@ -1573,7 +1577,13 @@ public final class AppState {
         do {
             let result = try await task(run.repo, id)
             guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
-            if let url = result.html_url, url != run.buildTaskURL { updateRun(key) { $0.buildTaskURL = url } }
+            let url = result.html_url ?? run.buildTaskURL
+            if url != run.buildTaskURL || result.state != run.buildProgress {
+                updateRun(key) {
+                    $0.buildTaskURL = url
+                    $0.buildProgress = result.state
+                }
+            }
             guard AgentClient.terminal.contains(result.state) else { return }
             if ["failed", "timed_out", "cancelled"].contains(result.state) {
                 finishBuild(key: key, message: "", failure: "the build \(result.state)")
