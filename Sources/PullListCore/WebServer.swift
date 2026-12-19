@@ -487,6 +487,9 @@ enum WebPages {
         """
     }.joined(separator: "\n")
 
+    // Older tabs copy only header and main when opening a panel.
+    static let pillStyle = "<style>\(interactionColors)</style>"
+
     static let style = """
     <style>
     :root { color-scheme: light dark; --accent: #8250df; --line: rgba(128,128,128,.22); }
@@ -545,7 +548,6 @@ enum WebPages {
     .t-red { --c: #e5534b; } .t-orange { --c: #e0823d; } .t-yellow { --c: #c69026; } .t-green { --c: #3fb950; }
     .t-mint { --c: #2fbf9a; } .t-cyan { --c: #39c5cf; } .t-teal { --c: #20a7a0; } .t-blue { --c: #4493f8; }
     .t-indigo { --c: #6e6ee8; } .t-purple { --c: #a371f7; } .t-gray { --c: #8b949e; }
-    \(interactionColors)
     @container (min-width: 560px) {
       li { grid-template-columns: 34px minmax(0, 1fr) auto 36px; grid-template-areas: "emoji main pill more"; align-items: center; }
       .title { -webkit-line-clamp: 1; }
@@ -893,6 +895,7 @@ enum WebPages {
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="Canvas"><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>#\(row.number) · Pull List</title>\(style)</head><body>
         <header><a class="back" href="/">‹ Pull List</a></header>
         <main class="item page"><div class="top"><span class="emoji">\(escape(row.emoji))</span><h2>#\(row.number) \(escape(row.title))</h2></div>
+        \(pillStyle)
         <div class="meta">\(escape(row.repo))</div>
         <div class="pillcell">\(row.pill.map { pillCell($0, key: key, url: row.url) } ?? "")</div>
         <h3>Priority</h3><div class="prio">\(priorities)</div>
@@ -950,7 +953,7 @@ enum WebPages {
         // Open tabs replace only the body on refresh, including after an app update.
         return """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="\(AppState.boardRefreshSeconds)"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title></head><body>
-        \(style)
+        \(style)\(pillStyle)
         <header><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(autoControl(auto: auto, onAllowed: autoOnAllowed))\(poolHTML(pool))</header>
         <div id="ptr" aria-live="polite"></div>
         \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main><ul class="board">\(items)</ul></main><script src="/app.js"></script></body></html>

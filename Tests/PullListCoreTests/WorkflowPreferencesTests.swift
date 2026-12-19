@@ -235,6 +235,21 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
     }
 }
 
+@Test @MainActor func copiedPanelsCarryTheirPillColors() throws {
+    let pr = workflowItem(.pullRequest)
+    let state = AppState(previewItems: [pr])
+    state.agentRuns[pr.key] = AgentRun(phase: .running, kind: .fixhelp, repo: pr.repo, headRef: "topic", baseRef: "main",
+                                       prompt: "", startedAt: .now, updatedAt: .now)
+    let item = try #require(state.webItem(key: pr.key, pane: .agent))
+    for html in [WebPages.actions(item), WebPages.detail(item)] {
+        let start = try #require(html.range(of: "<main ")).lowerBound
+        let end = try #require(html.range(of: "</main>")).lowerBound
+        let panel = html[start..<end]
+        #expect(panel.contains("class=\"pill t-active\""))
+        #expect(panel.contains(".t-active { --c:"))
+    }
+}
+
 @Test @MainActor func pendingReviewsAndConcurrentWorkUseDifferentColors() {
     let pr = workflowItem(.pullRequest, copilot: .running)
     let state = AppState(previewItems: [pr])
