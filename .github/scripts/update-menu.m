@@ -12,10 +12,23 @@ __attribute__((constructor)) static void testMenu(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSString *phase = NSProcessInfo.processInfo.environment[@"MENU_TEST"];
         __block BOOL toggled = NO;
-        [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
+        __block NSInteger attempts = 0;
+        [NSTimer scheduledTimerWithTimeInterval:0.3 repeats:YES block:^(NSTimer *timer) {
             NSMenu *menu = NSApp.mainMenu.itemArray.firstObject.submenu;
             [menu update];
+            if (++attempts == 50) {
+                for (NSMenuItem *item in menu.itemArray) {
+                    NSLog(@"%@ enabled=%d hidden=%d state=%ld", item.title, item.enabled, item.hidden, (long)item.state);
+                }
+                NSLog(@"Menu did not reach %@ (toggled=%d)", phase, toggled);
+                exit(1);
+            }
             if (![menu itemWithTitle:@"Sign Out of GitHub"]) return;
+            NSTimer *close = [NSTimer timerWithTimeInterval:0.1 repeats:NO block:^(NSTimer *unused) {
+                [menu cancelTracking];
+            }];
+            [NSRunLoop.mainRunLoop addTimer:close forMode:NSEventTrackingRunLoopMode];
+            [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(100, 500) inView:nil];
 
             NSMenuItem *check = [menu itemWithTitle:@"Check for Updates…"];
             NSMenuItem *toggle = [menu itemWithTitle:@"Automatically Update Pull List"];
