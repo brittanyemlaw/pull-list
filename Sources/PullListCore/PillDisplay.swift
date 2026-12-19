@@ -27,7 +27,7 @@ enum BoardColorScheme: String, Codable, Sendable {
 
     func queuedLabel(_ run: AgentRun) -> String? {
         let label = "\((run.kind ?? .autofix).label) queued"
-        return self == .interactionBased && (run.progress == "queued" || run.progress == label) ? label : nil
+        return self == .interactionBased && run.taskState == "queued" ? label : nil
     }
 
     func agent(_ run: AgentRun) -> Tint {
@@ -35,7 +35,7 @@ enum BoardColorScheme: String, Codable, Sendable {
     }
 
     func buildInProgress(_ run: AgentRun) -> PillDisplay {
-        let queued = self == .interactionBased && run.buildTaskID != nil && run.buildProgress == "queued"
+        let queued = self == .interactionBased && run.buildTaskID != nil && run.buildTaskState == "queued"
         return PillDisplay(symbol: run.path.runningSymbol, text: queued ? "build queued" : run.path.running,
                            tint: queued ? .waiting : running, work: .build)
     }

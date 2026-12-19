@@ -185,32 +185,44 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
     #expect(state.pill(for: issue)?.tint == .indigo)
     #expect(state.pill(for: issue)?.text == "building")
     state.boardColorScheme = .interactionBased
+    let queued = try #require(state.agentRuns[issue.key])
+    await state.checkBuild(key: issue.key, run: queued, task: { _, _ in throw URLError(.timedOut) })
+    #expect(state.pill(for: issue)?.text == "build queued")
+    #expect(state.workingPills(for: issue).first?.tint == .waiting)
     let run = try #require(state.agentRuns[issue.key])
+    #expect(run.buildProgress?.contains("couldn't check build") == true)
     await state.checkBuild(key: issue.key, run: run, task: { _, id in
         .init(id: id, html_url: url, state: "running", sessions: [])
     })
     #expect(state.pill(for: issue)?.tint == .active)
     #expect(state.workingPills(for: issue).first?.text == "building")
+    #expect(state.agentRuns[issue.key]?.buildProgress == nil)
 }
 
-@Test @MainActor func queuedAgentsWaitUntilExecutionStarts() {
+@Test @MainActor func queuedAgentsWaitUntilExecutionStarts() async throws {
     for kind in [AgentKind.plan, .autofix, .fixhelp] {
         let item = workflowItem(kind == .plan ? .issue : .pullRequest)
         let state = AppState(previewItems: [item])
         state.agentRuns[item.key] = AgentRun(phase: .running, kind: kind, repo: item.repo, headRef: "", baseRef: "main",
                                              prompt: "", startedAt: .now, updatedAt: .now)
-        state.agentRuns[item.key]?.progress = "\(kind.label) queued"
+        state.agentRuns[item.key]?.updateCloudTask(.init(id: "agent", html_url: nil, state: "queued", sessions: []))
         #expect(state.pill(for: item)?.tint == .waiting)
         #expect(state.workingPills(for: item).first?.tint == .waiting)
         #expect(state.pill(for: item)?.text == "\(kind.label) queued")
         #expect(state.workingPills(for: item).first?.text == "\(kind.label) queued")
-        state.agentRuns[item.key]?.progress = "queued"
+        state.agentRuns[item.key]?.progress = "couldn't check progress: timeout"
         #expect(state.pill(for: item)?.text == "\(kind.label) queued")
         state.boardColorScheme = .classic
         #expect(state.pill(for: item)?.tint == .indigo)
         state.boardColorScheme = .interactionBased
-        state.agentRuns[item.key]?.progress = "\(kind.label) running"
+        let queued = try #require(state.agentRuns[item.key])
+        await state.checkAgent(key: item.key, run: queued, task: { _, id in
+            .init(id: id, html_url: nil, state: "running", sessions: [])
+        })
+        #expect(state.agentRuns[item.key]?.progress == "\(kind.label) running")
+        state.agentRuns[item.key]?.progress = "\(kind.label) queued"
         #expect(state.pill(for: item)?.tint == .active)
+        #expect(state.workingPills(for: item).first?.tint == .active)
     }
 }
 
