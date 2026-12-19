@@ -74,6 +74,100 @@ struct RolloutTests {
         #expect(state.annotations["team/docs#7"] == nil)
     }
 
+    @Test func reportsWaitForVerifiedAccountAndApplyOnce() async throws {
+        let state = AppState(previewItems: [])
+        state.rolloutAccount = nil
+        var build = run()
+        build.rolloutAccount = nil
+        state.agentRuns[issue] = build
+        state.finishBuild(key: issue, message: report)
+        let key = "team/app#2"
+        var fix = run(.autofix)
+        fix.rolloutAccount = nil
+        state.agentRuns[key] = fix
+        await state.finish(key: key, run: fix, content: #"{"issues":[],"featureFlags":[]}"#)
+        state.agentRuns = [:]
+        let saved = try JSONEncoder().encode(state.annotations)
+        state.annotations = try JSONDecoder().decode([String: Annotation].self, from: saved)
+        await state.refresh { throw URLError(.timedOut) }
+        #expect(state.rolloutAccount == nil)
+        await state.refresh { .init(account: "verified", items: [], details: [:], warnings: []) }
+        #expect(state.annotations[key]?.rollouts["verified"] == RolloutNote(issue: issue, fromBuild: true, flags: []))
+        #expect(state.annotations["team/api#2"]?.rollouts["verified"]?.flags == ["gate"])
+        #expect(state.annotations[key]?.rollouts.count == 1)
+    }
+
+    @Test func newSignInDoesNotClaimUnverifiedReports() async {
+        let state = AppState(previewItems: [])
+        state.rolloutAccount = nil
+        var fix = run(.fixhelp)
+        fix.rolloutAccount = nil
+        let key = "team/app#2"
+        state.agentRuns[key] = fix
+        await state.finish(key: key, run: fix, content: #"{"issues":[],"featureFlags":["old"]}"#)
+        state.signedIn = false
+        state.signedIn = true
+        await state.refresh { .init(account: "new", items: [], details: [:], warnings: []) }
+        #expect(state.annotations[key]?.rollouts["new"] == nil)
+    }
+
+    @Test func newSignInRefreshesWhileOldFetchIsPending() async {
+        let state = AppState(previewItems: [])
+        await state.refresh {
+            state.signedIn = false
+            state.signedIn = true
+            await state.refresh {
+                .init(account: "new", items: [item(2)], details: [:], warnings: [])
+            }
+            return .init(account: "old", items: [item(1)], details: [:], warnings: [])
+        }
+        #expect(state.rolloutAccount == "new")
+        #expect(state.pullRequests.map(\.number) == [2])
+        #expect(!state.isLoading)
+    }
+
+    @Test func staleCloudErrorsLeaveReplacementAndSignInAlone() async {
+        let state = AppState(previewItems: [])
+        var original = run()
+        original.buildTaskID = "old"
+        var replacement = run()
+        replacement.buildTaskID = "new"
+        replacement.buildProgress = "running"
+        state.agentRuns[issue] = original
+        await state.checkBuild(key: issue, run: original, task: { _, _ in
+            state.agentRuns[issue] = replacement
+            throw URLError(.timedOut)
+        })
+        #expect(state.agentRuns[issue] == replacement)
+
+        await state.checkBuild(key: issue, run: replacement, task: { _, id in
+            .init(id: id, html_url: nil, state: "completed",
+                  sessions: [.init(id: "session", state: "completed", created_at: nil)])
+        }, reply: { _ in
+            state.signedIn = false
+            state.signedIn = true
+            throw URLError(.notConnectedToInternet)
+        })
+        #expect(state.signedIn)
+        #expect(state.agentRuns[issue] == replacement)
+    }
+
+    @Test func clearedCloudLaunchCannotReplaceOrFailRestartedBuild() {
+        let state = AppState(previewItems: [])
+        let original = Date()
+        var replacement = run()
+        replacement.buildStartedAt = original.addingTimeInterval(1)
+        replacement.buildTaskID = "new"
+        replacement.buildTaskURL = "https://github.com/new"
+        state.agentRuns[issue] = replacement
+
+        let old = AgentClient.AgentTask(id: "old", html_url: "https://github.com/old", state: "queued", sessions: [])
+        state.finishCloudLaunch(key: issue, startedAt: original, kind: .build, result: .success(old))
+        #expect(state.agentRuns[issue] == replacement)
+        state.finishCloudLaunch(key: issue, startedAt: original, kind: .build, result: .failure(URLError(.timedOut)))
+        #expect(state.agentRuns[issue] == replacement)
+    }
+
     @Test func appFileAndCloudSession() async throws {
         let state = AppState(previewItems: [])
         var app = run()
