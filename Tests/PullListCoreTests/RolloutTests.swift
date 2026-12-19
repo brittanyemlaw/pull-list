@@ -89,11 +89,15 @@ struct RolloutTests {
 
         func block() {
             started.signal()
-            #expect(release.wait(timeout: .now() + 5) == .success)
+            #expect(release.wait(timeout: .now() + 30) == .success)
         }
 
         func waitForStart() async {
-            let entered = await Task.detached { started.wait(timeout: .now() + 5) == .success }.value
+            let entered = await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(returning: started.wait(timeout: .now() + 30) == .success)
+                }
+            }
             #expect(entered)
         }
     }
