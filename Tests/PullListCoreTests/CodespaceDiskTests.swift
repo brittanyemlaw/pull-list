@@ -26,58 +26,50 @@ import Testing
     #expect(!AgentDisk.free(threshold + 1).isLow)
 }
 
-@Test func agentDiskCleanupReclaimsOnlyUntilThereIsEnoughSpace() throws {
+@Test func agentDiskCleanupLeavesWorktreesAloneWhileThereIsEnoughSpace() throws {
     let fixture = try DiskFixture()
     defer { fixture.cleanUp() }
     let plan = try fixture.worktree("plan")
-    let autofix = try fixture.worktree("autofix")
 
     #expect(try fixture.check(free: 200) == "ready")
     #expect(FileManager.default.fileExists(atPath: plan.path))
-    #expect(try fixture.check(free: 0, enoughAfterRemoving: plan) == "ready")
-    #expect(!FileManager.default.fileExists(atPath: plan.path))
-    #expect(FileManager.default.fileExists(atPath: autofix.path))
 }
 
-@Test func agentDiskCleanupPreservesWorkWithLocalState() throws {
+@Test func agentDiskCleanupRemovesEveryIdleWorktreeIncludingLocalState() throws {
     let fixture = try DiskFixture()
     defer { fixture.cleanUp() }
     let tracked = try fixture.worktree("plan")
     let ignored = try fixture.worktree("autofix")
-    let unpublished = try fixture.worktree("autofix")
-    let reflog = try fixture.worktree("plan")
     let locked = try fixture.worktree("plan")
-    let recent = try fixture.worktree("autofix", old: false)
     let chat = try fixture.worktree("chat")
-    let foreign = try fixture.worktree("plan", fromOutsidePullList: true)
     let removable = try fixture.worktree("autofix")
     try Data("changed".utf8).write(to: tracked.appendingPathComponent("tracked"))
     try Data("notes".utf8).write(to: ignored.appendingPathComponent("ignored"))
-    try fixture.git("-C", unpublished.path, "commit", "-qm", "local", "--allow-empty")
-    try fixture.git("-C", reflog.path, "commit", "-qm", "local", "--allow-empty")
-    try fixture.git("-C", reflog.path, "reset", "--soft", "origin/main")
     try fixture.git("-C", fixture.clone.path, "worktree", "lock", locked.path)
+
+    #expect(try fixture.check(free: 0, enoughAfterRemoving: removable) == "ready")
+    for removed in [tracked, ignored, locked, chat, removable] {
+        #expect(!FileManager.default.fileExists(atPath: removed.path))
+    }
+    #expect(!FileManager.default.fileExists(atPath: tracked.deletingLastPathComponent().path))
+}
+
+@Test func agentDiskCleanupKeepsWorktreesInUseRecentOrOutsidePullList() throws {
+    let fixture = try DiskFixture()
+    defer { fixture.cleanUp() }
+    let running = try fixture.worktree("build")
+    let added = try fixture.worktree("plan")
+    let wrapped = try fixture.worktree("plan")
+    let recent = try fixture.worktree("autofix", old: false)
+    let foreign = try fixture.worktree("plan", fromOutsidePullList: true)
+    let removable = try fixture.worktree("autofix")
+    try fixture.process(cwd: running.appendingPathComponent("sub"), arguments: ["copilot", "--add-dir", added.path])
+    try fixture.process(cwd: fixture.root, arguments: ["sh", "-c", "copilot -p x --add-dir '\(wrapped.path)' > log"])
 
     #expect(try fixture.check(free: 0) == "low 0")
     #expect(!FileManager.default.fileExists(atPath: removable.path))
-    for preserved in [tracked, ignored, unpublished, reflog, locked, recent, chat, foreign] {
+    for preserved in [running, added, wrapped, recent, foreign] {
         #expect(FileManager.default.fileExists(atPath: preserved.path))
-    }
-}
-
-@Test func agentDiskCleanupDefersWhileAnotherAgentIsRunning() throws {
-    let fixture = try DiskFixture()
-    defer { fixture.cleanUp() }
-    let plan = try fixture.worktree("plan")
-    for root in [fixture.root, fixture.legacy] {
-        let runs = root.appendingPathComponent("runs")
-        try FileManager.default.createDirectory(at: runs, withIntermediateDirectories: true)
-        let marker = runs.appendingPathComponent("run.pid")
-        try "\(ProcessInfo.processInfo.processIdentifier)\n".write(to: marker, atomically: true, encoding: .utf8)
-
-        #expect(try fixture.check(free: 0) == "busy 0")
-        #expect(FileManager.default.fileExists(atPath: plan.path))
-        try FileManager.default.removeItem(at: marker)
     }
 }
 
@@ -94,17 +86,6 @@ import Testing
     #expect(try fixture.git("-C", fixture.legacyClone.path, "rev-parse", branch) == head)
 }
 
-@Test func agentDiskCleanupPreservesBuildCommitsOnlyInItsHeadReflog() throws {
-    let fixture = try DiskFixture()
-    defer { fixture.cleanUp() }
-    let build = try fixture.legacyBuild()
-    try fixture.git("-C", build.path, "commit", "-qm", "unpublished build", "--allow-empty")
-    try fixture.git("-C", build.path, "reset", "--soft", "origin/main")
-
-    #expect(try fixture.check(free: 0) == "low 0")
-    #expect(FileManager.default.fileExists(atPath: build.path))
-}
-
 private struct DiskFixture {
     let workspace: URL
     var root: URL { workspace.appendingPathComponent(".pull-list") }
@@ -113,6 +94,7 @@ private struct DiskFixture {
     var legacyClone: URL { legacy.appendingPathComponent("clones/team-project") }
     private var origin: URL { workspace.appendingPathComponent("origin") }
     private var bin: URL { workspace.appendingPathComponent("bin") }
+    private var proc: URL { workspace.appendingPathComponent("proc") }
 
     init() throws {
         let files = FileManager.default
@@ -124,6 +106,7 @@ private struct DiskFixture {
         try files.createDirectory(at: origin, withIntermediateDirectories: true)
         try files.createDirectory(at: clone.deletingLastPathComponent(), withIntermediateDirectories: true)
         try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        try files.createDirectory(at: proc, withIntermediateDirectories: true)
         let df = bin.appendingPathComponent("df")
         try """
         #!/bin/sh
@@ -142,7 +125,7 @@ private struct DiskFixture {
     func worktree(_ group: String, old: Bool = true, fromOutsidePullList: Bool = false) throws -> URL {
         let scope = "team+project-1-\(UUID().uuidString)"
         let directory = root.appendingPathComponent("worktrees/\(group)/\(scope)")
-        let tree = group == "plan" ? directory.appendingPathComponent("team+project") : directory
+        let tree = ["plan", "build"].contains(group) ? directory.appendingPathComponent("team+project") : directory
         try FileManager.default.createDirectory(at: tree.deletingLastPathComponent(), withIntermediateDirectories: true)
         let repo = fromOutsidePullList ? origin : clone
         if fromOutsidePullList {
@@ -151,6 +134,13 @@ private struct DiskFixture {
         try git("-C", repo.path, "worktree", "add", "-q", "--detach", tree.path, "origin/main")
         if old { try age(tree) }
         return tree
+    }
+
+    func process(cwd: URL, arguments: [String]) throws {
+        let entry = proc.appendingPathComponent(String(Int.random(in: 1...999_999)))
+        try FileManager.default.createDirectory(at: entry, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: entry.appendingPathComponent("cwd").path, withDestinationPath: cwd.path)
+        try Data(arguments.map { $0 + "\0" }.joined().utf8).write(to: entry.appendingPathComponent("cmdline"))
     }
 
     func legacyBuild() throws -> URL {
@@ -181,7 +171,7 @@ private struct DiskFixture {
     }
 
     func check(free: Int, enoughAfterRemoving tree: URL? = nil) throws -> String {
-        try run("/bin/bash", ["-c", CodespaceRunner.diskSpaceScript, "disk-test", root.path, "200"],
+        try run("/bin/bash", ["-c", CodespaceRunner.diskSpaceScript, "disk-test", root.path, "200", proc.path],
                 extraEnvironment: ["FREE_KIB": String(free), "RECLAIMED_TREE": tree?.path ?? ""])
     }
 

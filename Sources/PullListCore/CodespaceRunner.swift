@@ -61,6 +61,8 @@ enum CodespaceRunner {
         let path: String
         let mode: Mode
         var needsWrite = false
+        /// Keep an existing checkout at `path` instead of creating one.
+        var reuse = false
     }
 
     struct Setup: Sendable {
@@ -108,7 +110,7 @@ enum CodespaceRunner {
         """
     }
 
-    static func chatSpec(_ pr: WorkItem, scope: String) throws -> Spec {
+    static func chatSpec(_ pr: WorkItem, scope: String, existing: String? = nil) throws -> Spec {
         let mode: Spec.Mode
         if pr.isIssue {
             mode = .readOnly(hint: pr.baseRef ?? "")
@@ -117,7 +119,7 @@ enum CodespaceRunner {
         } else {
             mode = .pull(try CLIRunner.PullHead(pr))
         }
-        return Spec(repo: pr.repo, path: worktree("chat", scope), mode: mode)
+        return Spec(repo: pr.repo, path: existing ?? worktree("chat", scope), mode: mode, reuse: existing != nil)
     }
 
     /// Prepares clones and worktrees in the codespace with plain git; no agent is involved.
@@ -126,7 +128,7 @@ enum CodespaceRunner {
         for spec in specs {
             let repo = spec.repo
             let tree = quoted(spec.path)
-            let checkout: String
+            var checkout: String
             switch spec.mode {
             case .readOnly(let hint):
                 checkout = """
@@ -153,6 +155,9 @@ enum CodespaceRunner {
                 [ -n "$B" ] && git fetch -q origin "+refs/heads/$B:refs/remotes/origin/$B" || return 1
                 mkdir -p "$(dirname \(tree))" && git worktree add -q -b \(quoted(branch)) \(tree) "origin/$B" || return 1
                 """
+            }
+            if spec.reuse {
+                checkout = "if [ ! -f \(tree)/.git ]; then\n\(checkout)\nfi"
             }
             let write = spec.needsWrite
                 ? "git push --dry-run -q origin \"refs/remotes/origin/$B:refs/heads/pull-list-write-check\" >/dev/null 2>&1 || W=no"

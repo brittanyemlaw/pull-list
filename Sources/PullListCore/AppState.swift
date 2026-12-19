@@ -952,11 +952,9 @@ public final class AppState {
         let pinned = resume == nil ? nil : chats[key]?.codespace
         let scope = scope + "-" + UUID().uuidString
         runInCodespace(for: pr.repo, pinned: pinned) { codespace in
-            var folder = pr.readOnlyChat ? nil : existing
-            if folder == nil {
-                let spec = try CodespaceRunner.chatSpec(pr, scope: scope)
-                folder = try CodespaceRunner.prepare(codespace: codespace, [spec]).checkouts.first?.path
-            }
+            let existing = pr.readOnlyChat ? nil : existing
+            let spec = try CodespaceRunner.chatSpec(pr, scope: scope, existing: existing)
+            let folder = try CodespaceRunner.prepare(codespace: codespace, [spec]).checkouts.first?.path
             guard let folder else { throw CLIRunner.Failure(message: "Couldn't check out \(pr.key) in \(codespace). Refresh and try again.") }
             let base = try CodespaceRunner.start(codespace: codespace, prompt: prompt, directory: folder, extraDirs: [], model: model, denied: CLIRunner.chatDenied, resume: resume, readOnly: pr.readOnlyChat)
             await MainActor.run {
