@@ -485,6 +485,7 @@ struct WorkItemRow: View {
     }
 
     private var annotation: Annotation { state.annotation(for: pr) }
+    private var scheme: BoardColorScheme { state.boardColorScheme }
 
     private var pillBudget: CGFloat {
         ChipMetrics.budget(listWidth: listWidth)
@@ -628,17 +629,17 @@ struct WorkItemRow: View {
                     ProgressView().controlSize(.mini).scaleEffect(0.7)
                     Text("answering question").font(.system(size: 12, weight: .medium)).lineLimit(1)
                 }
-                .foregroundStyle(.teal)
+                .foregroundStyle(scheme.runningSession.color)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
-                .background(Color.teal.opacity(0.13), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.teal.opacity(0.25), lineWidth: 1))
+                .background(scheme.runningSession.color.opacity(0.13), in: Capsule())
+                .overlay(Capsule().strokeBorder(scheme.runningSession.color.opacity(0.25), lineWidth: 1))
                 .frame(width: width, alignment: .leading)
             }
             .buttonStyle(.plain)
         } else {
             Button { state.present(.chat, for: pr) } label: {
-                StatusChip(symbol: "bubble.left.and.text.bubble.right", text: "question answered", tint: .purple, width: width, trailing: "arrow.up.forward.app", dashed: true)
+                StatusChip(symbol: "bubble.left.and.text.bubble.right", text: "question answered", tint: scheme.answered.color, width: width, trailing: "arrow.up.forward.app", dashed: true)
             }
             .buttonStyle(.plain)
         }
@@ -648,10 +649,11 @@ struct WorkItemRow: View {
 
     @ViewBuilder
     private func elsewhereChip(width: CGFloat) -> some View {
+        let tint: Color = scheme == .classic ? .gray : scheme.unavailable.color
         if annotation.priority == .blocked {
-            StatusChip(symbol: "nosign", text: "blocked", tint: .gray, width: width)
+            StatusChip(symbol: "nosign", text: "blocked", tint: tint, width: width)
         } else {
-            StatusChip(symbol: "arrow.triangle.branch", text: "working elsewhere", tint: .gray, width: width)
+            StatusChip(symbol: "arrow.triangle.branch", text: "working elsewhere", tint: tint, width: width)
         }
     }
 
@@ -662,7 +664,7 @@ struct WorkItemRow: View {
         } else if parked {
             elsewhereChip(width: ChipMetrics.plan)
         } else if state.workflow.showsRollout(for: pr, batched: annotation.batchedForRollout) {
-            let pill = PillDisplay.rollout(batched: annotation.batchedForRollout)
+            let pill = PillDisplay.rollout(batched: annotation.batchedForRollout, scheme: scheme)
             Button {
                 if let action = pill.perform { state.perform(action, on: pr) }
             } label: {
@@ -676,7 +678,7 @@ struct WorkItemRow: View {
                 StatusChip(
                     symbol: "list.bullet.clipboard",
                     text: "plan",
-                    tint: .indigo,
+                    tint: scheme.startPlan.color,
                     width: ChipMetrics.plan,
                     trailing: "play.fill",
                     dashed: true
@@ -785,11 +787,11 @@ struct WorkItemRow: View {
     private var conflictsChip: some View {
         if canFixConflicts {
             Button { state.perform(.autofix, on: pr) } label: {
-                StatusChip(symbol: "wand.and.stars", text: "fix conflicts", tint: .red, width: ChipMetrics.nextStep, trailing: "play.fill", dashed: true)
+                StatusChip(symbol: "wand.and.stars", text: "fix conflicts", tint: scheme.failed.color, width: ChipMetrics.nextStep, trailing: "play.fill", dashed: true)
             }
             .buttonStyle(.plain)
         } else {
-            StatusChip(symbol: ShipState.conflicts.symbol, text: ShipState.conflicts.label, tint: .red, width: ChipMetrics.nextStep)
+            StatusChip(symbol: ShipState.conflicts.symbol, text: ShipState.conflicts.label, tint: scheme.failed.color, width: ChipMetrics.nextStep)
         }
     }
 
@@ -804,14 +806,14 @@ struct WorkItemRow: View {
     @ViewBuilder
     private var checksChip: some View {
         if checksAction == .rerunChecks, state.queuedReruns[pr.key] != nil {
-            StatusChip(symbol: "clock.arrow.circlepath", text: "rerun queued", tint: .yellow, width: ChipMetrics.checks)
+            StatusChip(symbol: "clock.arrow.circlepath", text: "rerun queued", tint: scheme.pending.color, width: ChipMetrics.checks)
         } else if checksAction == .approveWorkflows {
             let inFlight = state.rerunningChecks.contains(pr.id)
             Button { state.perform(.approveWorkflows, on: pr) } label: {
                 StatusChip(
                     symbol: inFlight ? "hourglass" : "hand.raised",
                     text: inFlight ? "approving" : "approve workflows",
-                    tint: .purple,
+                    tint: scheme.decision.color,
                     width: ChipMetrics.checks,
                     trailing: "arrow.up.forward",
                     dashed: true
@@ -827,7 +829,7 @@ struct WorkItemRow: View {
                 StatusChip(
                     symbol: inFlight ? "hourglass" : "arrow.triangle.2.circlepath",
                     text: inFlight ? "rerunning" : pr.checks.label,
-                    tint: checkTint,
+                    tint: scheme.checks(pr.checks).color,
                     width: ChipMetrics.checks,
                     dashed: true
                 )
@@ -839,7 +841,7 @@ struct WorkItemRow: View {
                 StatusChip(
                     symbol: pr.checks.symbol,
                     text: checksText,
-                    tint: checkTint,
+                    tint: scheme.checks(pr.checks).color,
                     width: ChipMetrics.checks,
                     trailing: "play.fill",
                     dashed: true
@@ -850,7 +852,7 @@ struct WorkItemRow: View {
             StatusChip(
                 symbol: pr.checks.symbol,
                 text: checksText,
-                tint: checkTint,
+                tint: scheme.checks(pr.checks).color,
                 width: ChipMetrics.checks
             )
         }
@@ -870,7 +872,7 @@ struct WorkItemRow: View {
                 StatusChip(
                     symbol: "text.bubble",
                     text: "\(count) comment\(count == 1 ? "" : "s")",
-                    tint: .purple,
+                    tint: scheme.startFix.color,
                     width: ChipMetrics.review,
                     trailing: "play.fill",
                     dashed: true
@@ -888,12 +890,12 @@ struct WorkItemRow: View {
         switch step.id {
         case "test-codespace":
             Button { state.perform(.testCodespace, on: pr) } label: {
-                StatusChip(symbol: "shippingbox", text: "test in codespace", tint: .teal, width: ChipMetrics.review, trailing: "play.fill", dashed: true)
+                StatusChip(symbol: "shippingbox", text: "test in codespace", tint: scheme.startTest.color, width: ChipMetrics.review, trailing: "play.fill", dashed: true)
             }
             .buttonStyle(.plain)
         case "test-queued":
             Button { state.present(.test, for: pr) } label: {
-                StatusChip(symbol: "hourglass", text: "test queued", tint: .teal, width: ChipMetrics.review)
+                StatusChip(symbol: "hourglass", text: "test queued", tint: scheme.queuedTest.color, width: ChipMetrics.review)
             }
             .buttonStyle(.plain)
         case "testing":
@@ -912,22 +914,22 @@ struct WorkItemRow: View {
                             .fixedSize()
                     }
                 }
-                .foregroundStyle(.teal)
+                .foregroundStyle(scheme.runningSession.color)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
-                .background(Color.teal.opacity(0.13), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.teal.opacity(0.25), lineWidth: 1))
+                .background(scheme.runningSession.color.opacity(0.13), in: Capsule())
+                .overlay(Capsule().strokeBorder(scheme.runningSession.color.opacity(0.25), lineWidth: 1))
                 .frame(width: ChipMetrics.review, alignment: .leading)
             }
             .buttonStyle(.plain)
         case "test-failed":
             Button { state.perform(step.action ?? .fixTest, on: pr) } label: {
-                StatusChip(symbol: "xmark.octagon", text: test?.status == .failed ? "test failed" : "test: \(test?.problems?.count ?? 0) problems", tint: .red, width: ChipMetrics.review, trailing: step.action == .fixTest ? "play.fill" : nil, dashed: true)
+                StatusChip(symbol: "xmark.octagon", text: test?.status == .failed ? "test failed" : "test: \(test?.problems?.count ?? 0) problems", tint: scheme.failed.color, width: ChipMetrics.review, trailing: step.action == .fixTest ? "play.fill" : nil, dashed: true)
             }
             .buttonStyle(.plain)
         default:
             Button { state.present(.test, for: pr) } label: {
-                StatusChip(symbol: "exclamationmark.triangle", text: "test blocked", tint: .purple, width: ChipMetrics.review, trailing: "arrow.clockwise", dashed: true)
+                StatusChip(symbol: "exclamationmark.triangle", text: "test blocked", tint: scheme.blockedTest.color, width: ChipMetrics.review, trailing: "arrow.clockwise", dashed: true)
             }
             .buttonStyle(.plain)
         }
@@ -944,7 +946,7 @@ struct WorkItemRow: View {
             return "requested \(shortAge(since: at))"
         }()
         let isDraft = display == .draft
-        let chip = StatusChip(symbol: display.symbol, text: text, tint: reviewTint(display), width: ChipMetrics.review, trailing: isDraft ? "arrow.up.forward.app" : nil, dashed: isDraft)
+        let chip = StatusChip(symbol: display.symbol, text: text, tint: scheme.review(display).color, width: ChipMetrics.review, trailing: isDraft ? "arrow.up.forward.app" : nil, dashed: isDraft)
 
         return Group {
             if case .draft = display {
@@ -1047,7 +1049,7 @@ struct WorkItemRow: View {
                 if run.resultPath != nil || run.cliBase != nil || run.taskURL == nil { state.present(.agent, for: pr) } else { state.openAgentTask(pr) }
             } label: {
                 let late = overdue(run.startedAt)
-                let tint: Color = late ? .gray : .indigo
+                let tint: Color = runningTint(run.startedAt)
                 HStack(spacing: 5) {
                     ProgressView().controlSize(.mini).scaleEffect(0.7)
                     Text(runningLabel(run))
@@ -1081,7 +1083,7 @@ struct WorkItemRow: View {
                 StatusChip(
                     symbol: status.symbol,
                     text: status.label,
-                    tint: planTint(status),
+                    tint: scheme.plan(run).color,
                     width: ChipMetrics.plan,
                     trailing: outdated ? "doc.badge.ellipsis" : nil,
                     dashed: run.needsYou
@@ -1090,7 +1092,7 @@ struct WorkItemRow: View {
             .buttonStyle(.plain)
         case .done where !run.needsYou:
             Button { state.present(.agent, for: pr) } label: {
-                StatusChip(symbol: "checkmark.seal.fill", text: "\(agentLabel(run)) finished", tint: .green, width: agentWidth(run))
+                StatusChip(symbol: "checkmark.seal.fill", text: "\(agentLabel(run)) finished", tint: scheme.ready.color, width: agentWidth(run))
             }
             .buttonStyle(.plain)
         case .done:
@@ -1098,7 +1100,7 @@ struct WorkItemRow: View {
                 StatusChip(
                     symbol: "person.crop.circle.badge.exclamationmark",
                     text: "\(agentLabel(run)): \(run.openIssues.count) for you",
-                    tint: .purple,
+                    tint: scheme.decision.color,
                     width: agentWidth(run),
                     trailing: "arrow.up.forward.app"
                 )
@@ -1106,7 +1108,7 @@ struct WorkItemRow: View {
             .buttonStyle(.plain)
         case .failed:
             Button { state.present(.agent, for: pr) } label: {
-                StatusChip(symbol: "exclamationmark.octagon.fill", text: "\(agentLabel(run)) failed", tint: .red, width: agentWidth(run), dashed: true)
+                StatusChip(symbol: "exclamationmark.octagon.fill", text: "\(agentLabel(run)) failed", tint: scheme.failed.color, width: agentWidth(run), dashed: true)
             }
             .buttonStyle(.plain)
         }
@@ -1118,25 +1120,25 @@ struct WorkItemRow: View {
         Group {
             if run.buildError != nil {
                 Button { state.startBuild(pr) } label: {
-                    StatusChip(symbol: "exclamationmark.octagon.fill", text: path.failed, tint: .red, width: ChipMetrics.plan, trailing: "arrow.clockwise", dashed: true)
+                    StatusChip(symbol: "exclamationmark.octagon.fill", text: path.failed, tint: scheme.failed.color, width: ChipMetrics.plan, trailing: "arrow.clockwise", dashed: true)
                 }
             } else if path == .adr, run.buildTaskURL?.contains("/pull/") == true {
                 Button { state.openBuildTask(pr) } label: {
-                    StatusChip(symbol: "checkmark.circle.fill", text: "ADR opened", tint: .green, width: ChipMetrics.plan, trailing: "arrow.up.forward.app")
+                    StatusChip(symbol: "checkmark.circle.fill", text: "ADR opened", tint: scheme.ready.color, width: ChipMetrics.plan, trailing: "arrow.up.forward.app")
                 }
             } else if run.buildTaskURL != nil {
                 Button { state.openBuildTask(pr) } label: {
-                    StatusChip(symbol: path.runningSymbol, text: path.running + staleSuffix(since: run.buildStartedAt), tint: overdue(run.buildStartedAt) ? .gray : .indigo, width: ChipMetrics.plan, trailing: "arrow.up.forward.app")
+                    StatusChip(symbol: path.runningSymbol, text: path.running + staleSuffix(since: run.buildStartedAt), tint: runningTint(run.buildStartedAt), width: ChipMetrics.plan, trailing: "arrow.up.forward.app")
                 }
             } else if run.buildOnMac == true || run.buildCLIBase != nil {
-                StatusChip(symbol: path.runningSymbol, text: path.running + staleSuffix(since: run.buildStartedAt), tint: overdue(run.buildStartedAt) ? .gray : .indigo, width: ChipMetrics.plan)
+                StatusChip(symbol: path.runningSymbol, text: path.running + staleSuffix(since: run.buildStartedAt), tint: runningTint(run.buildStartedAt), width: ChipMetrics.plan)
             } else if run.buildInApp == true {
-                StatusChip(symbol: path.runningSymbol, text: path.running + staleSuffix(since: run.buildStartedAt), tint: overdue(run.buildStartedAt) ? .gray : .indigo, width: ChipMetrics.plan)
+                StatusChip(symbol: path.runningSymbol, text: path.running + staleSuffix(since: run.buildStartedAt), tint: runningTint(run.buildStartedAt), width: ChipMetrics.plan)
             } else if run.buildStartedAt != nil {
-                StatusChip(symbol: path.symbol, text: path.starting, tint: .indigo, width: ChipMetrics.plan)
+                StatusChip(symbol: path.symbol, text: path.starting, tint: scheme.running.color, width: ChipMetrics.plan)
             } else {
                 Button { state.startBuild(pr) } label: {
-                    StatusChip(symbol: path.symbol, text: path.start, tint: .green, width: ChipMetrics.plan, trailing: "play.fill", dashed: true)
+                    StatusChip(symbol: path.symbol, text: path.start, tint: scheme.ready.color, width: ChipMetrics.plan, trailing: "play.fill", dashed: true)
                 }
             }
         }
@@ -1155,12 +1157,8 @@ struct WorkItemRow: View {
         }
     }
 
-    private func planTint(_ status: PlanStatus) -> Color {
-        switch status {
-        case .complete: return .green
-        case .completeWithQuestions, .needsWork: return .purple
-        case .canBeClosed: return .blue
-        }
+    private func runningTint(_ start: Date?) -> Color {
+        scheme == .classic && overdue(start) ? .gray : scheme.running.color
     }
 
     private func agentLabel(_ run: AgentRun) -> String {
@@ -1175,7 +1173,7 @@ struct WorkItemRow: View {
     private var copilotReviewChip: some View {
         let inFlight = state.requestingCopilot.contains(pr.id)
         if let step = state.step(for: .copilot, of: pr) {
-            let pill = PillDisplay.copilot(state.withPendingCopilot(pr), step: step)
+            let pill = PillDisplay.copilot(state.withPendingCopilot(pr), step: step, scheme: scheme)
             if let action = pill.perform {
                 Button { state.perform(action, on: pr) } label: {
                     StatusChip(symbol: inFlight ? "hourglass" : pill.symbol, text: inFlight ? "requesting" : pill.text,
@@ -1185,20 +1183,6 @@ struct WorkItemRow: View {
                 .disabled(inFlight)
             } else {
                 StatusChip(symbol: pill.symbol, text: pill.text, tint: pill.tint.color, width: ChipMetrics.copilot)
-            }
-        }
-    }
-
-    private func reviewTint(_ display: ReviewDisplay) -> Color {
-        switch display {
-        case .draft: return .purple
-        case .requested: return .blue
-        case .state(let value):
-            switch value {
-            case .approved: return .green
-            case .changesRequested: return .orange
-            case .reviewRequired: return .blue
-            case .none, .unknown: return .secondary
             }
         }
     }
@@ -1279,14 +1263,6 @@ struct WorkItemRow: View {
     }
 
 
-    private var checkTint: Color {
-        switch pr.checks {
-        case .success: return .green
-        case .failure, .error: return .red
-        case .pending, .expected: return .yellow
-        case .none, .unknown: return .secondary
-        }
-    }
 }
 
 /// A pill icon: the Octicon for an SF Symbol name, or the symbol itself if there's no match.
@@ -2560,6 +2536,7 @@ private struct ExtraRepositoriesEditor: View {
 }
 
 struct GeneralSettings: View {
+    @Bindable var state = AppState.shared
     @AppStorage(AgentPrompt.generalKey) private var prompt: String?
     @AppStorage(AgentClient.modelKey) private var model = ""
     @AppStorage(CLIRunner.clonesKey) private var clones = ""
@@ -2567,6 +2544,11 @@ struct GeneralSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Picker("Board color scheme", selection: $state.boardColorScheme) {
+                Text("Interaction Based").tag(BoardColorScheme.interactionBased)
+                Text("Classic").tag(BoardColorScheme.classic)
+            }
+            .fixedSize()
             Picker("Default model", selection: $model) {
                 Text("Auto").tag("")
                 Divider()
@@ -2588,7 +2570,7 @@ struct GeneralSettings: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Divider()
-            SettingsTransferView(state: .shared)
+            SettingsTransferView(state: state)
             Divider()
             Text("General instructions")
                 .font(.headline)

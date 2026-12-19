@@ -15,6 +15,10 @@ public final class AppState {
     var sortMode: SortMode = .custom {
         didSet { UserDefaults.standard.set(sortMode.rawValue, forKey: "sortMode") }
     }
+    var boardColorScheme: BoardColorScheme = .interactionBased {
+        didSet { boardDefaults?.set(boardColorScheme.rawValue, forKey: BoardColorScheme.key) }
+    }
+    private let boardDefaults: UserDefaults?
     public var redacted = false {
         didSet { UserDefaults.standard.set(redacted, forKey: "redacted") }
     }
@@ -67,7 +71,9 @@ public final class AppState {
     private let cacheURL: URL
     private let lanesURL: URL
 
-    init(previewItems: [WorkItem]? = nil) {
+    init(previewItems: [WorkItem]? = nil, boardDefaults: UserDefaults? = nil) {
+        self.boardDefaults = previewItems == nil ? .standard : boardDefaults
+        if let defaults = self.boardDefaults { boardColorScheme = .load(from: defaults) }
         let base = previewItems == nil ? Storage.directory
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         storeURL = base.appendingPathComponent("annotations.json")
@@ -1809,6 +1815,7 @@ public final class AppState {
         WebServer.shared.stop()
         workflow = settings.workflow
         redacted = settings.redacted
+        boardColorScheme = settings.boardColorScheme ?? .interactionBased
         sortMode = settings.sortMode
         disabledPlugins = Set(settings.disabledPlugins)
         testsDisabledRepos = Set(settings.testsDisabledRepos.map { $0.lowercased() })

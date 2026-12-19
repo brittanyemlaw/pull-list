@@ -95,7 +95,10 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
         let findings = ProgressInput(pr: pr, review: .draft)
         let step = try #require(Progression.current(findings))
         #expect(step.action == .autofix)
-        #expect(PillDisplay.copilot(pr, step: step).perform == .autofix)
+        let pill = PillDisplay.copilot(pr, step: step, scheme: .interactionBased)
+        #expect(pill.perform == .autofix)
+        #expect(pill.tint == (stale ? .routine : .problem))
+        #expect(PillDisplay.copilot(pr, step: step, scheme: .classic).tint == .yellow)
     }
 }
 
@@ -117,6 +120,75 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
     #expect(Progression.current(input)?.auto == false)
     input.workflow.rolloutBatching = true
     #expect(Progression.current(input)?.action == .unbatchForRollout)
+}
+
+@Test @MainActor func planColorsFollowApprovalAndBuildProgress() {
+    var issue = workflowItem(.issue)
+    let state = AppState(previewItems: [issue])
+    state.agentRuns[issue.key] = AgentRun(phase: .done, kind: .plan, repo: issue.repo, headRef: "", baseRef: "main",
+                                          prompt: "", startedAt: .now, updatedAt: .now, planStatus: .needsWork, planState: "{}")
+    #expect(state.pill(for: issue)?.tint == .sustained)
+    state.agentRuns[issue.key]?.planStatus = .completeWithQuestions
+    #expect(state.pill(for: issue)?.tint == .quick)
+    state.boardColorScheme = .classic
+    #expect(state.pill(for: issue)?.tint == .purple)
+    state.agentRuns[issue.key]?.planStatus = .complete
+    #expect(state.pill(for: issue)?.tint == .green)
+    state.boardColorScheme = .interactionBased
+    #expect(state.pill(for: issue)?.tint == .quick)
+    state.agentRuns[issue.key]?.planApproved = true
+    #expect(state.pill(for: issue)?.tint == .positive)
+    #expect(state.pill(for: issue)?.opens == .agent)
+    issue.baseRef = "main"
+    #expect(state.pill(for: issue)?.perform == .build)
+    #expect(state.pill(for: issue)?.tint == .positive)
+    state.agentRuns[issue.key]?.buildStartedAt = .now
+    #expect(state.pill(for: issue)?.tint == .active)
+    #expect(state.workingPills(for: issue).first?.tint == .active)
+}
+
+@Test @MainActor func startingFixhelpIsDistinctFromAnsweringAnAgent() {
+    var pr = workflowItem(.pullRequest)
+    pr.humanThreads = 1
+    pr.baseRef = "main"
+    pr.headRef = "topic"
+    pr.isCrossRepository = false
+    let state = AppState(previewItems: [pr])
+    #expect(state.pill(for: pr)?.perform == .autofix)
+    #expect(state.pill(for: pr)?.tint == .optional)
+    for kind in [AgentKind.fixhelp, .autofix] {
+        state.agentRuns[pr.key] = AgentRun(phase: .done, kind: kind, repo: pr.repo, headRef: "topic", baseRef: "main",
+                                           prompt: "", startedAt: .now, updatedAt: .now,
+                                           issues: [AgentIssue(id: 1, title: "Question", description: "", status: .humanInput)])
+        #expect(state.pill(for: pr)?.opens == .agent)
+        #expect(WebPages.list(state.webRows()).contains("class=\"pill t-quick\""))
+        state.boardColorScheme = .classic
+        #expect(WebPages.list(state.webRows()).contains("class=\"pill t-purple\""))
+        state.boardColorScheme = .interactionBased
+    }
+}
+
+@Test @MainActor func pendingReviewsAndConcurrentWorkUseDifferentColors() {
+    let pr = workflowItem(.pullRequest, copilot: .running)
+    let state = AppState(previewItems: [pr])
+    state.codespaceTests[pr.key] = CodespaceTest(status: .queued, startedAt: .now, updatedAt: .now)
+    #expect(state.pill(for: pr)?.tint == .waiting)
+    #expect(state.pill(for: pr)?.companion?.tint == .waiting)
+    state.codespaceTests[pr.key]?.status = .running
+    #expect(state.pill(for: pr)?.companion?.tint == .active)
+    state.boardColorScheme = .classic
+    #expect(state.pill(for: pr)?.tint == .indigo)
+    #expect(state.pill(for: pr)?.companion?.tint == .teal)
+}
+
+@Test func rolloutColorsChangeWithoutChangingTheAction() {
+    for batched in [false, true] {
+        let classic = PillDisplay.rollout(batched: batched, scheme: .classic)
+        let interaction = PillDisplay.rollout(batched: batched, scheme: .interactionBased)
+        #expect(classic.tint == (batched ? .blue : .purple))
+        #expect(interaction.tint == (batched ? .waiting : .positive))
+        #expect(interaction.perform == classic.perform)
+    }
 }
 
 @Test func hidesOpenedPRPillWithoutHidingADRsOrActiveBuilds() {

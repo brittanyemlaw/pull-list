@@ -477,6 +477,16 @@ enum WebPages {
         return fields
     }
 
+    private static let interactionColors = PillDisplay.Tint.allCases.compactMap { tint -> String? in
+        guard let rgb = tint.rgb else { return nil }
+        let light = String(format: "#%06x", rgb.light)
+        let dark = String(format: "#%06x", rgb.dark)
+        return """
+        .t-\(tint.rawValue) { --c: \(light); --companion-opacity: 1; }
+        @media (prefers-color-scheme: dark) { .t-\(tint.rawValue) { --c: \(dark); } }
+        """
+    }.joined(separator: "\n")
+
     static let style = """
     <style>
     :root { color-scheme: light dark; --accent: #8250df; --line: rgba(128,128,128,.22); }
@@ -522,7 +532,7 @@ enum WebPages {
     button.pill, a.pill { font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; text-decoration: none; min-height: 32px; -webkit-tap-highlight-color: transparent; }
     button.pill:active, a.pill:active { filter: brightness(.85); }
     .pill.dashed { border-style: dashed; border-color: color-mix(in srgb, var(--c) 45%, transparent); }
-    .pill.companion { opacity: .85; background: color-mix(in srgb, var(--c) 9%, transparent); }
+    .pill.companion { opacity: var(--companion-opacity, .85); background: color-mix(in srgb, var(--c) 9%, transparent); }
     .pill .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .pill .icon { flex: none; width: 13px; height: 13px; fill: currentColor; }
     .pill .trail { display: inline-flex; opacity: .8; }
@@ -532,6 +542,7 @@ enum WebPages {
     .t-red { --c: #e5534b; } .t-orange { --c: #e0823d; } .t-yellow { --c: #c69026; } .t-green { --c: #3fb950; }
     .t-mint { --c: #2fbf9a; } .t-cyan { --c: #39c5cf; } .t-teal { --c: #20a7a0; } .t-blue { --c: #4493f8; }
     .t-indigo { --c: #6e6ee8; } .t-purple { --c: #a371f7; } .t-gray { --c: #8b949e; }
+    \(interactionColors)
     @container (min-width: 560px) {
       li { grid-template-columns: 34px minmax(0, 1fr) auto 36px; grid-template-areas: "emoji main pill more"; align-items: center; }
       .title { -webkit-line-clamp: 1; }
