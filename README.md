@@ -36,12 +36,12 @@ An accent bar marks rows that need you. The badge beside the PR number shows con
 | Interaction Based | Examples |
 | --- | --- |
 | Yellow — quick decision | Fixhelp or Autofix results, plan questions or approval |
-| Magenta — more work | Drafts, requested changes, plans that need work |
+| Magenta — more work | Drafts, requested changes, plans that need work, issue rewrites after approval |
 | Green — ready to move on | Approved plans and PRs, Build or ADR, merged issues ready to batch |
-| Blue — waiting | Pending checks, queued reruns, requested reviews, batched rollouts |
+| Blue — waiting | Pending checks, queued agents and reruns, requested reviews, batched rollouts |
 | Dark purple — running | Planning, building, testing or answering a question |
-| Orange — check a possible problem | Copilot flagged, test blocked |
-| Pink — routine follow-up | Stale Copilot review, including one with resolved comments |
+| Orange — check a possible problem | Copilot findings to Autofix, test blocked |
+| Pink — routine follow-up | Re-request a stale Copilot review, including one with resolved comments |
 | Teal — optional next step | Start Fixhelp from the comment count, read an answer or request review |
 | Gray — unavailable | Blocked or working elsewhere |
 | Red — failure | Failed checks, tests or agents |

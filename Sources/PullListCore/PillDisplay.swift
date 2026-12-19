@@ -25,9 +25,17 @@ enum BoardColorScheme: String, Codable, Sendable {
     var failed: Tint { self == .classic ? .red : .failure }
     var unavailable: Tint { self == .classic ? .gray : .inactive }
 
+    func agent(_ run: AgentRun) -> Tint {
+        let queued = run.progress == "queued" || run.progress == "\((run.kind ?? .autofix).label) queued"
+        return self == .interactionBased && queued ? .waiting : running
+    }
+
     func plan(_ run: AgentRun) -> Tint {
         switch run.planStatus ?? .needsWork {
-        case .complete: return run.needsYou && self != .classic ? .quick : ready
+        case .complete:
+            if self == .classic { return ready }
+            if run.planApproved != true && run.buildStartedAt == nil { return .quick }
+            return run.descriptionAccurate == false ? .sustained : ready
         case .completeWithQuestions: return decision
         case .needsWork: return self == .classic ? .purple : .sustained
         case .canBeClosed: return self == .classic ? .blue : .quick
@@ -113,7 +121,7 @@ struct PillDisplay: Sendable, Equatable {
         case .running:
             return PillDisplay(symbol: "sparkles", text: "copilot review pending", tint: scheme == .classic ? .indigo : .waiting)
         case .finished(let verdict):
-            let tint = copilotTint(verdict, stale: pr.copilotStale, scheme: scheme)
+            let tint = copilotTint(verdict, action: step.action, scheme: scheme)
             let text = pr.copilotStale ? "\(pr.copilot.label) · stale" : pr.copilot.label
             if step.action == .requestCopilot { return PillDisplay(symbol: "arrow.clockwise", text: text, tint: tint, dashed: true, perform: .requestCopilot) }
             if step.action == .autofix { return PillDisplay(symbol: verdict.symbol, text: text, tint: tint, dashed: true, trailing: "play.fill", perform: .autofix) }
@@ -121,9 +129,9 @@ struct PillDisplay: Sendable, Equatable {
         }
     }
 
-    private static func copilotTint(_ verdict: CopilotVerdict, stale: Bool, scheme: BoardColorScheme) -> Tint {
+    private static func copilotTint(_ verdict: CopilotVerdict, action: Step.Action?, scheme: BoardColorScheme) -> Tint {
         if scheme == .interactionBased {
-            if stale { return .routine }
+            if action == .requestCopilot { return .routine }
             switch verdict {
             case .approved: return .positive
             case .complete, .resolved: return .routine
@@ -161,7 +169,7 @@ extension AppState {
         }
         if let run = agentRuns[pr.key], run.isActive {
             let text = run.progress == AppState.preparingCodespace ? "initializing" : run.kind == .plan ? "planning" : (run.kind ?? .autofix).label
-            pills.append(PillDisplay(symbol: PillDisplay.progress, text: text, tint: boardColorScheme.running, opens: .agent, work: .agent))
+            pills.append(PillDisplay(symbol: PillDisplay.progress, text: text, tint: boardColorScheme.agent(run), opens: .agent, work: .agent))
         }
         if let run = agentRuns[pr.key], run.buildStartedAt != nil, run.buildError == nil, run.buildTaskURL?.contains("/pull/") != true {
             pills.append(PillDisplay(symbol: run.path.runningSymbol, text: run.path.running, tint: boardColorScheme.running, work: .build))
@@ -209,7 +217,7 @@ extension AppState {
         switch run.phase {
         case .starting, .running:
             let text = run.progress == AppState.preparingCodespace ? AppState.preparingCodespace : run.kind == .plan ? "planning" : "\(name) running"
-            return PillDisplay(symbol: PillDisplay.progress, text: text, tint: boardColorScheme.running, opens: .agent, work: .agent)
+            return PillDisplay(symbol: PillDisplay.progress, text: text, tint: boardColorScheme.agent(run), opens: .agent, work: .agent)
         case .failed:
             return PillDisplay(symbol: "exclamationmark.octagon.fill", text: "\(name) failed", tint: boardColorScheme.failed, dashed: true, opens: .agent)
         case .done where run.kind != .plan && run.needsYou:
@@ -285,7 +293,7 @@ extension AppState {
         }
         switch run.phase {
         case .starting, .running:
-            return PillDisplay(symbol: PillDisplay.progress, text: run.progress == AppState.preparingCodespace ? AppState.preparingCodespace : "planning", tint: boardColorScheme.running, opens: .agent, work: .agent)
+            return PillDisplay(symbol: PillDisplay.progress, text: run.progress == AppState.preparingCodespace ? AppState.preparingCodespace : "planning", tint: boardColorScheme.agent(run), opens: .agent, work: .agent)
         case .failed: return PillDisplay(symbol: "exclamationmark.octagon.fill", text: "plan failed", tint: boardColorScheme.failed, dashed: true, opens: .agent)
         case .done:
             let path = run.path

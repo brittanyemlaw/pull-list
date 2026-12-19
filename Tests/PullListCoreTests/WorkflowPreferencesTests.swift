@@ -92,13 +92,19 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
     #expect(Progression.current(pending)?.id == "copilot-running")
     for stale in [true, false] {
         let pr = workflowItem(.pullRequest, copilot: .finished(.notes), stale: stale)
-        let findings = ProgressInput(pr: pr, review: .draft)
+        var findings = ProgressInput(pr: pr, review: .draft)
         let step = try #require(Progression.current(findings))
         #expect(step.action == .autofix)
         let pill = PillDisplay.copilot(pr, step: step, scheme: .interactionBased)
         #expect(pill.perform == .autofix)
-        #expect(pill.tint == (stale ? .routine : .problem))
+        #expect(pill.tint == .problem)
         #expect(PillDisplay.copilot(pr, step: step, scheme: .classic).tint == .yellow)
+        if stale {
+            findings.workflow.requestsCopilot = true
+            let request = try #require(Progression.current(findings))
+            #expect(request.action == .requestCopilot)
+            #expect(PillDisplay.copilot(pr, step: request, scheme: .interactionBased).tint == .routine)
+        }
     }
 }
 
@@ -139,12 +145,32 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
     state.agentRuns[issue.key]?.planApproved = true
     #expect(state.pill(for: issue)?.tint == .positive)
     #expect(state.pill(for: issue)?.opens == .agent)
+    state.agentRuns[issue.key]?.descriptionAccurate = false
+    #expect(state.pill(for: issue)?.tint == .sustained)
+    state.agentRuns[issue.key]?.descriptionAccurate = true
     issue.baseRef = "main"
     #expect(state.pill(for: issue)?.perform == .build)
     #expect(state.pill(for: issue)?.tint == .positive)
     state.agentRuns[issue.key]?.buildStartedAt = .now
     #expect(state.pill(for: issue)?.tint == .active)
     #expect(state.workingPills(for: issue).first?.tint == .active)
+}
+
+@Test @MainActor func queuedAgentsWaitUntilExecutionStarts() {
+    for item in [workflowItem(.issue), workflowItem(.pullRequest)] {
+        let state = AppState(previewItems: [item])
+        let kind: AgentKind = item.isIssue ? .plan : .autofix
+        state.agentRuns[item.key] = AgentRun(phase: .running, kind: kind, repo: item.repo, headRef: "", baseRef: "main",
+                                             prompt: "", startedAt: .now, updatedAt: .now)
+        state.agentRuns[item.key]?.progress = "\(kind.label) queued"
+        #expect(state.pill(for: item)?.tint == .waiting)
+        #expect(state.workingPills(for: item).first?.tint == .waiting)
+        state.boardColorScheme = .classic
+        #expect(state.pill(for: item)?.tint == .indigo)
+        state.boardColorScheme = .interactionBased
+        state.agentRuns[item.key]?.progress = "\(kind.label) running"
+        #expect(state.pill(for: item)?.tint == .active)
+    }
 }
 
 @Test @MainActor func startingFixhelpIsDistinctFromAnsweringAnAgent() {

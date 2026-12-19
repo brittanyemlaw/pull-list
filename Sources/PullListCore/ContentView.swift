@@ -1053,7 +1053,7 @@ struct WorkItemRow: View {
                 if run.resultPath != nil || run.cliBase != nil || run.taskURL == nil { state.present(.agent, for: pr) } else { state.openAgentTask(pr) }
             } label: {
                 let late = overdue(run.startedAt)
-                let tint: Color = runningTint(run.startedAt)
+                let tint: Color = scheme == .classic && late ? .gray : scheme.agent(run).color
                 HStack(spacing: 5) {
                     ProgressView().controlSize(.mini).scaleEffect(0.7)
                     Text(runningLabel(run))
