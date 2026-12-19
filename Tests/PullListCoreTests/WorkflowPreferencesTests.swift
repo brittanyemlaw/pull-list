@@ -133,6 +133,24 @@ private func reviewItem(_ feedback: Set<String>, head: String = "abc") -> WorkIt
     #expect(state.webRow(updated).pill?.perform == .markReviewRequested)
 }
 
+@Test @MainActor func resumedFixhelpReviewFailsOnNonzeroExitWithoutSnapshot() throws {
+    try withWorkflowStorage { _, directory in
+        let pr = reviewItem(["first"])
+        let state = AppState(previewItems: [pr])
+        let base = directory.appendingPathComponent("review").path
+        var run = reviewing(pr, in: state)
+        run.feedbackAtStart = nil
+        run.cliBase = base
+        state.agentRuns[pr.key] = try JSONDecoder().decode(AgentRun.self, from: JSONEncoder().encode(run))
+        let event = #"{"type":"assistant.message","data":{"content":"{\"issues\":[]}"}}"#
+        try event.write(toFile: base + ".jsonl", atomically: true, encoding: .utf8)
+        try "1".write(toFile: base + ".exit", atomically: true, encoding: .utf8)
+        state.checkCLIPlan(key: pr.key, base: base)
+        #expect(state.agentRuns[pr.key]?.phase == .failed)
+        #expect(state.step(for: .review, of: pr)?.commentLabel == "1 comment")
+    }
+}
+
 @Test @MainActor func failedAndDismissedFixhelpRunsDoNotConsumeFeedback() async {
     let pr = reviewItem(["first"])
     let state = AppState(previewItems: [pr])

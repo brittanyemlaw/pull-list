@@ -785,7 +785,7 @@ public final class AppState {
             run.model = job.model
             agentRuns[pr.key] = run
             agentStore.save(agentRuns)
-            launchCodespaceAutofix(pr, prompt: prompt, head: head, reviewOnly: kind == .fixhelp && lastRound == nil, job: job)
+            launchCodespaceAutofix(pr, prompt: prompt, head: head, reviewOnly: run.isFixhelpReview, job: job)
             return
         }
         if kind.isFix, job.environment == .cli, let head {
@@ -794,7 +794,7 @@ public final class AppState {
             run.model = job.model
             agentRuns[pr.key] = run
             agentStore.save(agentRuns)
-            launchCLIAutofix(pr, prompt: prompt, head: head, reviewOnly: kind == .fixhelp && lastRound == nil, job: job)
+            launchCLIAutofix(pr, prompt: prompt, head: head, reviewOnly: run.isFixhelpReview, job: job)
             return
         }
         if kind == .plan, job.environment == .codespace {
@@ -1361,7 +1361,7 @@ public final class AppState {
         }
     }
 
-    private func checkCLIPlan(key: String, base: String) {
+    func checkCLIPlan(key: String, base: String) {
         guard let outcome = CLIRunner.outcome(base) else {
             if !CLIRunner.isAlive(base), CLIRunner.outcome(base) == nil {
                 updateRun(key) { $0.cliBase = nil }
@@ -1374,7 +1374,7 @@ public final class AppState {
         }
         if let run = agentRuns[key], run.kind != .plan {
             updateRun(key) { $0.cliBase = nil }
-            if run.feedbackAtStart != nil, outcome.exitCode != 0 {
+            if run.isFixhelpReview, outcome.exitCode != 0 {
                 failCLI(key, "the copilot cli exited (\(outcome.exitCode)). \(outcome.error)")
             } else if outcome.message.isEmpty {
                 failCLI(key, "the copilot cli exited (\(outcome.exitCode)) without a reply. \(outcome.error)")

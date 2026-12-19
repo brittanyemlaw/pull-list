@@ -231,8 +231,10 @@ struct AgentRun: Codable, Hashable, Sendable {
     var resolvedThreads: Int?
     var resolveNote: String?
 
+    var isFixhelpReview: Bool { kind == .fixhelp && lastRoundInput == nil }
+
     mutating func captureFeedback(for pr: WorkItem, note: Annotation) {
-        guard kind == .fixhelp, lastRoundInput == nil else { return }
+        guard isFixhelpReview else { return }
         feedbackAtStart = pr.pendingFeedback(in: note)
     }
 
