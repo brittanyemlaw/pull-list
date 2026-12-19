@@ -25,7 +25,7 @@ import Testing
 }
 
 @MainActor
-@Test func newIssueSheetAllowsEditingSuggestedRepository() async throws {
+func checkNewIssueSheet() async throws {
     _ = NSApplication.shared
     let visible = pull(repo: "team/visible", number: 1)
     let state = AppState(previewItems: [visible, pull(repo: "team/hidden", number: 2)])

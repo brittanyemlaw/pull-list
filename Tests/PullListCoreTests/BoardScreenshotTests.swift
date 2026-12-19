@@ -22,8 +22,20 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
     return nil
 }
 
-@Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
-@MainActor func boardScreenshots() async throws {
+// Menu tracking runs a nested event loop and must not overlap WebKit snapshots.
+@Suite(.serialized) @MainActor
+struct MacInterfaceTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
+    func boardScreenshots() async throws {
+        try await captureBoards()
+    }
+
+    @Test func newIssueSheetAllowsEditingSuggestedRepository() async throws {
+        try await checkNewIssueSheet()
+    }
+}
+
+@MainActor private func captureBoards() async throws {
     let path = try #require(ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"])
     let directory = URL(fileURLWithPath: path, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
