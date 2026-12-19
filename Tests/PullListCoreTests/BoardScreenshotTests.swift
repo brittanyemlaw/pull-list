@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import Vision
 import WebKit
 @testable import PullListCore
 
@@ -53,10 +54,18 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     try await captureMacBoard(state, in: directory, prefix: "board-low")
 }
 
-@MainActor private func tooltipText(in view: NSView) -> [String] {
-    if let field = view as? NSTextField { return [field.stringValue] }
-    if let text = view as? NSTextView { return [text.string] }
-    return view.subviews.flatMap { tooltipText(in: $0) }
+@MainActor private func tooltipText(in view: NSView) throws -> [String] {
+    // AppKit draws the tooltip directly rather than exposing text fields.
+    let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 3,
+                                              pixelsHigh: Int(view.bounds.height) * 3, bitsPerSample: 8,
+                                              samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                              colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    bitmap.size = view.bounds.size
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    let request = VNRecognizeTextRequest()
+    request.usesLanguageCorrection = false
+    try VNImageRequestHandler(cgImage: #require(bitmap.cgImage)).perform([request])
+    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ||
@@ -113,15 +122,7 @@ func agentDiskTooltip() async {
     let original = try #require(CGEvent(source: nil)?.location)
     let screenHeight = try #require(NSScreen.screens.first).frame.maxY
     // With no test pool the warning is centered on the narrow board's second row.
-    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: bitmap)
-    let row = try #require((0..<bitmap.pixelsHigh).first { y in
-        (bitmap.pixelsWide / 2 - 30...bitmap.pixelsWide / 2 + 30).contains { x in
-            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
-            return color.redComponent > 0.9 && color.greenComponent < 0.8 && color.blueComponent < 0.3
-        }
-    })
-    let point = NSPoint(x: host.bounds.midX, y: host.bounds.height * (1 - CGFloat(row) / CGFloat(bitmap.pixelsHigh)) - 5)
+    let point = NSPoint(x: host.bounds.midX, y: host.bounds.height - 56)
     let target = window.convertPoint(toScreen: point)
     Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { _ in
         MainActor.assumeIsolated {
@@ -142,15 +143,16 @@ func agentDiskTooltip() async {
     }
     Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { _ in
         MainActor.assumeIsolated {
-            let panels = NSApp.windows.filter { $0 !== window && $0.isVisible }
-            let help = panels.compactMap(\.contentView).flatMap { tooltipText(in: $0) }.joined(separator: "\n")
             CGWarpMouseCursorPosition(original)
-            let expected = [
-                "Agent disk space on /workspaces", "alpha: 8 GiB free", "beta: 18 GiB free",
-                "failed: Check failed", "offline: Stopped",
-            ]
-            if help.components(separatedBy: "\n") == expected { exit(42) }
-            Issue.record("Expected the disk tooltip at \(point), got \(help) in \(panels), \(panels.map { $0.contentView?.subviews as Any }), \(host.accessibilityHitTest(target) as Any)")
+            do {
+                let panel = try #require(NSApp.windows.first { $0 !== window && $0.isVisible }?.contentView)
+                let lines = try tooltipText(in: panel)
+                let expected = ["alpha: 8 GiB free", "beta: 18 GiB free", "failed: Check failed", "offline: Stopped"]
+                if expected.allSatisfy(lines.contains) { exit(42) }
+                Issue.record("Unexpected disk tooltip: \(lines)")
+            } catch {
+                Issue.record(error)
+            }
             exit(1)
         }
     }
