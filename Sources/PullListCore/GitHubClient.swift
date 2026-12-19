@@ -543,11 +543,17 @@ enum GitHubClient {
     }
 
     private static func childIssues(ids: [String], request: SearchRequest) async throws -> [Response.IssueNode] {
-        guard !ids.isEmpty else { return [] }
-        let result = try await request(childIssueQuery, ["ids": Array(ids.prefix(100))])
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(ChildIssueResponse.self, from: result.data).data.results.compactMap { $0 }
+        let batchSize = 100
+        var children: [Response.IssueNode] = []
+        for start in stride(from: 0, to: ids.count, by: batchSize) {
+            let batch = Array(ids[start...].prefix(batchSize))
+            let result = try await request(childIssueQuery, ["ids": batch])
+            let response = try decoder.decode(ChildIssueResponse.self, from: result.data)
+            children += response.data.results.compactMap { $0 }
+        }
+        return children
     }
 
     private static func workflowsAwaitingApproval(repos: Set<String>) async -> [String: [Int]] {

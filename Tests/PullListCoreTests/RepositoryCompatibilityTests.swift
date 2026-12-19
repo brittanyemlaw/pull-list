@@ -153,6 +153,38 @@ private func pull(
     #expect(board.warnings == ["partial issue detail"])
 }
 
+@Test func boardLinksPullRequestsFromLaterChildBatches() async throws {
+    let board = try await GitHubClient.fetch { _, variables in
+        if let ids = variables["ids"] as? [String] {
+            #expect(ids.count <= 100)
+            let children = ids.map { id in
+                let link = id == "c101" ? #"{"source":{"id":"pull","state":"OPEN"}}"# : ""
+                return #"{"id":"\#(id)","number":\#(id.dropFirst()),"timelineItems":{"nodes":[\#(link)]}}"#
+            }
+            let json = #"{"data":{"results":[\#(children.joined(separator: ","))]}}"#
+            return (Data(json.utf8), [])
+        }
+        let filter = try #require(variables["q"] as? String)
+        guard filter.contains("is:issue") else {
+            let json = #"{"data":{"results":{"issueCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"pull","number":300}]}}}"#
+            return (Data(json.utf8), [])
+        }
+        let start = try #require(Int(variables["after"] as? String ?? "0"))
+        let end = min(start + 30, 101)
+        let parents = (start..<end).map { index in
+            #"{"id":"i\#(index)","number":\#(index + 102),"subIssues":{"nodes":[{"id":"c\#(index + 1)","state":"OPEN"}]}}"#
+        }
+        let json = """
+        {"data":{"results":{"issueCount":101,"pageInfo":{"hasNextPage":\(end < 101),"endCursor":"\(end)"},
+        "nodes":[\(parents.joined(separator: ","))]}}}
+        """
+        return (Data(json.utf8), [])
+    }
+    #expect(board.items.filter { $0.relations == [.subIssue] }.count == 101)
+    let pull = try #require(board.items.first { $0.id == "pull" })
+    #expect(pull.parentID == "c101")
+}
+
 @Test(arguments: [1000, 1001])
 func searchWarnsOnlyWhenGitHubExcludesMatches(count: Int) async throws {
     var offset = 0
