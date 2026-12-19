@@ -104,7 +104,10 @@ enum GitHubClient {
       }
       reviewThreads(first: 50) { nodes {
         id isResolved
-        comments(first: 1) { totalCount nodes { author { login __typename } } }
+        comments(first: 100) {
+          pageInfo { hasNextPage endCursor }
+          totalCount nodes { id lastEditedAt author { login __typename } }
+        }
         latest: comments(last: 1) { nodes { id lastEditedAt body author { login __typename } } }
       } }
       reviews(last: 25) {
@@ -154,7 +157,7 @@ enum GitHubClient {
         let viewer = authored.pages.first?.data.viewer?.login ?? issueResponse.data.data.viewer?.login
         var byID: [String: Partial] = [:]
 
-        func absorb(_ response: Response, as relation: Relation) {
+        func absorb(_ response: Response, as relation: Relation) async throws {
             for (index, result) in response.data.results.nodes.enumerated() {
                 guard let node = result else { continue }
                 guard let id = node.id, let number = node.number else { continue }
@@ -190,6 +193,12 @@ enum GitHubClient {
                 }
                 let pending = (node.reviewRequests?.nodes ?? []).map { $0.requestedReviewer?.login }
                 let repo = node.repository?.nameWithOwner ?? ""
+                var humanFeedback = Set<String>()
+                for thread in node.reviewThreads?.nodes ?? [] {
+                    if let version = try await thread.feedbackVersion() {
+                        humanFeedback.insert(version)
+                    }
+                }
 
                 byID[id] = Partial(
                     id: id,
@@ -208,7 +217,7 @@ enum GitHubClient {
                         }
                     ),
                     lastFeedbackAt: lastFeedback(on: node, viewer: viewer),
-                    humanFeedback: Set((node.reviewThreads?.nodes ?? []).compactMap(\.feedbackVersion)),
+                    humanFeedback: humanFeedback,
                     mergeable: node.mergeable,
                     mergeStateStatus: complete ? node.mergeStateStatus : nil,
                     lanes: laneResults,
@@ -231,8 +240,8 @@ enum GitHubClient {
             }
         }
 
-        for page in authored.pages { absorb(page, as: .authored) }
-        for page in assigned.pages { absorb(page, as: .assigned) }
+        for page in authored.pages { try await absorb(page, as: .authored) }
+        for page in assigned.pages { try await absorb(page, as: .assigned) }
 
         let gaps = Set(byID.values.compactMap(\.rulesetKey))
         let ruleset = await rulesetChecks(for: gaps)
@@ -1168,22 +1177,23 @@ enum GitHubClient {
 
         struct ReviewThreads: Decodable {
             struct Entry: Decodable {
-                struct First: Decodable {
+                struct Comments: Decodable {
                     struct Comment: Decodable {
-                        let id: String?
+                        let id: String
                         let lastEditedAt: String?
                         let author: Author?
                         let body: String?
                     }
                     let nodes: [Comment]
                     let totalCount: Int?
+                    let pageInfo: Search.PageInfo?
                 }
                 let id: String
                 let isResolved: Bool?
-                let comments: First?
-                let latest: First?
+                let comments: Comments?
+                let latest: Comments?
 
-                var feedbackVersion: String? {
+                func feedbackVersion() async throws -> String? {
                     func human(_ author: Author?) -> Bool {
                         guard let author, author.__typename == "User" else { return false }
                         return !CopilotReview.isCopilot(author.login)
@@ -1191,9 +1201,41 @@ enum GitHubClient {
                     let last = latest?.nodes.first
                     let reply = (comments?.totalCount ?? 1) > 1
                     let tagged = reply && (last?.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("(copilot")
-                    guard isResolved != true, human(comments?.nodes.first?.author), human(last?.author),
-                          !tagged, let commentID = last?.id else { return nil }
-                    return "\(id):\(commentID):\(last?.lastEditedAt ?? "")"
+                    guard isResolved != true, var page = comments, human(page.nodes.first?.author),
+                          let last, human(last.author), !tagged else { return nil }
+                    var version = "\(id):\(last.id):\(last.lastEditedAt ?? "")"
+                    var after: String?
+                    while true {
+                        for comment in page.nodes where comment.id != last.id {
+                            if let edit = comment.lastEditedAt { version += ":\(comment.id):\(edit)" }
+                        }
+                        guard page.pageInfo?.hasNextPage == true else { return version }
+                        guard let cursor = page.pageInfo?.endCursor, !cursor.isEmpty, cursor != after else {
+                            throw GitHubError(message: "github couldn't load the next page of review comments")
+                        }
+                        after = cursor
+                        page = try await nextComments(after: cursor)
+                    }
+                }
+
+                private func nextComments(after cursor: String) async throws -> Comments {
+                    let query = """
+                    query($id: ID!, $after: String!) {
+                      node(id: $id) { ... on PullRequestReviewThread {
+                        comments(first: 100, after: $after) {
+                          pageInfo { hasNextPage endCursor }
+                          nodes { id lastEditedAt }
+                        }
+                      } }
+                    }
+                    """
+                    struct Payload: Decodable {
+                        struct DataNode: Decodable { let node: Thread }
+                        struct Thread: Decodable { let comments: Comments }
+                        let data: DataNode
+                    }
+                    let result = try await graphqlWithRetry(query, variables: ["id": id, "after": cursor])
+                    return try JSONDecoder().decode(Payload.self, from: result.data).data.node.comments
                 }
             }
             let nodes: [Entry]

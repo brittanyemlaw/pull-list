@@ -164,18 +164,24 @@ private func reviewItem(_ feedback: Set<String>, head: String = "abc") -> WorkIt
     #expect(state.step(for: pr)?.commentLabel == "1 comment")
 }
 
-@Test @MainActor func fixhelpAutoTracksRepliesAndEditsInsteadOfCommits() throws {
-    func version(_ id: String, edit: String? = nil) throws -> String {
+@Test @MainActor func fixhelpAutoTracksRepliesAndEditsInsteadOfCommits() async throws {
+    func version(_ id: String, edited: String? = nil) async throws -> String {
+        func edit(_ comment: String) -> String {
+            edited == comment ? #""2026-12-19T10:00:00Z""# : "null"
+        }
         let json = """
-        {"id":"thread","comments":{"totalCount":2,"nodes":[{"author":{"__typename":"User","login":"author"}}]},
-         "latest":{"nodes":[{"id":"\(id)","lastEditedAt":"\(edit ?? "")","author":{"__typename":"User","login":"reviewer"}}]}}
+        {"id":"thread","comments":{"totalCount":3,"nodes":[
+          {"id":"root","lastEditedAt":\(edit("root")),"author":{"__typename":"User","login":"author"}},
+          {"id":"middle","lastEditedAt":\(edit("middle"))},
+          {"id":"\(id)","lastEditedAt":\(edit(id))}]},
+         "latest":{"nodes":[{"id":"\(id)","lastEditedAt":\(edit(id)),"author":{"__typename":"User","login":"reviewer"}}]}}
         """
         let thread = try JSONDecoder().decode(GitHubClient.Response.ReviewThreads.Entry.self, from: Data(json.utf8))
-        return try #require(thread.feedbackVersion)
+        let version = try await thread.feedbackVersion()
+        return try #require(version)
     }
-    let original = try version("one")
-    let reply = try version("two")
-    let edited = try version("two", edit: "2026-12-19T10:00:00Z")
+    let original = try await version("one")
+    let reply = try await version("two")
     let pr = reviewItem([original])
     let state = AppState(previewItems: [pr])
     func stamp(_ item: WorkItem) throws -> String {
@@ -190,7 +196,12 @@ private func reviewItem(_ feedback: Set<String>, head: String = "abc") -> WorkIt
     let second = try stamp(reviewItem([reply]))
     #expect(second != first)
     state.annotations[pr.key]?.reviewedFeedback.insert(reply)
-    #expect(try stamp(reviewItem([edited])) != second)
+    for comment in ["root", "middle", "two"] {
+        let edited = try await version("two", edited: comment)
+        let updated = reviewItem([edited])
+        #expect(try stamp(updated) != second)
+        #expect(state.webRow(updated).pill?.text == "1 comment")
+    }
 }
 
 @Test func optionalRequestsDoNotBlockTheNextStep() {
