@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import PullListCore
 
@@ -21,6 +22,59 @@ import Testing
     #expect(!issue.assignedToMe)
     let assigned = Data(#"{"number":8,"html_url":"https://github.com/team/project/issues/8","assignees":[{"login":"me"}]}"#.utf8)
     #expect(try GitHubClient.CreatedIssue(data: assigned, repository: "team/project", login: "me").assignedToMe)
+}
+
+@MainActor
+@Test func newIssueSheetAllowsEditingSuggestedRepository() async throws {
+    _ = NSApplication.shared
+    let visible = pull(repo: "team/visible", number: 1)
+    let state = AppState(previewItems: [visible, pull(repo: "team/hidden", number: 2)])
+    let rows = BoardRow.rows(state.sorted, search: "#1")
+    try #require(rows.map(\.id) == [visible.id])
+
+    let host = NSHostingView(rootView: NewIssueSheet(state: state))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 400),
+                          styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = host
+
+    func controls<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        if let control = view as? T { return [control] }
+        return view.subviews.flatMap { controls(type, in: $0) }
+    }
+    @MainActor func waitForLayout(_ ready: @MainActor () -> Bool) async throws {
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(ready())
+    }
+
+    try await waitForLayout { !controls(NSPopUpButton.self, in: host).isEmpty }
+    let popup = try #require(controls(NSPopUpButton.self, in: host).first)
+    // SwiftUI populates the menu on click. End tracking without waiting for user input.
+    RunLoop.main.add(Timer(timeInterval: 0.2, repeats: false) { _ in
+        MainActor.assumeIsolated { popup.menu?.cancelTracking() }
+    }, forMode: .common)
+    popup.performClick(nil)
+    let menu = try #require(popup.menu)
+    let index = try #require(menu.items.firstIndex { $0.title == "team/hidden" })
+    menu.performActionForItem(at: index)
+
+    let field = try #require(controls(NSTextField.self, in: host).first {
+        $0.placeholderString == "Repository (owner/repo)"
+    })
+    try await waitForLayout { field.stringValue == "team/hidden" }
+    try #require(window.makeFirstResponder(field))
+    let editor = try #require(field.currentEditor() as? NSTextView)
+    editor.selectAll(nil)
+    editor.insertText("other/unlisted", replacementRange: editor.selectedRange())
+    window.makeFirstResponder(nil)
+
+    state.pullRequests = []
+    try await waitForLayout { controls(NSPopUpButton.self, in: host).isEmpty }
+    #expect(field.isDescendant(of: host))
+    #expect(field.stringValue == "other/unlisted")
 }
 
 @MainActor
