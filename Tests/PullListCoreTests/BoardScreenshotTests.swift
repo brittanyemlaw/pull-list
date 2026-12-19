@@ -73,7 +73,7 @@ func agentDiskTooltip() async {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let state = AppState(previewItems: [], previewDefaults: defaults)
+    let state = AppState(previewItems: [item(1, "Test board", .none, .none)], previewDefaults: defaults)
     let names = ["alpha", "beta", "offline", "failed"]
     let pools = try names.map { name in
         CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: name)),
@@ -100,7 +100,12 @@ func agentDiskTooltip() async {
     NSApp.setActivationPolicy(.accessory)
     window.orderFrontRegardless()
     window.layoutIfNeeded()
-    try await Task.sleep(for: .milliseconds(500))
+    for _ in 0..<100 {
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(20))
+        if table(in: host)?.numberOfRows == 1 { break }
+    }
+    try #require(table(in: host)?.numberOfRows == 1)
     try runHover(window: window, host: host)
 }
 
@@ -108,7 +113,15 @@ func agentDiskTooltip() async {
     let original = try #require(CGEvent(source: nil)?.location)
     let screenHeight = try #require(NSScreen.screens.first).frame.maxY
     // With no test pool the warning is centered on the narrow board's second row.
-    let point = NSPoint(x: host.bounds.midX, y: host.bounds.height - 55)
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let row = try #require((0..<bitmap.pixelsHigh).first { y in
+        (bitmap.pixelsWide / 2 - 30...bitmap.pixelsWide / 2 + 30).contains { x in
+            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+            return color.redComponent > 0.9 && color.greenComponent < 0.8 && color.blueComponent < 0.3
+        }
+    })
+    let point = NSPoint(x: host.bounds.midX, y: host.bounds.height * (1 - CGFloat(row) / CGFloat(bitmap.pixelsHigh)) - 5)
     let target = window.convertPoint(toScreen: point)
     Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { _ in
         MainActor.assumeIsolated {
@@ -137,7 +150,7 @@ func agentDiskTooltip() async {
                 "failed: Check failed", "offline: Stopped",
             ]
             if help.components(separatedBy: "\n") == expected { exit(42) }
-            Issue.record("Expected the disk tooltip, got \(help) in \(panels), \(panels.map { $0.contentView?.subviews as Any }), \(host.accessibilityHitTest(target) as Any)")
+            Issue.record("Expected the disk tooltip at \(point), got \(help) in \(panels), \(panels.map { $0.contentView?.subviews as Any }), \(host.accessibilityHitTest(target) as Any)")
             exit(1)
         }
     }
