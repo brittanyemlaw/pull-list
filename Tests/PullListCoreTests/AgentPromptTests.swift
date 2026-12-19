@@ -153,7 +153,7 @@ struct AgentPromptTests {
             #expect(prompt.contains("GitHub's stack metadata"))
             #expect(prompt.contains("parent's head branch and repository"))
             #expect(prompt.contains("bottom up"))
-            #expect(prompt.contains("replaying commits"))
+            #expect(prompt.contains("replay each PR's own commits onto the result of the previous replay"))
             #expect(prompt.contains("normal push to fix/output"))
             #expect(prompt.contains("Never force-push, even with --force-with-lease"))
             #expect(prompt.contains("Don't push to another PR's branch"))
