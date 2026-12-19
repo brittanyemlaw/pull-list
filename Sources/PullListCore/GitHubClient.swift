@@ -1236,7 +1236,11 @@ enum GitHubClient {
                 let isResolved: Bool?
                 let comments: Comments?
 
-                func feedbackVersion() async throws -> String? {
+                func feedbackVersion(
+                    request: (String, [String: Any]) async throws -> Data = {
+                        try await graphqlWithRetry($0, variables: $1).data
+                    }
+                ) async throws -> String? {
                     func human(_ author: Author?) -> Bool {
                         guard let author, author.__typename == "User" else { return false }
                         return !CopilotReview.isCopilot(author.login)
@@ -1254,7 +1258,7 @@ enum GitHubClient {
                             throw GitHubError(message: "github couldn't load the next page of review comments")
                         }
                         after = cursor
-                        page = try await nextComments(after: cursor)
+                        page = try await nextComments(after: cursor, request: request)
                         entries += page.nodes
                     }
                     guard let last = entries.last else { return nil }
@@ -1267,7 +1271,10 @@ enum GitHubClient {
                     return version == id ? nil : version
                 }
 
-                private func nextComments(after cursor: String) async throws -> Comments {
+                private func nextComments(
+                    after cursor: String,
+                    request: (String, [String: Any]) async throws -> Data
+                ) async throws -> Comments {
                     let query = """
                     query($id: ID!, $after: String!) {
                       node(id: $id) { ... on PullRequestReviewThread {
@@ -1282,8 +1289,8 @@ enum GitHubClient {
                         struct Thread: Decodable { let comments: Comments }
                         let data: DataNode
                     }
-                    let result = try await graphqlWithRetry(query, variables: ["id": id, "after": cursor])
-                    return try JSONDecoder().decode(Payload.self, from: result.data).data.node.comments
+                    let data = try await request(query, ["id": id, "after": cursor])
+                    return try JSONDecoder().decode(Payload.self, from: data).data.node.comments
                 }
             }
             let nodes: [Entry]

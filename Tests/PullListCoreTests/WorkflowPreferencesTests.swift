@@ -179,6 +179,83 @@ private func reviewItem(_ feedback: Set<String>, head: String = "abc") -> WorkIt
     #expect(threads.map(\.id) == ["old", "new"])
 }
 
+private func paginatedReview() throws -> GitHubClient.Response.ReviewThreads {
+    let comments = (1...100).map { index in
+        #"{"id":"\#(index)","createdAt":"2026-12-19T08:00:00Z","author":{"__typename":"User","login":"reviewer"}}"#
+    }.joined(separator: ",")
+    let json = """
+    {"nodes":[{"id":"thread","isResolved":false,"comments":{
+      "nodes":[\(comments)],"pageInfo":{"hasNextPage":true,"endCursor":"comments"}
+    }}],"pageInfo":{"hasNextPage":true,"endCursor":"threads"}}
+    """
+    return try JSONDecoder().decode(GitHubClient.Response.ReviewThreads.self, from: Data(json.utf8))
+}
+
+@Test func laterReviewCommentsCanCloseAndReopenFeedback() async throws {
+    let thread = try paginatedReview().nodes[0]
+    func version(edited: String) async throws -> String? {
+        try await thread.feedbackVersion { _, variables in
+            #expect(variables["id"] as? String == "thread")
+            #expect(variables["after"] as? String == "comments")
+            let json = """
+            {"data":{"node":{"comments":{"pageInfo":{"hasNextPage":false},"nodes":[
+              {"id":"101","createdAt":"2026-12-19T09:00:00Z","lastEditedAt":"\(edited)","author":{"__typename":"User","login":"reviewer"}},
+              {"id":"102","createdAt":"2026-12-19T10:00:00Z","body":"(copilot): done","author":{"__typename":"User","login":"author"}}
+            ]}}}}
+            """
+            return Data(json.utf8)
+        }
+    }
+    let answered = try await version(edited: "2026-12-19T09:30:00Z")
+    let reopened = try await version(edited: "2026-12-19T11:00:00Z")
+    #expect(answered == nil)
+    #expect(reopened != nil)
+}
+
+@Test(arguments: ["null", "\"\"", "\"threads\""])
+func reviewThreadsRejectMissingOrRepeatedCursors(cursor: String) async throws {
+    let page = try paginatedReview()
+    var requests = 0
+    await #expect(throws: GitHubError.self) {
+        try await page.allEntries(pullRequestID: "pr") { _, _ in
+            requests += 1
+            try #require(requests == 1)
+            return Data("""
+            {"data":{"node":{"reviewThreads":{"nodes":[{"id":"another"}],
+              "pageInfo":{"hasNextPage":true,"endCursor":\(cursor)}}}}}
+            """.utf8)
+        }
+    }
+    #expect(requests == 1)
+}
+
+@Test(arguments: ["null", "\"\"", "\"comments\""])
+func reviewCommentsRejectMissingOrRepeatedCursors(cursor: String) async throws {
+    let thread = try paginatedReview().nodes[0]
+    var requests = 0
+    await #expect(throws: GitHubError.self) {
+        try await thread.feedbackVersion { _, _ in
+            requests += 1
+            try #require(requests == 1)
+            return Data("""
+            {"data":{"node":{"comments":{"nodes":[{"id":"101","createdAt":"2026-12-19T09:00:00Z"}],
+              "pageInfo":{"hasNextPage":true,"endCursor":\(cursor)}}}}}
+            """.utf8)
+        }
+    }
+    #expect(requests == 1)
+}
+
+@Test func failedReviewPagesDoNotReturnPartialFeedback() async throws {
+    let page = try paginatedReview()
+    await #expect(throws: URLError.self) {
+        try await page.allEntries(pullRequestID: "pr") { _, _ in throw URLError(.timedOut) }
+    }
+    await #expect(throws: URLError.self) {
+        try await page.nodes[0].feedbackVersion { _, _ in throw URLError(.timedOut) }
+    }
+}
+
 @Test(arguments: [
     #""body":"(copilot): done","author":{"__typename":"User","login":"author"}"#,
     #""body":"done","author":{"__typename":"Bot","login":"review-bot"}"#,
