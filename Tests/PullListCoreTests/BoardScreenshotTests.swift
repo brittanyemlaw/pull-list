@@ -5,9 +5,10 @@ import WebKit
 @testable import PullListCore
 
 private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: ReviewState,
-                  issue: Bool = false, parent: String? = nil, draft: Bool = false) -> WorkItem {
+                  issue: Bool = false, parent: String? = nil, draft: Bool = false,
+                  repo: String = "sample/atlas") -> WorkItem {
     WorkItem(id: "\(number)", kind: issue ? .issue : .pullRequest, number: number, title: title,
-             repo: "sample/atlas", url: "https://example.org/\(number)", isDraft: draft,
+             repo: repo, url: "https://example.org/\(number)", isDraft: draft,
              updatedAt: Date(timeIntervalSince1970: 1_700_000_000), checks: checks, review: review,
              copilot: .absent, lastFeedbackAt: nil, mergeable: issue ? nil : "MERGEABLE", lanes: [:],
              queueState: nil, queuePosition: nil, headOid: nil, checksDeferred: false, headCommittedAt: nil,
@@ -22,6 +23,16 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
     return nil
 }
 
+@MainActor private func waitForRows(_ count: Int, in host: NSView, window: NSWindow) async throws {
+    // SwiftUI populates the native list after the initial layout pass.
+    for _ in 0..<100 {
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(20))
+        if table(in: host)?.numberOfRows == count { break }
+    }
+    try #require(table(in: host)?.numberOfRows == count)
+}
+
 // Menu tracking runs a nested event loop and must not overlap WebKit snapshots.
 @Suite(.serialized) @MainActor
 struct MacInterfaceTests {
@@ -32,6 +43,23 @@ struct MacInterfaceTests {
 
     @Test func newIssueSheetAllowsEditingSuggestedRepository() async throws {
         try await checkNewIssueSheet()
+    }
+
+    @Test func newIssueSheetSuggestsRepositoryInCollapsedGroup() async throws {
+        _ = NSApplication.shared
+        let parent = item(1, "Parent", .none, .none, issue: true)
+        let child = item(2, "Child", .none, .none, parent: parent.id, repo: "team/hidden")
+        let state = AppState(previewItems: [parent, child])
+        let expanded = BoardRow.rows(state.sorted)
+        try #require(expanded.map(\.id) == [parent.id, child.id])
+        try #require(expanded.last?.depth == 1)
+
+        let host = NSHostingView(rootView: ContentView(state: state, collapsed: [parent.id]))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 420),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        try await waitForRows(1, in: host, window: window)
+        try await checkNewIssueSheet(state: state, repository: child.repo)
     }
 }
 
@@ -95,13 +123,7 @@ struct MacInterfaceTests {
             window.contentView = host
             window.setContentSize(frame.size)
 
-            // SwiftUI populates the native list after the initial layout pass.
-            for _ in 0..<100 {
-                window.layoutIfNeeded()
-                try await Task.sleep(for: .milliseconds(20))
-                if table(in: host)?.numberOfRows == state.pullRequests.count { break }
-            }
-            try #require(table(in: host)?.numberOfRows == state.pullRequests.count)
+            try await waitForRows(state.pullRequests.count, in: host, window: window)
             window.displayIfNeeded()
             host.layoutSubtreeIfNeeded()
             let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))

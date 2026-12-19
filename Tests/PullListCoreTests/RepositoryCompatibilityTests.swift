@@ -31,7 +31,11 @@ func checkNewIssueSheet() async throws {
     let state = AppState(previewItems: [visible, pull(repo: "team/hidden", number: 2)])
     let rows = BoardRow.rows(state.sorted, search: "#1")
     try #require(rows.map(\.id) == [visible.id])
+    try await checkNewIssueSheet(state: state, repository: "team/hidden")
+}
 
+@MainActor
+func checkNewIssueSheet(state: AppState, repository: String) async throws {
     let host = NSHostingView(rootView: NewIssueSheet(state: state))
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 400),
                           styleMask: .borderless, backing: .buffered, defer: false)
@@ -58,13 +62,13 @@ func checkNewIssueSheet() async throws {
     }, forMode: .common)
     popup.performClick(nil)
     let menu = try #require(popup.menu)
-    let index = try #require(menu.items.firstIndex { $0.title == "team/hidden" })
+    let index = try #require(menu.items.firstIndex { $0.title == repository })
     menu.performActionForItem(at: index)
 
     let field = try #require(controls(NSTextField.self, in: host).first {
         $0.placeholderString == "Repository (owner/repo)"
     })
-    try await waitForLayout { field.stringValue == "team/hidden" }
+    try await waitForLayout { field.stringValue == repository }
     try #require(window.makeFirstResponder(field))
     let editor = try #require(field.currentEditor() as? NSTextView)
     editor.selectAll(nil)

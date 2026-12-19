@@ -220,7 +220,12 @@ gh run download "$run" -n "head-$head" -D "$out/after"
 
 Compare matching PNGs side by side. Check `board-*.png` for the native macOS board at narrow and wide widths in light and dark mode, and `web-390.png` and `web-1180.png` for phone and desktop browser layouts. Check both even if one should stay unchanged. The web screenshots use the real board HTML and assets in WebKit, not a live server. They don't exercise pairing or actions.
 
-**For sheets and menus**, check the Mac job logs for interaction tests before reporting a coverage gap. For example, look for `newIssueSheetAllowsEditingSuggestedRepository` in `gh run view "$run" --log`. It picks a repository hidden by search, replaces it with an unlisted one, then checks that an empty board hides the menu but keeps the typed value. The board screenshots don't show the sheet. If a test only exists on the head, say so rather than treating its absence on the base as a failure.
+**For sheets and menus**, check the Mac job logs for interaction tests. The board screenshots don't show the New Issue sheet. Look for both cases in `gh run view "$run" --log`:
+
+- `newIssueSheetAllowsEditingSuggestedRepository` picks a repository hidden by search, replaces it with an unlisted one, then checks that an empty board hides the menu but keeps the typed value.
+- `newIssueSheetSuggestsRepositoryInCollapsedGroup` checks that only the parent row is visible, then picks the repository used only by its hidden child. Search is off because searching expands groups.
+
+If a test only exists on the head, say so rather than treating its absence on the base as a failure.
 
 **When building a PR**, add focused tests for interactions the board fixtures don't exercise. If the hosted suite can't exercise the interaction, give exact manual verification steps rather than claiming it's covered.
 
