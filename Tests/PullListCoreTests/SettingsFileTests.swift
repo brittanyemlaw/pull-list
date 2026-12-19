@@ -73,12 +73,12 @@ import Testing
         defaults.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: url)
     }
-    #expect(AppState(previewItems: [], boardDefaults: defaults).boardColorScheme == .interactionBased)
+    #expect(AppState(previewItems: [], previewDefaults: defaults).boardColorScheme == .interactionBased)
     defaults.set("priority", forKey: "sortMode")
-    let state = AppState(previewItems: [], boardDefaults: defaults)
+    let state = AppState(previewItems: [], previewDefaults: defaults)
     #expect(state.boardColorScheme == .interactionBased)
     state.boardColorScheme = .classic
-    #expect(AppState(previewItems: [], boardDefaults: defaults).boardColorScheme == .classic)
+    #expect(AppState(previewItems: [], previewDefaults: defaults).boardColorScheme == .classic)
 
     let data = try SettingsFile(defaults: defaults, workflow: .init(), pools: [], lanes: []).encoded()
     var input = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
