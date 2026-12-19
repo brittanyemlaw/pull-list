@@ -13,17 +13,34 @@ newest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
 latest=true
 if (( newest > PULL_LIST_BUILD_NUMBER )); then latest=false; fi
 
-assets=(build/Pull-List-arm64.zip build/Pull-List-arm64.zip.sha256)
-if [[ -f build/appcast.xml ]]; then
-  assets+=(build/appcast.xml)
-elif [[ "$latest" == true && "$newest" != 0 ]]; then
-  # Keep the stable feed URL working across manual-only releases.
+download_feed() {
   has_feed=$(gh release view "$newest" --json assets --jq 'any(.assets[]; .name == "appcast.xml")')
   if [[ "$has_feed" == true ]]; then
-    gh release download "$newest" --pattern appcast.xml --dir build
-    assets+=(build/appcast.xml)
+    gh release download "$newest" --pattern appcast.xml --output "$1" --clobber
   fi
+}
+
+assets=(build/Pull-List-arm64.zip build/Pull-List-arm64.zip.sha256)
+promote=false
+if [[ -f build/appcast.xml ]]; then
+  assets+=(build/appcast.xml)
+  if [[ "$latest" == false ]]; then
+    # Latest may be a manual release carrying an older signed build.
+    download_feed build/previous.xml
+    version=0
+    if [[ "$has_feed" == true ]]; then
+      version=$(xmllint --xpath 'string(/rss/channel/item/*[local-name()="version"])' build/previous.xml)
+      [[ "$version" =~ ^[0-9]+$ ]] || { echo "::error::Invalid appcast build number: $version"; exit 1; }
+    fi
+    if (( version < PULL_LIST_BUILD_NUMBER )); then promote=true; fi
+  fi
+elif [[ "$latest" == true && "$newest" != 0 ]]; then
+  download_feed build/appcast.xml
+  if [[ "$has_feed" == true ]]; then assets+=(build/appcast.xml); fi
 fi
 gh release create "$PULL_LIST_BUILD_NUMBER" --target "$GITHUB_SHA" \
   --title "Pull List $PULL_LIST_BUILD_NUMBER" --generate-notes --notes-file "$RUNNER_TEMP/notes" --latest="$latest" \
   "${assets[@]}"
+if [[ "$promote" == true ]]; then
+  gh release upload "$newest" build/appcast.xml --clobber
+fi
