@@ -14,6 +14,49 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
              copilotReviewedAt: nil, relations: [issue ? .assigned : .authored], parentID: parent)
 }
 
+@Test(arguments: [CodespaceTest.Status.blocked, .interrupted], [true, false])
+@MainActor func blockedTestOpensDetails(status: CodespaceTest.Status, autofix: Bool) throws {
+    var pr = item(41, "Offline maps", .success, .none, draft: true)
+    pr.baseRef = autofix ? "main" : nil
+    pr.headRef = "maps"
+    pr.isCrossRepository = false
+    let state = AppState(previewItems: [pr])
+    state.codespaceTests[pr.key] = CodespaceTest(status: status, startedAt: Date(), updatedAt: Date())
+    var input = state.progressInput(for: pr)
+    // The hosted runner doesn't need a local Copilot CLI or a configured Codespace pool.
+    input.testable = true
+    let step = try #require(Progression.step(for: .review, input))
+    let pill = state.reviewPill(pr, step: step)
+    let html = WebPages.pillCell(pill, key: pr.key, url: pr.url)
+    #expect(html.contains("test blocked"))
+    #expect(html.contains("href=\"/item?key=\(WebPages.query(pr.key))&amp;pane=test\""))
+    #expect(!html.contains("<form"))
+    for action in [Step.Action.testCodespace, .fixTest, .skipTest] {
+        #expect(pill.webAction(action.rawValue) == nil)
+    }
+
+    let detail = WebItem(row: state.webRow(pr), menu: [RowMenuItem(command: .retest, title: "Test Again")],
+                         notes: "", run: nil, test: input.test, chat: nil, canRunAgent: state.canRunAgent(pr),
+                         buildDisabled: false, pane: .test, canChat: false)
+    let panel = WebPages.detail(detail)
+    #expect(panel.contains("Fix with Autofix"))
+    #expect(panel.contains("disabled>Fix with Autofix") == !autofix)
+    #expect(panel.contains("Test Again"))
+    #expect(panel.contains("Skip Test"))
+}
+
+@Test @MainActor func runningTestAlongsideChatGetsCompanionPill() throws {
+    let pr = item(42, "Offline maps", .success, .none)
+    let state = AppState(previewItems: [pr])
+    state.chats[pr.key] = ChatThread(base: "chat")
+    state.codespaceTests[pr.key] = CodespaceTest(status: .running, startedAt: Date(), updatedAt: Date())
+    let pill = try #require(state.webRow(pr).pill)
+    let html = WebPages.pillCell(pill, key: pr.key, url: pr.url)
+    #expect(html.contains("pane=chat"))
+    #expect(html.contains("class=\"pill companion "))
+    #expect(html.contains("pane=test"))
+}
+
 @MainActor private func table(in view: NSView) -> NSTableView? {
     if let table = view as? NSTableView { return table }
     for child in view.subviews {
