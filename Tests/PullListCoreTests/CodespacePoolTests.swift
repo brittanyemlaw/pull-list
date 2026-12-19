@@ -42,6 +42,40 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
     #expect(settings.agentDisks.isEmpty)
 }
 
+@Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_RUNNING_CODESPACE"] != nil))
+@MainActor func liveAgentDiskRefresh() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    let running = try #require(environment["PULL_LIST_RUNNING_CODESPACE"])
+    let stopped = try #require(environment["PULL_LIST_STOPPED_CODESPACE"])
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let state = AppState(previewItems: [], previewDefaults: defaults)
+    let pools = try [running, stopped].enumerated().map { index, name in
+        CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: "team/repo\(index)")),
+                      source: .names([name]), tests: false, agents: true, reservation: .dedicated(name))
+    }
+    state.codespaces.save(pools)
+    let before = try CLIRunner.codespaces(for: pools)
+    try #require(before.first { $0.name == stopped }?.state == "Shutdown")
+    try #require(before.first { $0.name == running }?.available == true)
+    let df = try #require(CodespaceRunner.ssh(running, "df -Pk /workspaces", timeout: 30))
+    let row = try #require(String(decoding: df, as: UTF8.self).split(separator: "\n").dropFirst().first)
+    let fields = row.split(whereSeparator: \.isWhitespace)
+    try #require(fields.count >= 4)
+    let free = try #require(Int(fields[3]))
+
+    await state.codespaces.refresh(for: state, force: true)
+
+    let after = try CLIRunner.codespaces(for: pools)
+    #expect(after.first { $0.name == stopped }?.state == "Shutdown")
+    #expect(state.codespaces.agentDisks[stopped] == nil)
+    let usage = try #require(state.agentDiskUsage)
+    #expect(usage.disk.label == AgentDisk.free(free).label)
+    #expect(usage.help.contains("\(running): \(usage.disk.label)"))
+    #expect(usage.help.contains("\(stopped): Stopped"))
+}
+
 @Test @MainActor func agentDiskRefreshIgnoresResultsAfterEditingPools() async throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))

@@ -234,6 +234,15 @@ PULL_LIST_SCREENSHOTS="$PWD/build/screenshots" swift test --filter boardScreensh
 
 Add scenarios to [BoardScreenshotTests.swift](Tests/PullListCoreTests/BoardScreenshotTests.swift) using only public-safe fixtures. Artifacts are retained for 14 days.
 
+To check live disk refresh, use an idle running Codespace and a stopped one. This test uses isolated pools, compares the toolbar reading with `df -Pk /workspaces` over SSH, and checks that the stopped Codespace stays stopped.
+
+```sh
+env -u GH_TOKEN -u GITHUB_TOKEN PULL_LIST_RUNNING_CODESPACE=running-name \
+  PULL_LIST_STOPPED_CODESPACE=stopped-name swift test --filter liveAgentDiskRefresh
+```
+
+To check the native tooltip, use Settings → Codespaces → Refresh with both agent reservations configured. Hover over the disk icon and check that it lists the running Codespace's free space and `Stopped` for the other one.
+
 ### macOS releases
 
 [Release Pull List](.github/workflows/release.yml) tests and publishes the Apple silicon app without local plugins on every push to `main`, including merges. Build `1` was published manually. The release tag and `CFBundleVersion` continue at `2` using the workflow run number plus one. Reruns keep their number. Failed releases leave gaps. macOS gets the corresponding three-part `CFBundleShortVersionString`, for example `3.0.0`.
