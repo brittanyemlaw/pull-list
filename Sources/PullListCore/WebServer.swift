@@ -511,7 +511,10 @@ enum WebPages {
     ul { list-style: none; padding: 0; margin: 0; }
     li { display: grid; grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; column-gap: 10px; row-gap: 6px; padding: 10px 14px 10px 11px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; break-inside: avoid; }
     li.you { border-left-color: var(--accent); background: rgba(130,80,223,.07); }
-    li.dim, li.dim-content > :not(.pillcell) { opacity: .55; }
+    li.dim { opacity: .55; }
+    li.dim-content { --dim: .55; border-bottom-color: color-mix(in srgb, var(--line) 55%, transparent); }
+    li.dim-content.you { border-left-color: color-mix(in srgb, var(--accent) 55%, transparent); background: rgba(130,80,223,calc(.07 * var(--dim))); }
+    li.dim-content > :not(.pillcell, .more) { opacity: var(--dim); }
     .board > li { padding-left: calc(11px + min(var(--depth), 4) * 12px); }
     .board > li[hidden] { display: none; }
     .board .disclosure { display: flex; align-items: center; justify-content: center; gap: 3px; width: 38px; min-height: 38px; padding: 0; margin: 0 -2px; font-size: 13px; color: inherit; background: transparent; border: 0; }
@@ -556,7 +559,7 @@ enum WebPages {
       ul { columns: 2; column-gap: calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0)); }
       li { grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; }
     }
-    a.more { grid-area: more; align-self: start; display: flex; align-items: center; justify-content: center; width: 36px; height: 32px; border-radius: 8px; color: inherit; opacity: .6; text-decoration: none; font-size: 20px; line-height: 1; -webkit-tap-highlight-color: transparent; }
+    a.more { grid-area: more; align-self: start; display: flex; align-items: center; justify-content: center; width: 36px; height: 32px; border-radius: 8px; color: inherit; opacity: calc(.6 * var(--dim, 1)); text-decoration: none; font-size: 20px; line-height: 1; -webkit-tap-highlight-color: transparent; }
     a.more:active { background: var(--line); }
     @container (min-width: 560px) { a.more { align-self: center; } }
     .item { padding: 6px 16px 24px; }
@@ -944,8 +947,10 @@ enum WebPages {
             <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></li>
             """
         }.joined(separator: "\n")
+        // Open tabs replace only the body on refresh, including after an app update.
         return """
-        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="\(AppState.boardRefreshSeconds)"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title>\(style)</head><body>
+        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="\(AppState.boardRefreshSeconds)"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title></head><body>
+        \(style)
         <header><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(autoControl(auto: auto, onAllowed: autoOnAllowed))\(poolHTML(pool))</header>
         <div id="ptr" aria-live="polite"></div>
         \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main><ul class="board">\(items)</ul></main><script src="/app.js"></script></body></html>

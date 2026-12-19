@@ -101,12 +101,15 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
         if let low = state.pullRequests.first(where: { state.annotation(for: $0).priority == .low }) {
             let opacity = try await web.evaluateJavaScript("""
             (() => {
+                const next = new DOMParser().parseFromString(document.documentElement.outerHTML, 'text/html');
+                document.head.querySelectorAll('style').forEach(style => style.remove());
+                document.body.replaceChildren(...next.body.childNodes);
                 const row = document.getElementById('\(WebPages.anchor(low.key))');
                 const effective = el => el ? Number(getComputedStyle(el).opacity) * effective(el.parentElement) : 1;
-                return [effective(row.querySelector('.main')), effective(row.querySelector('.pill'))];
+                return ['.main', '.pill', '.more'].map(selector => effective(row.querySelector(selector)));
             })()
             """)
-            let expected = [0.55, state.boardColorScheme == .classic ? 0.55 : 1.0]
+            let expected = [0.55, state.boardColorScheme == .classic ? 0.55 : 1.0, 0.33]
             #expect(opacity as? [Double] == expected)
         }
         let image = try await web.takeSnapshot(configuration: nil)
