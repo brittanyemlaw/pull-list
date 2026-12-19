@@ -179,13 +179,18 @@ private func reviewItem(_ feedback: Set<String>, head: String = "abc") -> WorkIt
     #expect(threads.map(\.id) == ["old", "new"])
 }
 
-@Test func onlyHumanEditsAfterAnAgentReplyReopenFeedback() async throws {
+@Test(arguments: [
+    #""body":"(copilot): done","author":{"__typename":"User","login":"author"}"#,
+    #""body":"done","author":{"__typename":"Bot","login":"review-bot"}"#,
+    #""body":"done","author":{"__typename":"User","login":"Copilot"}"#,
+])
+func onlyHumanEditsAfterAnAgentReplyReopenFeedback(reply: String) async throws {
     func version(_ edited: String) async throws -> String? {
         let json = """
         {"id":"thread","comments":{"nodes":[
           {"id":"root","createdAt":"2026-12-19T08:00:00Z","lastEditedAt":"\(edited)","author":{"__typename":"User","login":"reviewer"}},
           {"id":"reply","createdAt":"2026-12-19T10:00:00Z","lastEditedAt":"2026-12-19T12:00:00Z",
-           "body":"(copilot): done","author":{"__typename":"User","login":"author"}}]}}
+           \(reply)}]}}
         """
         let thread = try JSONDecoder().decode(GitHubClient.Response.ReviewThreads.Entry.self, from: Data(json.utf8))
         return try await thread.feedbackVersion()

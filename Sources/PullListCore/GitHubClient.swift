@@ -1257,8 +1257,8 @@ enum GitHubClient {
                         page = try await nextComments(after: cursor)
                         entries += page.nodes
                     }
-                    guard let last = entries.last, human(last.author) else { return nil }
-                    let agentReplied = tagged(last)
+                    guard let last = entries.last else { return nil }
+                    let agentReplied = !human(last.author) || tagged(last)
                     var version = agentReplied ? id : "\(id):\(last.id):\(last.lastEditedAt ?? "")"
                     for comment in entries.dropLast() where human(comment.author) && !tagged(comment) {
                         guard let edit = comment.lastEditedAt, !agentReplied || edit > last.createdAt else { continue }
