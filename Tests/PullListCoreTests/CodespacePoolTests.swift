@@ -12,6 +12,54 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
     CLIRunner.Codespace(name: name, displayName: name, repository: repo, state: state, lastUsedAt: nil)
 }
 
+@Test @MainActor func agentDiskRefreshChecksDistinctRunningReservations() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let state = AppState(previewItems: [], previewDefaults: defaults)
+    let settings = state.codespaces
+    try settings.save([pool("*", tests: false), pool("team", tests: false, reservation: .dedicated("one")),
+                       pool("team/api", tests: false, reservation: .dedicated("two")),
+                       pool("other", tests: false, reservation: .dedicated("off"))])
+    let list = [space("one"), space("two"), space("off", state: "Shutdown"), space("unused")]
+    var checks: [String] = []
+    await settings.refresh(for: state, force: false, inventory: { _ in list }) { name in
+        checks.append(name)
+        return name == "one" ? 18 * 1024 * 1024 : 0
+    }
+    #expect(checks.sorted() == ["one", "two"])
+    #expect(state.codespaceUsage == nil)
+    #expect(state.agentDiskUsage?.disk == .free(0))
+    #expect(state.agentDiskUsage?.help.contains("off: Stopped") == true)
+    await settings.refresh(for: state, force: false, inventory: { _ in Issue.record("Not due"); return [] })
+    await settings.refresh(for: state, force: true, inventory: { _ in list }) { name in
+        name == "one" ? 18 * 1024 * 1024 : nil
+    }
+    #expect(state.agentDiskUsage?.disk == .free(18 * 1024 * 1024))
+    #expect(state.agentDiskUsage?.help.contains("two: Check failed") == true)
+    try await settings.discover { _ in [space("new")] }
+    #expect(state.agentDiskUsage?.disk == .unavailable("Not checked"))
+    #expect(settings.agentDisks.isEmpty)
+}
+
+@Test @MainActor func agentDiskRefreshIgnoresResultsAfterEditingPools() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let state = AppState(previewItems: [], previewDefaults: defaults)
+    let settings = state.codespaces
+    let original = try pool("*", tests: false)
+    settings.save([original])
+    await settings.refresh(for: state, force: true, inventory: { _ in [space("one")] }) { _ in
+        settings.save([])
+        settings.save([original])
+        return 123
+    }
+    #expect(settings.agentDisks.isEmpty)
+    try settings.save([pool("*", agents: false)])
+    #expect(state.agentDiskUsage == nil)
+}
+
 @Test func disabledPoolsDoNotDiscoverOrRoute() throws {
     var disabled = try pool("*")
     disabled.enabled = false

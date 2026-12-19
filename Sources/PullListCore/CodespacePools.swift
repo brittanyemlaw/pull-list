@@ -4,11 +4,15 @@ import Observation
 @MainActor
 @Observable
 final class CodespacePools {
+    typealias Inventory = @Sendable ([CodespacePool]) throws -> [CLIRunner.Codespace]
     private static let key = "codespacePools"
     private let defaults: UserDefaults
     private(set) var pools: [CodespacePool] = []
     private(set) var list: [CLIRunner.Codespace] = []
     private(set) var checkedAt: Date?
+    private var refreshedAt: Date?
+    private var revision = 0
+    private(set) var agentDisks: [String: AgentDisk] = [:]
     private(set) var checking = false
     private(set) var snapshots: [String: CodespaceSnapshot] = [:]
     private(set) var error: String?
@@ -63,24 +67,31 @@ final class CodespacePools {
 
     func store(_ updated: [CodespacePool], encoded: Data) {
         defaults.set(encoded, forKey: Self.key)
+        revision += 1
         pools = updated
         list = []
         checkedAt = nil
+        refreshedAt = nil
+        agentDisks = [:]
         snapshots = [:]
         error = nil
     }
 
-    func discover() async throws {
+    func discover(inventory: @escaping Inventory = { try CLIRunner.codespaces(for: $0) }) async throws {
         let requested = pools
+        let version = revision
         guard requested.contains(where: \.enabled) else { return }
         do {
-            let items = try await Task.detached { try CLIRunner.codespaces(for: requested) }.value
-            guard pools == requested else { return }
+            let items = try await Task.detached { try inventory(requested) }.value
+            guard revision == version else { return }
             list = items
+            let running = Set(items.filter(\.available).map(\.name))
+            agentDisks = agentDisks.filter { running.contains($0.key) }
             checkedAt = Date()
             error = nil
         } catch {
-            if pools == requested {
+            if revision == version {
+                agentDisks = [:]
                 self.error = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
             }
             throw error
@@ -97,6 +108,9 @@ final class CodespacePools {
                                        busyTests: busyTests, busyAgents: busyAgents.union(preparing.keys))
         for (id, name) in routing.reservations where name != kept[id] {
             defaults.set(name, forKey: "agentsCodespaceReserved.\(id)")
+        }
+        if !agentDisks.keys.allSatisfy(routing.reservations.values.contains) {
+            agentDisks = agentDisks.filter { routing.reservations.values.contains($0.key) }
         }
         return routing
     }
@@ -119,22 +133,34 @@ final class CodespacePools {
         try await task.value
     }
 
-    func refresh(for state: AppState, force: Bool) async {
+    func refresh(for state: AppState, force: Bool,
+                 inventory: @escaping Inventory = { try CLIRunner.codespaces(for: $0) },
+                 disk: @MainActor (String) async -> Int? = { name in
+                     await Task.detached { CodespaceRunner.freeKiB(in: name) }.value
+                 }) async {
         guard !checking, pools.contains(where: \.enabled),
-              force || checkedAt.map({ Date().timeIntervalSince($0) > 300 }) ?? true else { return }
+              force || refreshedAt.map({ Date().timeIntervalSince($0) > 300 }) ?? true else { return }
         checking = true
         defer { checking = false }
-        let requested = pools
-        do { try await discover() } catch { return } // discover reports the error in Settings.
-        guard requested == pools else { return }
+        let version = revision
+        do { try await discover(inventory: inventory) } catch { return } // discover reports the error in Settings.
+        guard version == revision else { return }
+        refreshedAt = Date()
+        for name in state.codespaceRouting.runningReservations.sorted() {
+            guard state.codespaceRouting.runningReservations.contains(name) else { continue }
+            let free = await disk(name)
+            guard version == revision else { return }
+            guard state.codespaceRouting.runningReservations.contains(name) else { continue }
+            agentDisks[name] = free.map(AgentDisk.free) ?? .failed
+        }
         let routing = state.codespaceRouting
         let available = Set(pools.flatMap { routing.tests(in: $0).filter(\.available).map(\.name) })
         snapshots = snapshots.filter { available.contains($0.key) }
         let known = Set(state.pullRequests.filter { !$0.isIssue }.map { $0.repo.lowercased() })
         for name in available {
-            guard requested == pools else { return }
+            guard version == revision else { return }
             let checkouts = await Task.detached { CLIRunner.checkouts(in: name) }.value
-            guard requested == pools else { return }
+            guard version == revision else { return }
             if let checkouts {
                 snapshots[name] = CodespaceSnapshot(probedAt: Date(), checkouts: checkouts.filter { known.contains($0.repo) })
             } else {
@@ -183,6 +209,31 @@ extension AppState {
         let names = Set(codespaces.pools.flatMap { routing.tests(in: $0).map(\.name) }).union(routing.busyTests)
         guard !names.isEmpty else { return nil }
         return (names.intersection(routing.busy).count, names.count, codespaceTests.values.filter { $0.status == .queued }.count)
+    }
+
+    var agentDiskUsage: (disk: AgentDisk, help: String)? {
+        guard codespaces.pools.contains(where: { $0.enabled && $0.agents }) else { return nil }
+        let routing = codespaceRouting
+        var readings: [AgentDisk] = []
+        var lines = ["Agent disk space on /workspaces"]
+        for name in Set(routing.reservations.values).sorted() {
+            guard let item = routing.list.first(where: { $0.name == name }) else { continue }
+            let reading: AgentDisk
+            if item.available {
+                reading = codespaces.agentDisks[name] ?? .unavailable("Not checked")
+            } else {
+                reading = .unavailable(item.state == "Shutdown" ? "Stopped" : item.state)
+            }
+            readings.append(reading)
+            lines.append("\(name): \(reading.label)")
+        }
+        let lowest = readings.compactMap { reading -> Int? in
+            guard case .free(let kib) = reading else { return nil }
+            return kib
+        }.min()
+        let fallback = readings.isEmpty ? "No reservation" : "Unavailable"
+        let disk = lowest.map(AgentDisk.free) ?? (readings.count == 1 ? readings[0] : .unavailable(fallback))
+        return (disk, lines.joined(separator: "\n"))
     }
 
     func refreshCodespacePool(force: Bool = false) {
