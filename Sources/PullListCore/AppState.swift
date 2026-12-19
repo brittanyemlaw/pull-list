@@ -1697,8 +1697,7 @@ public final class AppState {
 
     func performFromWeb(key: String, action: String) -> Bool {
         guard let pr = pullRequests.first(where: { $0.key == key }),
-              let wanted = Step.Action(rawValue: action),
-              let pill = pill(for: pr), pill.perform == wanted || pill.extras.contains(where: { $0.perform == wanted })
+              let wanted = pill(for: pr)?.webAction(action)
         else { return false }
         if agentRuns[pr.key]?.isActive == true, [.autofix, .plan, .fixTest].contains(wanted) { return false }
         perform(wanted, on: pr)
