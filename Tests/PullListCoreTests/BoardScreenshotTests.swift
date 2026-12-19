@@ -94,12 +94,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
     window.layoutIfNeeded()
-    for _ in 0..<20 {
-        while let next = NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) {
-            NSApp.sendEvent(next)
-        }
-        try await Task.sleep(for: .milliseconds(50))
-    }
+    try await Task.sleep(for: .milliseconds(500))
     // On a narrow board with no test pool the warning is centered on its own row.
     let point = NSPoint(x: host.bounds.midX, y: host.bounds.height - 55)
     let screenPoint = window.convertPoint(toScreen: point)
@@ -111,9 +106,9 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
                                                timestamp: ProcessInfo.processInfo.systemUptime,
                                                windowNumber: window.windowNumber, context: nil,
                                                eventNumber: 0, clickCount: 0, pressure: 0))
-    window.sendEvent(event)
+    NSApp.sendEvent(event)
     for _ in 0..<60 {
-        while let next = NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) {
+        while let next = NSApp.nextEvent(matching: [.mouseEntered, .mouseMoved, .mouseExited], until: .distantPast, inMode: .default, dequeue: true) {
             NSApp.sendEvent(next)
         }
         if NSApp.windows.contains(where: { $0 !== window && $0.isVisible }) { break }
