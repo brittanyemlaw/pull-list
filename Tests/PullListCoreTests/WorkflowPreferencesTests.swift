@@ -168,6 +168,17 @@ private func reviewItem(_ feedback: Set<String>, head: String = "abc") -> WorkIt
     #expect(state.step(for: pr)?.commentLabel == "1 comment")
 }
 
+@Test func reviewThreadsIncludeFeedbackFromLaterPages() async throws {
+    let first = #"{"nodes":[{"id":"old","isResolved":true}],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}"#
+    let page = try JSONDecoder().decode(GitHubClient.Response.ReviewThreads.self, from: Data(first.utf8))
+    let threads = try await page.allEntries(pullRequestID: "pr") { _, variables in
+        #expect(variables["id"] as? String == "pr")
+        #expect(variables["after"] as? String == "next")
+        return Data(#"{"data":{"node":{"reviewThreads":{"nodes":[{"id":"new","isResolved":false}],"pageInfo":{"hasNextPage":false}}}}}"#.utf8)
+    }
+    #expect(threads.map(\.id) == ["old", "new"])
+}
+
 @Test @MainActor func fixhelpAutoTracksRepliesAndEditsInsteadOfCommits() async throws {
     func version(_ id: String, edited: String? = nil) async throws -> String {
         func edit(_ comment: String) -> String {

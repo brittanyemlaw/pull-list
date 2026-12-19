@@ -71,6 +71,18 @@ enum GitHubClient {
     }
     """
 
+    private static let reviewThreadFields = """
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      id isResolved
+      comments(first: 100) {
+        pageInfo { hasNextPage endCursor }
+        totalCount nodes { id lastEditedAt author { login __typename } }
+      }
+      latest: comments(last: 1) { nodes { id lastEditedAt body author { login __typename } } }
+    }
+    """
+
     private static let query = """
     query($q: String!, $first: Int!, $after: String) {
       viewer { login }
@@ -102,14 +114,7 @@ enum GitHubClient {
       reviewRequests(first: 25) {
         nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } } }
       }
-      reviewThreads(first: 50) { nodes {
-        id isResolved
-        comments(first: 100) {
-          pageInfo { hasNextPage endCursor }
-          totalCount nodes { id lastEditedAt author { login __typename } }
-        }
-        latest: comments(last: 1) { nodes { id lastEditedAt body author { login __typename } } }
-      } }
+      reviewThreads(first: 50) { \(reviewThreadFields) }
       reviews(last: 25) {
         nodes { state submittedAt body author { login __typename } }
       }
@@ -193,8 +198,9 @@ enum GitHubClient {
                 }
                 let pending = (node.reviewRequests?.nodes ?? []).map { $0.requestedReviewer?.login }
                 let repo = node.repository?.nameWithOwner ?? ""
+                let threads = try await node.reviewThreads?.allEntries(pullRequestID: id) ?? []
                 var humanFeedback = Set<String>()
-                for thread in node.reviewThreads?.nodes ?? [] {
+                for thread in threads {
                     if let version = try await thread.feedbackVersion() {
                         humanFeedback.insert(version)
                     }
@@ -212,7 +218,7 @@ enum GitHubClient {
                     copilot: CopilotReview.classify(
                         submittedReviews: reviews,
                         pendingReviewers: pending,
-                        threads: (node.reviewThreads?.nodes ?? []).map {
+                        threads: threads.map {
                             (login: $0.comments?.nodes.first?.author?.login, resolved: $0.isResolved ?? false)
                         }
                     ),
@@ -1176,6 +1182,41 @@ enum GitHubClient {
         }
 
         struct ReviewThreads: Decodable {
+            let pageInfo: Search.PageInfo
+
+            func allEntries(
+                pullRequestID: String,
+                request: (String, [String: Any]) async throws -> Data = {
+                    try await graphqlWithRetry($0, variables: $1).data
+                }
+            ) async throws -> [Entry] {
+                let query = """
+                query($id: ID!, $after: String!) {
+                  node(id: $id) { ... on PullRequest {
+                    reviewThreads(first: 50, after: $after) { \(reviewThreadFields) }
+                  } }
+                }
+                """
+                struct Payload: Decodable {
+                    struct DataNode: Decodable { let node: PullRequest }
+                    struct PullRequest: Decodable { let reviewThreads: ReviewThreads }
+                    let data: DataNode
+                }
+                var page = self
+                var entries = nodes
+                var after: String?
+                while page.pageInfo.hasNextPage {
+                    guard !page.nodes.isEmpty, let cursor = page.pageInfo.endCursor, !cursor.isEmpty, cursor != after else {
+                        throw GitHubError(message: "github couldn't load the next page of review threads")
+                    }
+                    after = cursor
+                    let data = try await request(query, ["id": pullRequestID, "after": cursor])
+                    page = try JSONDecoder().decode(Payload.self, from: data).data.node.reviewThreads
+                    entries += page.nodes
+                }
+                return entries
+            }
+
             struct Entry: Decodable {
                 struct Comments: Decodable {
                     struct Comment: Decodable {
