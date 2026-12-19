@@ -87,23 +87,21 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     defer { window.orderOut(nil) }
     let host = NSHostingView(rootView: ContentView(state: state))
     window.contentView = host
+    window.setContentSize(NSSize(width: 610, height: 565))
     window.center()
     window.acceptsMouseMovedEvents = true
     NSApp.setActivationPolicy(.regular)
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
     window.layoutIfNeeded()
-    try await Task.sleep(for: .milliseconds(500))
-    // On a narrow board with no test pool the warning is centered on its own row.
-    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: bitmap)
-    let row = try #require((0..<bitmap.pixelsHigh / 4).first { y in
-        (bitmap.pixelsWide / 2 - 30...bitmap.pixelsWide / 2 + 30).contains { x in
-            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
-            return color.redComponent > 0.9 && color.greenComponent < 0.8 && color.blueComponent < 0.3
+    for _ in 0..<20 {
+        while let next = NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) {
+            NSApp.sendEvent(next)
         }
-    })
-    let point = NSPoint(x: host.bounds.midX, y: host.bounds.height * (1 - CGFloat(row) / CGFloat(bitmap.pixelsHigh)) - 5)
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    // On a narrow board with no test pool the warning is centered on its own row.
+    let point = NSPoint(x: host.bounds.midX, y: host.bounds.height - 55)
     let screenPoint = window.convertPoint(toScreen: point)
     let original = try #require(CGEvent(source: nil)?.location)
     defer { CGWarpMouseCursorPosition(original) }
@@ -122,8 +120,9 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
         try await Task.sleep(for: .milliseconds(50))
     }
     let panels = NSApp.windows.filter { $0 !== window && $0.isVisible }
-    print("Hover", point, NSEvent.mouseLocation, window.isKeyWindow, host.accessibilityHitTest(screenPoint) as Any,
+    print("Hover", point, screenPoint, NSEvent.mouseLocation, window.isKeyWindow, host.accessibilityHitTest(screenPoint) as Any,
           panels, panels.map { $0.contentView?.subviews as Any })
+    print("Indicator", state.agentDiskUsage as Any, host.accessibilityChildren() as Any, host.trackingAreas)
     let help = panels.compactMap(\.contentView).flatMap { tooltipText(in: $0) }.joined(separator: "\n")
     #expect(help.components(separatedBy: "\n") == [
         "Agent disk space on /workspaces", "alpha: 8 GiB free", "beta: 18 GiB free",
