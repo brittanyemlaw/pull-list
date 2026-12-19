@@ -231,7 +231,7 @@ gh run download "$run" -n "base-$base" -D "$out/before"
 gh run download "$run" -n "head-$head" -D "$out/after"
 ```
 
-Compare matching PNGs side by side. Check `board-*.png` for the native macOS board at narrow and wide widths in light and dark mode, and `web-390.png` and `web-1180.png` for phone and desktop browser layouts. Check both even if one should stay unchanged. The web screenshots use the real board HTML and assets in WebKit, not a live server. They don't exercise pairing or actions.
+Compare matching PNGs side by side. Classic keeps the original filenames. Interaction Based adds an `interaction-based-` prefix. Check `board-*.png` for the native macOS board at narrow and wide widths in light and dark mode, and `web-390.png` and `web-1180.png` for phone and desktop browser layouts. Check both even if one should stay unchanged. The web screenshots use the real board HTML and assets in WebKit, not a live server. They don't exercise pairing or actions.
 
 **When building a PR**, add focused coverage for changed behavior the board fixtures don't exercise. For example, a test of repository suggestions should open New Issue on a filtered board, select a suggestion, replace it with an unlisted repository, and check that an empty board has no suggestions. A ranking test alone doesn't verify those steps, and a board screenshot doesn't verify a sheet it never opens. If the hosted suite can't exercise the interaction, give exact manual verification steps rather than claiming it's covered.
 

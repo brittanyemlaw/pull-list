@@ -65,7 +65,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     for (board, name) in [(state, ""), (agents, "agents-")] {
         for scheme in [BoardColorScheme.interactionBased, .classic] {
             board.boardColorScheme = scheme
-            let prefix = name + (scheme == .classic ? "classic-" : "")
+            let prefix = (scheme == .interactionBased ? "interaction-based-" : "") + name
             try await captureWebBoard(board, in: directory, prefix: prefix)
             try await captureMacBoard(board, in: directory, prefix: prefix)
         }
