@@ -28,6 +28,9 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
     let directory = URL(fileURLWithPath: path, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     _ = NSApplication.shared
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
     let state = AppState(previewItems: [
         item(40, "Make offline maps available on the trail", .none, .none, issue: true),
         item(41, "Keep downloaded regions when the cache fills up", .failure, .none, parent: "40", draft: true),
@@ -35,10 +38,18 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
         item(43, "Filter saved routes by difficulty", .pending, .reviewRequired),
         item(44, "Use metric distances in route summaries", .success, .reviewRequired),
         item(45, "Add a keyboard shortcut to recenter the map", .success, .none, draft: true),
-    ])
+    ], previewDefaults: defaults)
 
     try await captureWebBoard(state, in: directory)
     try await captureMacBoard(state, in: directory)
+    let pool = CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: "*")),
+                             source: .repository("sample/dev"), tests: true, agents: true, reservation: .automatic)
+    state.codespaces.save([pool])
+    await state.codespaces.refresh(for: state, force: true, inventory: { _ in
+        [.init(name: "agents", displayName: "Agents", repository: "sample/dev", state: "Available", lastUsedAt: nil),
+         .init(name: "tests", displayName: "Tests", repository: "sample/dev", state: "Shutdown", lastUsedAt: nil)]
+    }, disk: { _ in 8 * 1024 * 1024 })
+    try await captureMacBoard(state, in: directory, prefix: "board-low")
 }
 
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL) async throws {
@@ -73,7 +84,7 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
     }
 }
 
-@MainActor private func captureMacBoard(_ state: AppState, in directory: URL) async throws {
+@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, prefix: String = "board") async throws {
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
             let frame = NSRect(x: 0, y: 0, width: width, height: height)
@@ -95,7 +106,7 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
             let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
             let png = try #require(bitmap.representation(using: .png, properties: [:]))
-            try png.write(to: directory.appendingPathComponent("board-\(size)-\(theme).png"))
+            try png.write(to: directory.appendingPathComponent("\(prefix)-\(size)-\(theme).png"))
         }
     }
 }

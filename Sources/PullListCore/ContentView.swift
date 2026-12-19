@@ -76,10 +76,14 @@ struct ContentView: View {
 
             Spacer()
 
-            if let usage = state.codespaceUsage {
-                Label("\(usage.inUse)/\(usage.total) codespaces" + (usage.queued > 0 ? " · \(usage.queued) queued" : ""), systemImage: "shippingbox")
-                    .font(.caption)
-                    .foregroundStyle(usage.inUse == usage.total ? .orange : .secondary)
+            if let usage = state.agentDiskUsage {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { codespaceStatus(usage, compact: false) }
+                    VStack(alignment: .leading, spacing: 2) { codespaceStatus(usage, compact: true) }
+                }
+                .font(.caption)
+            } else if let usage = state.codespaceUsage {
+                testUsage(usage, compact: false)
             }
 
             if let refreshed = state.lastRefreshed {
@@ -140,6 +144,22 @@ struct ContentView: View {
             .keyboardShortcut("r")
         }
         .padding(12)
+    }
+
+    @ViewBuilder
+    private func codespaceStatus(_ usage: (disk: AgentDisk, help: String), compact: Bool) -> some View {
+        if let tests = state.codespaceUsage { testUsage(tests, compact: compact) }
+        Label(usage.disk.label, systemImage: "internaldrive")
+            .foregroundStyle(usage.disk.isLow ? .orange : .secondary)
+            .help(usage.help)
+            .accessibilityLabel(usage.help)
+    }
+
+    private func testUsage(_ usage: (inUse: Int, total: Int, queued: Int), compact: Bool) -> some View {
+        let count = "\(usage.inUse)/\(usage.total)" + (compact ? "" : " codespaces")
+        return Label(count + (usage.queued > 0 ? " · \(usage.queued) queued" : ""), systemImage: "shippingbox")
+            .font(.caption)
+            .foregroundStyle(usage.inUse == usage.total ? .orange : .secondary)
     }
 
     @ViewBuilder
