@@ -19,6 +19,10 @@ public final class AppState {
     var sortMode: SortMode = .custom {
         didSet { UserDefaults.standard.set(sortMode.rawValue, forKey: "sortMode") }
     }
+    var boardColorScheme: BoardColorScheme = .interactionBased {
+        didSet { boardDefaults?.set(boardColorScheme.rawValue, forKey: BoardColorScheme.key) }
+    }
+    private let boardDefaults: UserDefaults?
     public var redacted = false {
         didSet { UserDefaults.standard.set(redacted, forKey: "redacted") }
     }
@@ -79,7 +83,9 @@ public final class AppState {
     private let cacheURL: URL
     private let lanesURL: URL
 
-    init(previewItems: [WorkItem]? = nil, previewDefaults: UserDefaults = .standard) {
+    init(previewItems: [WorkItem]? = nil, previewDefaults: UserDefaults? = nil) {
+        boardDefaults = previewItems == nil ? .standard : previewDefaults
+        if let defaults = boardDefaults { boardColorScheme = .load(from: defaults) }
         let base = previewItems == nil ? Storage.directory
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         isPreview = previewItems != nil
@@ -94,7 +100,7 @@ public final class AppState {
             rolloutAccount = "preview"
             signedIn = true
             workflow = WorkflowPreferences()
-            codespaces = CodespacePools(defaults: previewDefaults, loadSaved: false)
+            codespaces = CodespacePools(defaults: previewDefaults ?? .standard, loadSaved: false)
             pullRequests = previewItems
             return
         }
@@ -672,6 +678,7 @@ public final class AppState {
         updateRun(key) {
             $0.rolloutAccount = rolloutAccount ?? pendingAccount
             $0.buildTaskURL = nil
+            $0.buildTaskState = nil
             $0.buildProgress = nil
             $0.buildOnMac = nil
             $0.buildInApp = nil
@@ -730,7 +737,10 @@ public final class AppState {
         case .success(let task):
             updateRun(key) {
                 $0.buildTaskURL = task.html_url
-                if kind == .build { $0.buildTaskID = task.id }
+                if kind == .build {
+                    $0.buildTaskID = task.id
+                    $0.buildTaskState = task.state
+                }
             }
             pollAgents()
         case .failure(let error):
@@ -793,7 +803,9 @@ public final class AppState {
         updateRun(pr.key) {
             $0.buildTaskURL = nil
             $0.buildTaskID = nil
+            $0.buildTaskState = nil
             $0.buildResultPath = nil
+            $0.buildProgress = nil
             $0.buildStartedAt = nil
             $0.buildError = nil
             $0.buildInApp = nil
@@ -908,9 +920,7 @@ public final class AppState {
                 let task = try await AgentClient.start(repo: pr.repo, prompt: prompt, head: head, base: base, model: model)
                 updateRun(key) {
                     $0.phase = .running
-                    $0.taskID = task.id
-                    $0.taskURL = task.html_url
-                    $0.progress = "\(($0.kind ?? .autofix).label) queued"
+                    $0.updateCloudTask(task)
                 }
                 pollAgents()
             } catch {
@@ -1537,7 +1547,7 @@ public final class AppState {
         if changed { agentStore.save(agentRuns) }
     }
 
-    func finishBuild(key: String, message: String, failure: String? = nil) {
+    func finishBuild(key: String, message: String, failure: String? = nil, taskURL: String? = nil) {
         guard let run = agentRuns[key] else { return }
         let pulls = run.path == .build && failure == nil ? AgentPrompt.buildPulls(message) : []
         let link = pulls.first?.url ?? message.firstMatch(of: /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/).map { String($0.0) }
@@ -1548,8 +1558,10 @@ public final class AppState {
         updateRun(key) {
             $0.buildCLIBase = nil
             $0.buildTaskID = nil
+            $0.buildTaskState = nil
             $0.buildResultPath = nil
             $0.buildProgress = nil
+            if let taskURL { $0.buildTaskURL = taskURL }
             if failure == nil, let link { $0.buildTaskURL = link }
             $0.buildError = failure ?? (link == nil ? "the build didn't report a pull request" : nil)
         }
@@ -1564,26 +1576,43 @@ public final class AppState {
         }
         guard let id = run.buildTaskID else { return }
         let session = pendingAccount
+        var pendingReport: AgentClient.AgentTask?
         do {
             let result = try await task(run.repo, id)
             guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
-            if let url = result.html_url, url != run.buildTaskURL { updateRun(key) { $0.buildTaskURL = url } }
-            guard AgentClient.terminal.contains(result.state) else { return }
+            if !AgentClient.terminal.contains(result.state) {
+                let url = result.html_url ?? run.buildTaskURL
+                if url != run.buildTaskURL || result.state != run.buildTaskState || run.buildProgress != nil {
+                    updateRun(key) {
+                        $0.buildTaskURL = url
+                        $0.buildTaskState = result.state
+                        $0.buildProgress = nil
+                    }
+                }
+                return
+            }
             if ["failed", "timed_out", "cancelled"].contains(result.state) {
-                finishBuild(key: key, message: "", failure: "the build \(result.state)")
+                finishBuild(key: key, message: "", failure: "the build \(result.state)", taskURL: result.html_url)
                 return
             }
             guard let buildSession = result.sessions?.max(by: { ($0.created_at ?? "") < ($1.created_at ?? "") }) else {
-                finishBuild(key: key, message: "", failure: "the build finished without a session")
+                finishBuild(key: key, message: "", failure: "the build finished without a session", taskURL: result.html_url)
                 return
             }
+            pendingReport = result
             let message = try await reply(buildSession.id)
             guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
-            finishBuild(key: key, message: message ?? "")
+            finishBuild(key: key, message: message ?? "", taskURL: result.html_url)
         } catch {
             guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
             if error is SignedOut { return signOut() }
-            updateRun(key) { $0.buildProgress = "couldn't check build: \(GitHubClient.friendlyMessage(error))" }
+            updateRun(key) {
+                if let pendingReport {
+                    $0.buildTaskState = pendingReport.state
+                    if let url = pendingReport.html_url { $0.buildTaskURL = url }
+                }
+                $0.buildProgress = "couldn't check build: \(GitHubClient.friendlyMessage(error))"
+            }
         }
     }
 
@@ -1674,7 +1703,8 @@ public final class AppState {
         LocalPlan.cleanUp(path)
     }
 
-    private func checkAgent(key: String, run: AgentRun) async {
+    func checkAgent(key: String, run: AgentRun,
+                    task: (String, String) async throws -> AgentClient.AgentTask = AgentClient.task) async {
         if let path = run.resultPath {
             checkLocalPlan(key: key, path: path)
             return
@@ -1686,30 +1716,16 @@ public final class AppState {
         guard let taskID = run.taskID else { return }
         let sessionKey = pendingAccount
         do {
-            let task = try await AgentClient.task(repo: run.repo, id: taskID)
+            let task = try await task(run.repo, taskID)
             guard sessionKey == pendingAccount, agentRuns[key]?.taskID == taskID else { return }
-            let session = task.sessions?.max { ($0.created_at ?? "") < ($1.created_at ?? "") }
-            let finished = AgentClient.terminal.contains(task.state)
-            updateRun(key) {
-                $0.sessionID = session?.id ?? $0.sessionID
-                $0.taskURL = task.html_url ?? $0.taskURL
-            }
-            guard let sessionID = session?.id ?? run.sessionID else { return }
+            updateRun(key) { $0.updateCloudTask(task) }
+            guard let sessionID = agentRuns[key]?.sessionID else { return }
 
-            if !finished {
-                if task.state == "queued" {
-                    updateRun(key) { $0.progress = "\(($0.kind ?? .autofix).label) queued" }
-                    return
-                }
+            if !AgentClient.terminal.contains(task.state) {
+                if task.state == "queued" { return }
                 let message = try? await AgentClient.latestMessage(session: sessionID, wantContent: false, limit: 12)
                 guard sessionKey == pendingAccount, agentRuns[key]?.taskID == taskID else { return }
-                updateRun(key) { run in
-                    if let intent = message?.intent {
-                        run.progress = intent
-                    } else if run.progress == nil || run.progress?.hasSuffix("queued") == true || run.progress?.hasSuffix("starting") == true {
-                        run.progress = "\((run.kind ?? .autofix).label) running"
-                    }
-                }
+                if let intent = message?.intent { updateRun(key) { $0.progress = intent } }
                 return
             }
 
@@ -1994,6 +2010,7 @@ public final class AppState {
         WebServer.shared.stop()
         workflow = settings.workflow
         redacted = settings.redacted
+        boardColorScheme = settings.boardColorScheme ?? .interactionBased
         sortMode = settings.sortMode
         disabledPlugins = Set(settings.disabledPlugins)
         testsDisabledRepos = Set(settings.testsDisabledRepos.map { $0.lowercased() })

@@ -132,7 +132,7 @@ struct RolloutTests {
         original.buildTaskID = "old"
         var replacement = run()
         replacement.buildTaskID = "new"
-        replacement.buildProgress = "running"
+        replacement.buildTaskState = "running"
         state.agentRuns[issue] = original
         await state.checkBuild(key: issue, run: original, task: { _, _ in
             state.agentRuns[issue] = replacement
@@ -141,7 +141,7 @@ struct RolloutTests {
         #expect(state.agentRuns[issue] == replacement)
 
         await state.checkBuild(key: issue, run: replacement, task: { _, id in
-            .init(id: id, html_url: nil, state: "completed",
+            .init(id: id, html_url: "https://github.com/task", state: "completed",
                   sessions: [.init(id: "session", state: "completed", created_at: nil)])
         }, reply: { _ in
             state.signedIn = false

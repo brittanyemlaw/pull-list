@@ -189,6 +189,7 @@ struct AgentRun: Codable, Hashable, Sendable {
     var phase: Phase
     var kind: AgentKind?
     var taskID: String?
+    var taskState: String?
     var taskURL: String?
     var sessionID: String?
     var repo: String
@@ -214,6 +215,7 @@ struct AgentRun: Codable, Hashable, Sendable {
     var buildCLIBase: String?
     var buildResultPath: String?
     var buildTaskID: String?
+    var buildTaskState: String?
     var rolloutAccount: String?
     /// Why a run meant for the codespace ran somewhere else.
     var locationNote: String?
@@ -232,6 +234,16 @@ struct AgentRun: Codable, Hashable, Sendable {
     var bodyNote: String?
     var resolvedThreads: Int?
     var resolveNote: String?
+
+    mutating func updateCloudTask(_ task: AgentClient.AgentTask) {
+        taskID = task.id
+        taskURL = task.html_url ?? taskURL
+        sessionID = task.sessions?.max { ($0.created_at ?? "") < ($1.created_at ?? "") }?.id ?? sessionID
+        if taskState != task.state || progress == nil || progress?.hasPrefix("couldn't check progress:") == true {
+            progress = "\((kind ?? .autofix).label) \(task.state)"
+        }
+        taskState = task.state
+    }
 
     var document: PlanDocument? { planState.flatMap(PlanDocument.init(json:)) }
 
