@@ -82,10 +82,6 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
         name == "failed" ? nil : (name == "alpha" ? 8 : 18) * 1024 * 1024
     })
 
-    try hoverDiskIndicator(state)
-}
-
-@MainActor private func hoverDiskIndicator(_ state: AppState) throws {
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 610, height: 565),
                           styleMask: .titled, backing: .buffered, defer: false)
     defer { window.orderOut(nil) }
@@ -94,38 +90,33 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     window.setContentSize(NSSize(width: 610, height: 565))
     window.center()
     window.acceptsMouseMovedEvents = true
-    NSApp.setActivationPolicy(.regular)
+    NSApp.setActivationPolicy(.accessory)
+    NSApp.activate(ignoringOtherApps: true)
+    let session = NSApp.beginModalSession(for: window)
+    defer { NSApp.endModalSession(session) }
+    for _ in 0..<20 {
+        NSApp.runModalSession(session)
+        try await Task.sleep(for: .milliseconds(50))
+    }
     let original = try #require(CGEvent(source: nil)?.location)
     defer { CGWarpMouseCursorPosition(original) }
     let screenHeight = try #require(NSScreen.screens.first).frame.maxY
-    Timer.scheduledTimer(withTimeInterval: 0.1, repeats: false) { _ in
-        MainActor.assumeIsolated {
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
-        }
+    // With no test pool the warning is centered on the narrow board's second row.
+    let point = NSPoint(x: host.bounds.midX, y: host.bounds.height - 55)
+    let target = window.convertPoint(toScreen: point)
+    try #require(CGWarpMouseCursorPosition(CGPoint(x: target.x, y: screenHeight - target.y)) == .success)
+    let move = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                                              timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil,
+                                              eventNumber: 0, clickCount: 0, pressure: 0))
+    NSApp.postEvent(move, atStart: false)
+    for _ in 0..<60 {
+        NSApp.runModalSession(session)
+        if NSApp.windows.contains(where: { $0 !== window && $0.isVisible }) { break }
+        try await Task.sleep(for: .milliseconds(50))
     }
-    Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { _ in
-        MainActor.assumeIsolated {
-            // With no test pool the warning is centered on the narrow board's second row.
-            let point = window.convertPoint(toScreen: NSPoint(x: host.bounds.midX, y: host.bounds.height - 55))
-            let target = CGPoint(x: point.x, y: screenHeight - point.y)
-            CGWarpMouseCursorPosition(target)
-            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: target,
-                    mouseButton: .left)?.postToPid(ProcessInfo.processInfo.processIdentifier)
-        }
-    }
-    Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { _ in
-        MainActor.assumeIsolated {
-            NSApp.stop(nil)
-            if let event = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
-                                             timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) {
-                NSApp.postEvent(event, atStart: true)
-            }
-        }
-    }
-    NSApp.run()
     let panels = NSApp.windows.filter { $0 !== window && $0.isVisible }
-    print("Hover", NSEvent.mouseLocation, window.isKeyWindow, panels, panels.map { $0.contentView?.subviews as Any })
+    print("Hover", NSEvent.mouseLocation, window.isKeyWindow, panels, panels.map { $0.contentView?.subviews as Any }, host.accessibilityHitTest(target) as Any)
     let help = panels.compactMap(\.contentView).flatMap { tooltipText(in: $0) }.joined(separator: "\n")
     #expect(help.components(separatedBy: "\n") == [
         "Agent disk space on /workspaces", "alpha: 8 GiB free", "beta: 18 GiB free",
