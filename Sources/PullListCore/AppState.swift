@@ -68,7 +68,7 @@ public final class AppState {
     private let cacheURL: URL
     private let lanesURL: URL
 
-    init(previewItems: [WorkItem]? = nil) {
+    init(previewItems: [WorkItem]? = nil, previewDefaults: UserDefaults = .standard) {
         let base = previewItems == nil ? Storage.directory
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         isPreview = previewItems != nil
@@ -80,7 +80,7 @@ public final class AppState {
         if let previewItems {
             signedIn = true
             workflow = WorkflowPreferences()
-            codespaces = CodespacePools(loadSaved: false)
+            codespaces = CodespacePools(defaults: previewDefaults, loadSaved: false)
             pullRequests = previewItems
             return
         }
