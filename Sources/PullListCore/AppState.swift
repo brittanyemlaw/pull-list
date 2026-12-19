@@ -676,22 +676,33 @@ public final class AppState {
         case .cloud:
             break
         }
+        let startedAt = Date()
         updateRun(key) {
-            $0.buildStartedAt = Date()
+            $0.buildStartedAt = startedAt
             $0.buildError = nil
         }
         Task {
+            let result: Result<AgentClient.AgentTask, Error>
             do {
-                let task = try await AgentClient.start(repo: pr.repo, prompt: prompt, head: nil, base: base, model: model, createPullRequest: true)
-                guard agentRuns[key]?.buildStartedAt != nil else { return }
-                updateRun(key) {
-                    $0.buildTaskURL = task.html_url
-                    if kind == .build { $0.buildTaskID = task.id }
-                }
-                pollAgents()
+                result = .success(try await AgentClient.start(repo: pr.repo, prompt: prompt, head: nil, base: base, model: model, createPullRequest: true))
             } catch {
-                updateRun(key) { $0.buildError = GitHubClient.friendlyMessage(error) }
+                result = .failure(error)
             }
+            finishCloudLaunch(key: key, startedAt: startedAt, kind: kind, result: result)
+        }
+    }
+
+    func finishCloudLaunch(key: String, startedAt: Date, kind: AgentKind, result: Result<AgentClient.AgentTask, Error>) {
+        guard agentRuns[key]?.buildStartedAt == startedAt else { return }
+        switch result {
+        case .success(let task):
+            updateRun(key) {
+                $0.buildTaskURL = task.html_url
+                if kind == .build { $0.buildTaskID = task.id }
+            }
+            pollAgents()
+        case .failure(let error):
+            updateRun(key) { $0.buildError = GitHubClient.friendlyMessage(error) }
         }
     }
 

@@ -74,6 +74,22 @@ struct RolloutTests {
         #expect(state.annotations["team/docs#7"] == nil)
     }
 
+    @Test func clearedCloudLaunchCannotReplaceOrFailRestartedBuild() {
+        let state = AppState(previewItems: [])
+        let original = Date()
+        var replacement = run()
+        replacement.buildStartedAt = original.addingTimeInterval(1)
+        replacement.buildTaskID = "new"
+        replacement.buildTaskURL = "https://github.com/new"
+        state.agentRuns[issue] = replacement
+
+        let old = AgentClient.AgentTask(id: "old", html_url: "https://github.com/old", state: "queued", sessions: [])
+        state.finishCloudLaunch(key: issue, startedAt: original, kind: .build, result: .success(old))
+        #expect(state.agentRuns[issue] == replacement)
+        state.finishCloudLaunch(key: issue, startedAt: original, kind: .build, result: .failure(URLError(.timedOut)))
+        #expect(state.agentRuns[issue] == replacement)
+    }
+
     @Test func appFileAndCloudSession() async throws {
         let state = AppState(previewItems: [])
         var app = run()
