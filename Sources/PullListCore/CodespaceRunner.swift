@@ -18,8 +18,9 @@ enum CodespaceRunner {
     }
 
     /// Starts a stopped codespace and waits up to 5 minutes for it to be ready.
-    static func ensureStarted(_ codespace: CLIRunner.Codespace) throws {
-        if codespace.available { return }
+    @discardableResult
+    static func ensureStarted(_ codespace: CLIRunner.Codespace) throws -> Bool {
+        if codespace.available { return false }
         let label = codespace.displayName.isEmpty ? codespace.name : codespace.displayName
         let endpoint = "user/codespaces/\(codespace.name)"
         func currentState() -> String? {
@@ -28,16 +29,23 @@ enum CodespaceRunner {
             }
         }
         let state = currentState() ?? codespace.state
-        if state == "Available" { return }
-        if state != "Starting", CLIRunner.shell("gh api -X POST \(endpoint)/start", timeout: 60) == nil {
+        if state == "Available" { return false }
+        let started = state != "Starting"
+        if started, CLIRunner.shell("gh api -X POST \(endpoint)/start", timeout: 60) == nil {
             throw CLIRunner.Failure(message: "Couldn't start \(label) (\(state)). Check its status on GitHub.")
         }
         let deadline = Date().addingTimeInterval(300)
         while Date() < deadline {
             Thread.sleep(forTimeInterval: 10)
-            if currentState() == "Available" { return }
+            if currentState() == "Available" { return started }
         }
         throw CLIRunner.Failure(message: "\(label) didn't start within 5 minutes. Retry once it's running.")
+    }
+
+    static func stopAfterFailedTestSetup(_ codespace: String) throws {
+        guard CLIRunner.shell("gh api -X POST user/codespaces/\(codespace)/stop", timeout: 60) != nil else {
+            throw CLIRunner.Failure(message: "Couldn't stop \(codespace) after test setup failed. Check its status on GitHub.")
+        }
     }
 
     /// A git credential helper that hands git the codespace's own token whenever it's needed, including lazy blob fetches while the agent reads files. The token isn't stored.

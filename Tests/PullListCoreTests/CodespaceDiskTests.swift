@@ -63,13 +63,52 @@ import Testing
     #expect(try fixture.git("-C", fixture.legacyClone.path, "rev-parse", branch) == head)
 }
 
+@Test func testerDiskCleanupReclaimsAnIdleWorktreeFromThePrimaryCloneOnlyWhenLow() throws {
+    let fixture = try DiskFixture()
+    defer { fixture.cleanUp() }
+    let test = try fixture.testWorktree()
+    let agent = try fixture.worktree("plan")
+    try Data("build output".utf8).write(to: test.appendingPathComponent("ignored"))
+
+    #expect(try fixture.check(free: 200, forTests: true) == "ready")
+    #expect(try fixture.check(free: 0) == "low 0")
+    #expect(FileManager.default.fileExists(atPath: test.path))
+    #expect(!FileManager.default.fileExists(atPath: agent.path))
+    let otherAgent = try fixture.worktree("autofix")
+
+    #expect(try fixture.check(free: 0, enoughAfterRemoving: test, forTests: true) == "ready")
+    #expect(!FileManager.default.fileExists(atPath: test.deletingLastPathComponent().path))
+    #expect(!(try fixture.git("-C", fixture.origin.path, "worktree", "list", "--porcelain")).contains(test.path))
+    #expect(FileManager.default.fileExists(atPath: otherAgent.path))
+    #expect(FileManager.default.fileExists(atPath: fixture.origin.appendingPathComponent("tracked").path))
+}
+
+@Test func testerDiskCleanupKeepsActiveRecentLockedAndUnregisteredCheckouts() throws {
+    let fixture = try DiskFixture()
+    defer { fixture.cleanUp() }
+    let active = try fixture.testWorktree()
+    let recent = try fixture.testWorktree(old: false)
+    let locked = try fixture.testWorktree()
+    try fixture.git("-C", fixture.origin.path, "worktree", "lock", locked.path)
+    let outsideRun = try fixture.testWorktree(run: "manual")
+    let independent = fixture.root.appendingPathComponent("tests/\(UUID().uuidString)/clone")
+    try FileManager.default.createDirectory(at: independent.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try fixture.git("clone", "-q", fixture.origin.path, independent.path)
+    try fixture.process(cwd: active.appendingPathComponent("tmp"), arguments: ["ruby"])
+
+    #expect(try fixture.check(free: 0, forTests: true) == "low 0")
+    for preserved in [active, recent, locked, outsideRun, independent] {
+        #expect(FileManager.default.fileExists(atPath: preserved.path))
+    }
+}
+
 private struct DiskFixture {
     let workspace: URL
     var root: URL { workspace.appendingPathComponent(".pull-list") }
     var clone: URL { root.appendingPathComponent("clones/team/project") }
     var legacy: URL { workspace.appendingPathComponent("pull-list") }
     var legacyClone: URL { legacy.appendingPathComponent("clones/team-project") }
-    private var origin: URL { workspace.appendingPathComponent("origin") }
+    var origin: URL { workspace.appendingPathComponent("origin") }
     private var bin: URL { workspace.appendingPathComponent("bin") }
     private var proc: URL { workspace.appendingPathComponent("proc") }
 
@@ -120,6 +159,14 @@ private struct DiskFixture {
         try Data(arguments.map { $0 + "\0" }.joined().utf8).write(to: entry.appendingPathComponent("cmdline"))
     }
 
+    func testWorktree(run: String = UUID().uuidString, old: Bool = true) throws -> URL {
+        let tree = root.appendingPathComponent("tests/\(run)/base")
+        try FileManager.default.createDirectory(at: tree.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try git("-C", origin.path, "worktree", "add", "-q", "--detach", tree.path, "HEAD")
+        if old { try age(tree) }
+        return tree
+    }
+
     func legacyBuild() throws -> URL {
         let tree = legacy.appendingPathComponent("worktrees/build/pull-list-team-project-1730000000/team-project")
         try FileManager.default.createDirectory(at: tree.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -142,8 +189,8 @@ private struct DiskFixture {
         try run("/usr/bin/git", arguments)
     }
 
-    func check(free: Int, enoughAfterRemoving tree: URL? = nil) throws -> String {
-        try run("/bin/bash", ["-c", CodespaceRunner.diskSpaceScript, "disk-test", root.path, "200", proc.path],
+    func check(free: Int, enoughAfterRemoving tree: URL? = nil, forTests: Bool = false) throws -> String {
+        try run("/bin/bash", ["-c", CodespaceRunner.diskSpaceScript, "disk-test", root.path, "200", proc.path, forTests ? "tests" : "agents"],
                 extraEnvironment: ["FREE_KIB": String(free), "RECLAIMED_TREE": tree?.path ?? ""])
     }
 

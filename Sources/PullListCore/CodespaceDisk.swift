@@ -1,9 +1,9 @@
 extension CodespaceRunner {
     private static let minimumFreeGiB = 10
 
-    static func ensureDiskSpace(in codespace: String) throws {
+    static func ensureDiskSpace(in codespace: String, forTests: Bool = false) throws {
         let minimumFreeKiB = minimumFreeGiB * 1024 * 1024
-        let script = "set -- \(root) \(minimumFreeKiB)\n" + diskSpaceScript
+        let script = "set -- \(root) \(minimumFreeKiB) /proc \(forTests ? "tests" : "agents")\n" + diskSpaceScript
         let fields = ssh(codespace, script, timeout: 1800).map {
             String(decoding: $0, as: UTF8.self).split(whereSeparator: \.isWhitespace)
         }
@@ -12,10 +12,11 @@ extension CodespaceRunner {
               let free = Int(fields[1]), free >= 0 else {
             throw CLIRunner.Failure(message: "Couldn't check free disk space in \(codespace). Verify SSH in Settings > Codespaces.")
         }
-        throw CLIRunner.Failure(message: "\(codespace) has only \(free / 1024) MiB free in /workspaces (needs \(minimumFreeGiB) GiB) after removing every idle Pull List worktree. Free space or use another Codespace.")
+        let worktrees = forTests ? "Pull List test worktrees" : "Pull List agent worktrees"
+        throw CLIRunner.Failure(message: "\(codespace) has only \(free / 1024) MiB free in /workspaces (needs \(minimumFreeGiB) GiB) after cleanup of idle \(worktrees). Free space or use another Codespace.")
     }
 
-    /// Below the minimum, removes every Pull List worktree that no process is using, including local changes. Branches stay in their clones.
+    /// Below the minimum, reclaims idle worktrees for the launching role, including local changes. Branches stay in their clones.
     static let diskSpaceScript = #"""
     export LC_ALL=C GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1
     shopt -s nullglob
@@ -23,6 +24,7 @@ extension CodespaceRunner {
     legacy="${root%/*}/pull-list"
     minimum_free=$2
     proc=${3:-/proc}
+    role=${4:-agents}
 
     free_kib() {
       local free
@@ -54,26 +56,45 @@ extension CodespaceRunner {
     }
 
     reclaim() {
-      local storage=$1 tree=$2 common
+      local storage=$1 tree=$2 common admin
       [[ -f "$tree/.git" && ! -L "$tree/.git" ]] || return 1
       [[ $(cd -P -- "$tree" && pwd -P) == "$tree" ]] || return 1
       used "$tree" && return 1
       # Leave a launch time to start its agent after preparing the checkout.
       [[ -n $(find "$tree/.git" -mmin +10 -print) ]] || return 1
       common=$(git -C "$tree" rev-parse --path-format=absolute --git-common-dir) || return 1
-      case "$common" in "$storage"/clones/*/.git) ;; *) return 1;; esac
       [[ $(cd -P -- "$common" && pwd -P) == "$common" ]] || return 1
+      if [[ $role == tests ]]; then
+        admin=$(git -C "$tree" rev-parse --absolute-git-dir) || return 1
+        [[ ${admin%/*} == "$common/worktrees" && $(cd -P -- "$admin" && pwd -P) == "$admin" &&
+           -f "$admin/gitdir" && ! -L "$admin/gitdir" &&
+           $(cat "$admin/gitdir") == "$tree/.git" ]] || return 1
+        git --git-dir="$common" worktree remove --force -- "$tree" >/dev/null 2>&1
+        return
+      fi
+      case "$common" in "$storage"/clones/*/.git) ;; *) return 1;; esac
       git --git-dir="$common" worktree remove --force --force -- "$tree" 2>/dev/null && return 0
       rm -rf -- "$tree" && git --git-dir="$common" worktree prune
     }
 
-    for storage in "$legacy" "$root"; do
-      for tree in "$storage"/worktrees/{build,plan}/*/* "$storage"/worktrees/{plan,autofix,chat}/*; do
-        if reclaim "$storage" "$tree"; then
-          rmdir -- "${tree%/*}" 2>/dev/null
-        fi
+    if [[ $role == tests ]]; then
+      for run in "$root"/tests/*; do
+        [[ ${run##*/} =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]] || continue
+        for tree in "$run"/*; do
+          if reclaim "$root" "$tree"; then
+            rmdir -- "$run" 2>/dev/null
+          fi
+        done
       done
-    done
+    else
+      for storage in "$legacy" "$root"; do
+        for tree in "$storage"/worktrees/{build,plan}/*/* "$storage"/worktrees/{plan,autofix,chat}/*; do
+          if reclaim "$storage" "$tree"; then
+            rmdir -- "${tree%/*}" 2>/dev/null
+          fi
+        done
+      done
+    fi
 
     free=$(free_kib) || exit 1
     if (( free >= minimum_free )); then echo ready; else echo "low $free"; fi
