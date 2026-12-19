@@ -23,7 +23,11 @@ struct CodespaceSettings: View {
             Text("Enabled pools allow background listing and read-only SSH checks of Pull List test checkouts. Jobs can start Codespaces and create checkouts under \(CodespaceRunner.root). Tests may stop a Codespace they started. Running Codespaces can incur charges.")
                 .foregroundStyle(.secondary)
             if settings.pools.contains(where: { $0.enabled && $0.agents }) {
-                Text("Before launching an agent, Pull List checks disk space. When it's low, it removes every Pull List worktree no agent is using, including local changes. Branches stay in their clones, and chats check out again when resumed.")
+                Text("Before launching an agent, Pull List checks disk space. When it's low, it removes idle Pull List agent worktrees, including local changes. Branches stay in their clones, and chats check out again when resumed.")
+                    .foregroundStyle(.secondary)
+            }
+            if settings.pools.contains(where: { $0.enabled && $0.tests }) {
+                Text("Before launching a test, Pull List checks disk space and may remove idle Pull List test worktrees, including local build files. Other checkouts and shared tool installations are left alone.")
                     .foregroundStyle(.secondary)
             }
             if let error = settings.error { Text(error).foregroundStyle(.orange) }

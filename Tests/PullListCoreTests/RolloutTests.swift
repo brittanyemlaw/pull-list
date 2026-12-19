@@ -1,0 +1,199 @@
+import Foundation
+import Testing
+@testable import PullListCore
+
+@MainActor
+struct RolloutTests {
+    let issue = "team/app#1"
+    let report = """
+    ```json
+    {"pullRequests":[{"url":"https://github.com/team/app/pull/2","featureFlags":[" gate ","gate","Gate"]},
+                     {"url":"https://github.com/team/api/pull/2","featureFlags":["gate"]}]}
+    ```
+    """
+
+    func run(_ kind: AgentKind = .plan) -> AgentRun {
+        AgentRun(phase: .done, kind: kind, repo: "team/app", headRef: "", baseRef: "main",
+                 prompt: "", startedAt: .now, updatedAt: .now, rolloutAccount: "preview")
+    }
+
+    func item(_ number: Int, issue: Bool = true, parent: String? = nil) -> WorkItem {
+        WorkItem(id: String(number), kind: issue ? .issue : .pullRequest, number: number, title: "Issue \(number)",
+                 repo: "team/app", url: "https://github.com/team/app/issues/\(number)", isDraft: true, updatedAt: .now,
+                 checks: .none, review: .none, copilot: .absent, lastFeedbackAt: nil, mergeable: nil, lanes: [:],
+                 queueState: nil, queuePosition: nil, headOid: nil, checksDeferred: false, headCommittedAt: nil,
+                 copilotReviewedAt: nil, relations: [], parentID: parent)
+    }
+
+    @Test func reportsSurviveMergeAndRunCleanup() async throws {
+        let state = AppState(previewItems: [item(1), item(2, issue: false, parent: "1")])
+        state.agentRuns[issue] = run()
+        state.finishBuild(key: issue, message: report)
+        #expect(state.agentRuns[issue]?.buildTaskURL == "https://github.com/team/app/pull/2")
+        state.clearAgentRun(item(1))
+        state.annotations.linkPulls([item(3), item(2, issue: false, parent: "3"), item(4, issue: false, parent: "3")], account: "preview")
+        state.annotations.linkPulls([], account: "preview")
+        state.pullRequests = []
+        let data = try JSONEncoder().encode(state.annotations)
+        state.annotations = try JSONDecoder().decode([String: Annotation].self, from: data)
+        #expect(state.annotations["team/app#4"]?.rollouts["preview"]?.issue == "team/app#3")
+        func flags() -> RolloutFlags {
+            RolloutFlags(state.annotations.values.compactMap { $0.rollouts["preview"] }.filter { $0.issue == issue })
+        }
+        #expect(flags().names == ["Gate", "gate"])
+        let key = "team/app#2"
+        var fix = run(.fixhelp)
+        fix.phase = .running
+        fix.feedbackAtStart = ["first"]
+        state.agentRuns[key] = fix
+        await state.finish(key: key, run: fix, content: #"{"issues":[],"featureFlags":["renamed"]}"#)
+        #expect(state.annotations[key]?.reviewedFeedback.contains("first") == true)
+        for reply in [#"{"issues":[]}"#, #"{"issues":[],"featureFlags":[1]}"#, #"{"featureFlags":[]}"#] {
+            state.agentRuns[key] = fix
+            await state.finish(key: key, run: fix, content: reply)
+            #expect(flags().names == ["gate", "renamed"])
+        }
+        state.agentRuns[key] = fix
+        await state.finish(key: key, run: fix, content: #"{"issues":[],"featureFlags":[]}"#)
+        #expect(flags().names == ["gate"])
+        #expect(!flags().incomplete)
+        #expect(try JSONDecoder().decode(Annotation.self, from: Data("{}".utf8)).rollouts.isEmpty)
+    }
+
+    @Test func cliAndSyncedCodespaceOutput() throws {
+        let state = AppState(previewItems: [])
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let line = try JSONSerialization.data(withJSONObject: ["type": "assistant.message", "data": ["content": report]])
+        for code in ["1", "0"] {
+            state.agentRuns[issue] = run()
+            state.agentRuns[issue]?.buildCLIBase = base
+            try line.write(to: URL(fileURLWithPath: base + ".jsonl"))
+            try code.write(toFile: base + ".exit", atomically: true, encoding: .utf8)
+            state.checkCLIBuild(key: issue, base: base)
+            #expect(state.annotations.count == (code == "0" ? 2 : 0))
+            #expect(state.agentRuns[issue]?.buildCLIBase == nil)
+        }
+        state.agentRuns[issue]?.pathOverride = .adr
+        state.finishBuild(key: issue, message: "https://github.com/team/docs/pull/7")
+        #expect(state.agentRuns[issue]?.buildTaskURL == "https://github.com/team/docs/pull/7")
+        #expect(state.annotations["team/docs#7"] == nil)
+    }
+
+    @Test func reportsWaitForVerifiedAccountAndApplyOnce() async throws {
+        let state = AppState(previewItems: [])
+        state.rolloutAccount = nil
+        var build = run()
+        build.rolloutAccount = nil
+        state.agentRuns[issue] = build
+        state.finishBuild(key: issue, message: report)
+        let key = "team/app#2"
+        var fix = run(.autofix)
+        fix.phase = .running
+        fix.rolloutAccount = nil
+        state.agentRuns[key] = fix
+        await state.finish(key: key, run: fix, content: #"{"issues":[],"featureFlags":[]}"#)
+        state.agentRuns = [:]
+        let saved = try JSONEncoder().encode(state.annotations)
+        state.annotations = try JSONDecoder().decode([String: Annotation].self, from: saved)
+        await state.refresh { throw URLError(.timedOut) }
+        #expect(state.rolloutAccount == nil)
+        await state.refresh { .init(account: "verified", items: [], details: [:], warnings: []) }
+        #expect(state.annotations[key]?.rollouts["verified"] == RolloutNote(issue: issue, fromBuild: true, flags: []))
+        #expect(state.annotations["team/api#2"]?.rollouts["verified"]?.flags == ["gate"])
+        #expect(state.annotations[key]?.rollouts.count == 1)
+    }
+
+    @Test func newSignInDoesNotClaimUnverifiedReports() async {
+        let state = AppState(previewItems: [])
+        state.rolloutAccount = nil
+        var fix = run(.fixhelp)
+        fix.phase = .running
+        fix.rolloutAccount = nil
+        let key = "team/app#2"
+        state.agentRuns[key] = fix
+        await state.finish(key: key, run: fix, content: #"{"issues":[],"featureFlags":["old"]}"#)
+        state.signedIn = false
+        state.signedIn = true
+        await state.refresh { .init(account: "new", items: [], details: [:], warnings: []) }
+        #expect(state.annotations[key]?.rollouts["new"] == nil)
+    }
+
+    @Test func newSignInRefreshesWhileOldFetchIsPending() async {
+        let state = AppState(previewItems: [])
+        await state.refresh {
+            state.signedIn = false
+            state.signedIn = true
+            await state.refresh {
+                .init(account: "new", items: [item(2)], details: [:], warnings: [])
+            }
+            return .init(account: "old", items: [item(1)], details: [:], warnings: [])
+        }
+        #expect(state.rolloutAccount == "new")
+        #expect(state.pullRequests.map(\.number) == [2])
+        #expect(!state.isLoading)
+    }
+
+    @Test func staleCloudErrorsLeaveReplacementAndSignInAlone() async {
+        let state = AppState(previewItems: [])
+        var original = run()
+        original.buildTaskID = "old"
+        var replacement = run()
+        replacement.buildTaskID = "new"
+        replacement.buildProgress = "running"
+        state.agentRuns[issue] = original
+        await state.checkBuild(key: issue, run: original, task: { _, _ in
+            state.agentRuns[issue] = replacement
+            throw URLError(.timedOut)
+        })
+        #expect(state.agentRuns[issue] == replacement)
+
+        await state.checkBuild(key: issue, run: replacement, task: { _, id in
+            .init(id: id, html_url: nil, state: "completed",
+                  sessions: [.init(id: "session", state: "completed", created_at: nil)])
+        }, reply: { _ in
+            state.signedIn = false
+            state.signedIn = true
+            throw URLError(.notConnectedToInternet)
+        })
+        #expect(state.signedIn)
+        #expect(state.agentRuns[issue] == replacement)
+    }
+
+    @Test func clearedCloudLaunchCannotReplaceOrFailRestartedBuild() {
+        let state = AppState(previewItems: [])
+        let original = Date()
+        var replacement = run()
+        replacement.buildStartedAt = original.addingTimeInterval(1)
+        replacement.buildTaskID = "new"
+        replacement.buildTaskURL = "https://github.com/new"
+        state.agentRuns[issue] = replacement
+
+        let old = AgentClient.AgentTask(id: "old", html_url: "https://github.com/old", state: "queued", sessions: [])
+        state.finishCloudLaunch(key: issue, startedAt: original, kind: .build, result: .success(old))
+        #expect(state.agentRuns[issue] == replacement)
+        state.finishCloudLaunch(key: issue, startedAt: original, kind: .build, result: .failure(URLError(.timedOut)))
+        #expect(state.agentRuns[issue] == replacement)
+    }
+
+    @Test func appFileAndCloudSession() async throws {
+        let state = AppState(previewItems: [])
+        var app = run()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        app.buildResultPath = file.path
+        state.agentRuns[issue] = app
+        try report.write(to: file, atomically: true, encoding: .utf8)
+        await state.checkBuild(key: issue, run: app)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(state.annotations.count == 2)
+        state.annotations = [:]
+        var cloud = run()
+        cloud.buildTaskID = "build"
+        state.agentRuns[issue] = cloud
+        await state.checkBuild(key: issue, run: cloud, task: { _, id in
+            .init(id: id, html_url: "https://github.com/task", state: "completed",
+                  sessions: [.init(id: "session", state: "completed", created_at: nil)])
+        }, reply: { id in id == "session" ? report : nil })
+        #expect(state.agentRuns[issue]?.buildTaskID == nil)
+        #expect(state.annotations["team/api#2"]?.rollouts["preview"]?.flags == ["gate"])
+    }
+}

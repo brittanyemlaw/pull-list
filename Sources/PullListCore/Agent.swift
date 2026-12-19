@@ -213,6 +213,9 @@ struct AgentRun: Codable, Hashable, Sendable {
     var resultPath: String?
     var cliBase: String?
     var buildCLIBase: String?
+    var buildResultPath: String?
+    var buildTaskID: String?
+    var rolloutAccount: String?
     /// Why a run meant for the codespace ran somewhere else.
     var locationNote: String?
     var buildTaskURL: String?
@@ -294,6 +297,7 @@ struct AgentRun: Codable, Hashable, Sendable {
     }
 
     var isActive: Bool { phase == .starting || phase == .running }
+    var needsPolling: Bool { isActive || buildCLIBase != nil || buildResultPath != nil || buildTaskID != nil }
 }
 
 enum AgentPrompt {
@@ -333,7 +337,7 @@ enum AgentPrompt {
 
     {"status": "passed", "summary": "one or two plain sentences about the whole stack", "details": "what you ran and what you saw", "screenshots": 2, "codespace": "codespace name", "previewURL": null, "results": [{"pr": "owner/repo#123", "status": "passed", "summary": "one or two plain sentences about this pull request", "problems": [{"title": "short title", "detail": "what's wrong, how to reproduce it, and any error output"}]}]}
 
-    status is "passed" (the change works), "failed" (the change itself is broken) or "blocked" (you couldn't get to a real test: no codespace setup, setup broke for unrelated reasons, or access). results has one entry per pull request in the stack, with its own status, summary and problems; put each problem on the pull request whose code needs to change, because each one goes to an agent working on that pull request alone. problems lists everything that should be fixed, including when status is passed; use an empty list if there are none. screenshots is how many images are in the screenshots sections you updated. previewURL is a forwarded URL if you started something viewable, otherwise null.
+    status is "passed" (the change works), "failed" (the change itself is broken) or "blocked" (you couldn't get to a real test: no codespace setup, setup broke for unrelated reasons, or access). results has one entry per pull request in the stack, with its own status, summary and problems; put each problem on the pull request whose code needs to change, because each one goes to an agent working on that pull request alone. problems lists everything that should be fixed, including when status is passed; use an empty list if there are none. Untested areas that the repository docs or the PR already acknowledge go in details and don't make the status blocked; any other gap goes in problems. screenshots is how many images are in the screenshots sections you updated. previewURL is a forwarded URL if you started something viewable, otherwise null.
     """
 
     static let testContract = """
@@ -341,7 +345,7 @@ enum AgentPrompt {
 
     {"status": "passed", "summary": "one or two plain sentences", "details": "what you ran and what you saw", "problems": [{"title": "short title", "detail": "what's wrong, how to reproduce it, and any error output"}], "screenshots": 2, "codespace": "codespace name", "previewURL": null}
 
-    status is "passed" (the change works), "failed" (the change itself is broken) or "blocked" (you couldn't get to a real test: no codespace setup, setup broke for unrelated reasons, or access). problems lists everything that should be fixed, including when status is passed; each one goes to an agent to fix, so make them specific. Use an empty list if there are none. screenshots is how many images are in the description's screenshots section now. previewURL is a forwarded URL if you started something viewable, otherwise null.
+    status is "passed" (the change works), "failed" (the change itself is broken) or "blocked" (you couldn't get to a real test: no codespace setup, setup broke for unrelated reasons, or access). problems lists everything that should be fixed, including when status is passed; each one goes to an agent to fix, so make them specific. Use an empty list if there are none. Untested areas that the repository docs or the PR already acknowledge go in details and don't make the status blocked; any other gap goes in problems. screenshots is how many images are in the description's screenshots section now. previewURL is a forwarded URL if you started something viewable, otherwise null.
     """
 
     static let defaultADRPrompt = """
@@ -369,6 +373,17 @@ enum AgentPrompt {
     Here's the plan:
     {plan}
     """
+
+    static let buildContract = """
+    End your final reply with a single JSON object in a ```json block and nothing after it:
+    {"pullRequests":[{"url":"https://github.com/OWNER/REPO/pull/NUMBER","featureFlags":["flag_name"]}]}
+    Include every draft PR you opened, across all repositories. Inspect each PR's implementation for the feature flags needed to roll out its changes, including existing gates. Don't copy the plan or list unrelated flags. Use [] when no flags are needed.
+    """
+
+    static func checkoutInstructions(branch: String, kind: AgentKind) -> String {
+        "\n\nEach checkout is on a fresh branch named \(branch). Commit in the ones you change, push that branch, and open a draft pull request with gh pr create --draft. Leave checkouts you don't need untouched. Put anything you'd have asked me, and anything you couldn't check, in the pull request description."
+            + (kind == .adr ? " End your final reply with the pull request URLs." : "")
+    }
 
     /// The plan reply format, always added to plan prompts.
     static let planContract = """
@@ -525,7 +540,9 @@ enum AgentPrompt {
     static let contract = """
     When you're finished, end your final reply with a single JSON object in a ```json block and nothing after it, in exactly this shape:
 
-    {"issues": [{"title": "very short title", "description": "summary, including context and any change you drafted", "status": "complete"}], "resolve": ["https://github.com/OWNER/REPO/pull/NUMBER#discussion_r123456789"]}
+    {"issues": [{"title": "very short title", "description": "summary, including context and any change you drafted", "status": "complete"}], "resolve": ["https://github.com/OWNER/REPO/pull/NUMBER#discussion_r123456789"], "featureFlags": ["flag_name"]}
+
+    Inspect the actual implementation. Return the complete list of feature flags needed to roll out this PR, including existing gates. Reflect additions, renames and removals, not unapplied proposals. Use [] if none are needed.
 
     status must be one of: "human input" (you need information or a decision from me), "proposal" (a change you drafted for me to accept or reject), "complete" (done and committed), "rejected" (you decided not to act on it; say why).
 
@@ -568,7 +585,7 @@ enum AgentPrompt {
     static let firstRound = "first round"
     static let noInput = "none"
 
-    static func render(for pr: WorkItem, kind: AgentKind, lastRound: String? = nil, humanInput: String? = nil, plan: String? = nil, notes: String? = nil, defaults: UserDefaults = .standard) -> String {
+    static func render(for pr: WorkItem, kind: AgentKind, lastRound: String? = nil, humanInput: String? = nil, plan: String? = nil, notes: String? = nil, flags: [String]? = nil, defaults: UserDefaults = .standard) -> String {
         let general = defaults.string(forKey: generalKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? defaultGeneralPrompt
         var template = current(kind, defaults: defaults)
         if kind == .plan {
@@ -598,11 +615,12 @@ enum AgentPrompt {
         let trimmed = notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let standing = kind.isFix && !trimmed.isEmpty ? ["My standing notes for this pull request (they apply to every round):\n" + trimmed] : []
         let mode = kind == .fixhelp ? [lastRound?.isEmpty == false ? fixhelpApply : fixhelpReview] : []
-        let reply = kind.isFix ? [contract] : kind == .plan ? [planContract] : []
+        let reply = kind.isFix ? ["Last reported rollout flags: \(flags?.description ?? "unknown")", contract]
+            : kind == .plan ? [planContract] : kind == .build ? [buildContract] : []
         return (parts + standing + mode + reply).joined(separator: "\n\n")
     }
 
-    static func renderTest(for pr: WorkItem, codespace: String, stack: [WorkItem], alreadyRunning: Bool = false, defaults: UserDefaults = .standard) -> String {
+    static func renderTest(for pr: WorkItem, codespace: String, stack: [WorkItem], alreadyRunning: Bool = false, startedByPullList: Bool = false, defaults: UserDefaults = .standard) -> String {
         let instructions = render(for: pr, kind: .test, defaults: defaults).replacingOccurrences(of: "{codespace}", with: codespace)
         var parts = [LocalPlan.unattended, instructions]
         if stack.count > 1 {
@@ -616,13 +634,16 @@ enum AgentPrompt {
         let runner = usesMacRunner ? """
         - For brittanyemlaw/pull-list only, use GitHub Actions for ALL tests, including nonvisual changes. The assigned Codespace is the controller, not the Mac. Don't run SwiftUI on Linux or report "blocked" just because the Codespace runs Linux. This overrides any instruction to run the product inside the Codespace.
         - For each Pull List PR, follow README.md "Testing from a Codespace" on main. Even on older branches, use gh pr view PR_URL --json baseRefOid,headRefOid and gh run list -R brittanyemlaw/pull-list -w test.yml --json databaseId,displayTitle,status,conclusion,url. Match the exact title "Test BASE_SHA vs HEAD_SHA". If missing, dispatch only gh workflow run test.yml -R brittanyemlaw/pull-list --ref main -f base=BASE_SHA -f head=HEAD_SHA with those full SHAs. Never dispatch a release or a different workflow.
-        - Wait for both Mac jobs. Inspect gh run view RUN_ID -R brittanyemlaw/pull-list --log for the specific tests that exercise the change. For refresh changes, check pagination and error handling, not static screenshots. Report the run URL, SHAs, observed evidence and any untested live behavior. Don't claim an end-to-end test from fixtures. If blocked, name the failed command or missing coverage, not the OS.
+        - Wait for both Mac jobs. Inspect gh run view RUN_ID -R brittanyemlaw/pull-list --log for the specific tests that exercise the change. For refresh changes, check pagination and error handling, not static screenshots. Report the run URL, SHAs, observed evidence and any untested live behavior. Don't claim an end-to-end test from fixtures. If blocked, name the failed command, not the OS.
         - For UI changes compare both macOS and web app screenshots from base-BASE_SHA and head-HEAD_SHA using gh run download in this run's scratch directory. Older commits can run tests without producing screenshots.
         """ : ""
+        let lifecycle = startedByPullList
+            ? "Pull List started this Codespace for this run. Stop it when this run is done."
+            : "Start it only if stopped. Stop it only if you started it for this run; never stop a previously running Codespace."
         parts.append("""
         These limits apply even if earlier instructions conflict:
         \(runner)
-        - Use only the assigned Codespace \(codespace) for Codespace work. Don't create or delete Codespaces. Check its state before connecting. Start it only if stopped. Stop it only if you started it for this run; never stop a previously running Codespace.
+        - Use only the assigned Codespace \(codespace) for Codespace work. Don't create or delete Codespaces. Check its state before connecting. \(lifecycle)
         - \(usesMacRunner ? "Outside the hosted Mac jobs, test" : "Test") only in new isolated worktrees under \(CodespaceRunner.root)/tests/\(UUID().uuidString) and in this run's local scratch directory. Never discard existing work or switch branches in existing checkouts. Clean up only worktrees, files, data and processes you created for this run.
         - Use only documented, test-local settings needed for the scenario. Don't change shared feature flags or settings. If you can't test safely, report "blocked".
         """)
@@ -959,13 +980,16 @@ enum LocalPlan {
         return result.path
     }
 
-    static func launchBuild(for pr: WorkItem, prompt: String, extraRepos: [String]) -> Bool {
+    static func launchBuild(for pr: WorkItem, prompt: String, extraRepos: [String], report: Bool) -> String? {
         let instructions = folder.appendingPathComponent("build-\(UUID().uuidString).md")
-        let text = unattended + "\n\n" + prompt + "\n\nPut anything you'd have asked me, and anything you couldn't check, in the pull request description instead."
-        guard (try? text.write(to: instructions, atomically: true, encoding: .utf8)) != nil else { return false }
+        let result = instructions.deletingPathExtension().appendingPathExtension("json")
+        var text = unattended + "\n\n" + prompt + "\n\nPut anything you'd have asked me, and anything you couldn't check, in the pull request description instead."
+        if report { text += "\n\nWhen finished, also write only the complete JSON object to `\(result.path)` in one atomic write." }
+        guard (try? text.write(to: instructions, atomically: true, encoding: .utf8)) != nil else { return nil }
         let name = projectName(repo: pr.repo, number: pr.number)
-        guard let url = link(for: pr, instructions: instructions.path, name: name, extraRepos: extraRepos) else { return false }
-        return NSWorkspace.shared.open(url)
+        guard let url = link(for: pr, instructions: instructions.path, name: name, extraRepos: extraRepos),
+              NSWorkspace.shared.open(url) else { return nil }
+        return result.path
     }
 
     static func projectName(repo: String, number: Int, round: Int? = nil) -> String {
@@ -1124,16 +1148,21 @@ final class ChatStore {
 }
 
 final class CodespaceTestStore {
-    private let url = Storage.directory.appendingPathComponent("codespace-tests.json")
+    private let url: URL?
+
+    init(directory: URL?) {
+        url = directory?.appendingPathComponent("codespace-tests.json")
+    }
 
     func load() -> [String: CodespaceTest] {
-        guard let data = try? Data(contentsOf: url) else { return [:] }
+        guard let url, let data = try? Data(contentsOf: url) else { return [:] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode([String: CodespaceTest].self, from: data)) ?? [:]
     }
 
     func save(_ tests: [String: CodespaceTest]) {
+        guard let url else { return }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -1145,7 +1174,7 @@ final class CodespaceTestStore {
 final class AgentStore {
     private let url: URL
 
-    init(directory: URL) {
+    init(directory: URL = Storage.directory) {
         url = directory.appendingPathComponent("agent-runs.json")
     }
 
