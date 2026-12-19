@@ -46,7 +46,9 @@ struct MacInterfaceTests {
         let visible = item(1, "Visible", .none, .none)
         let hidden = item(2, "Hidden", .none, .none, repo: "team/hidden")
         let state = AppState(previewItems: [visible, hidden])
-        try await checkNewIssueSheet(state: state, repository: hidden.repo, search: "#1")
+        let search = "#1"
+        try #require(BoardRow.rows(state.sorted, search: search).map(\.id) == [visible.id])
+        try await checkNewIssueSheet(state: state, repository: hidden.repo, search: search)
     }
 
     @Test func newIssueSheetSuggestsRepositoryInCollapsedGroup() async throws {

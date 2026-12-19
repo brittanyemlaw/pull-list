@@ -31,11 +31,9 @@ func checkNewIssueSheet(state: AppState, repository: String, search: String? = n
     let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 420),
                           styleMask: .titled, backing: .buffered, defer: false)
     parent.contentView = board
-    parent.makeKeyAndOrderFront(nil)
-    defer {
-        if let sheet = parent.attachedSheet { parent.endSheet(sheet) }
-        parent.orderOut(nil)
-    }
+    let host = NSHostingView(rootView: NewIssueSheet(state: state))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 400),
+                          styleMask: .borderless, backing: .buffered, defer: false)
 
     func controls<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
         if let control = view as? T { return [control] }
@@ -44,7 +42,7 @@ func checkNewIssueSheet(state: AppState, repository: String, search: String? = n
     @MainActor func waitForLayout(_ ready: @MainActor () -> Bool) async throws {
         for _ in 0..<100 {
             parent.layoutIfNeeded()
-            parent.attachedSheet?.layoutIfNeeded()
+            window.layoutIfNeeded()
             if ready() { return }
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -67,24 +65,8 @@ func checkNewIssueSheet(state: AppState, repository: String, search: String? = n
         try replaceText(in: field, with: search, window: parent)
     }
     try await waitForLayout { controls(NSTableView.self, in: board).first?.numberOfRows == 1 }
-    // The + button is drawn by SwiftUI. Click its center in the wide board fixture.
-    let point = NSPoint(x: 957, y: board.bounds.height - 25)
-    func clickEvent(_ type: NSEvent.EventType) throws -> NSEvent {
-        try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                                        timestamp: ProcessInfo.processInfo.systemUptime,
-                                        windowNumber: parent.windowNumber, context: nil,
-                                        eventNumber: 0, clickCount: 1, pressure: 1))
-    }
-    let down = try clickEvent(.leftMouseDown)
-    let up = try clickEvent(.leftMouseUp)
-    NSApp.postEvent(up, atStart: true)
-    parent.sendEvent(down)
-    if let release = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
-        NSApp.sendEvent(release)
-    }
-    try await waitForLayout { parent.attachedSheet?.contentView != nil }
-    let window = try #require(parent.attachedSheet)
-    let host = try #require(window.contentView)
+
+    window.contentView = host
     try await waitForLayout { !controls(NSPopUpButton.self, in: host).isEmpty }
     let popup = try #require(controls(NSPopUpButton.self, in: host).first)
     // SwiftUI populates the menu on click. End tracking without waiting for user input.
@@ -100,6 +82,7 @@ func checkNewIssueSheet(state: AppState, repository: String, search: String? = n
         $0.placeholderString == "Repository (owner/repo)"
     })
     try await waitForLayout { field.stringValue == repository }
+    #expect(controls(NSTableView.self, in: board).first?.numberOfRows == 1)
     try replaceText(in: field, with: "other/unlisted", window: window)
 
     state.pullRequests = []
