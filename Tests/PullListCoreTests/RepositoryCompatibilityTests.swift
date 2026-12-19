@@ -63,7 +63,7 @@ private func pull(
 
 @Test func graphqlNullIsDifferentFromMissingOrErroredFields() throws {
     let json = """
-    {"data":{"results":{"pageInfo":{"hasNextPage":false},"nodes":[null,
+    {"data":{"results":{"issueCount":5,"pageInfo":{"hasNextPage":false},"nodes":[null,
       {"baseRef":{"name":"trunk","branchProtectionRule":null,"refUpdateRule":null},"reviewDecision":null,
        "commits":{"nodes":[{"commit":{"status":null,"statusCheckRollup":null}}]}},
       {"baseRef":{"name":"trunk","branchProtectionRule":null,"refUpdateRule":null},
@@ -89,20 +89,20 @@ private func pull(
 
 @Test func pullSearchFollowsCursorsAndKeepsErrorsOnTheirPage() async throws {
     var sizes: [Int] = []
-    let result = try await GitHubClient.search(filter: "author:@me", limit: 7) { _, variables in
+    let result = try await GitHubClient.search(filter: "author:@me") { _, variables in
         sizes.append(try #require(variables["first"] as? Int))
         if sizes.count == 1 {
             #expect(variables["after"] == nil)
-            return (Data(#"{"data":{"results":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[{},{},{},{},{}]}}}"#.utf8), [])
+            return (Data(#"{"data":{"results":{"issueCount":6,"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[{},{},{},{},{}]}}}"#.utf8), [])
         }
         #expect(variables["after"] as? String == "next")
         let json = """
-        {"data":{"results":{"pageInfo":{"hasNextPage":false},"nodes":[{"number":6}]}},
+        {"data":{"results":{"issueCount":6,"pageInfo":{"hasNextPage":false},"nodes":[{"number":6}]}},
          "errors":[{"path":["results","nodes",0,"reviewDecision"]}]}
         """
         return (Data(json.utf8), ["missing review"])
     }
-    #expect(sizes == [5, 2])
+    #expect(sizes == [5, 5])
     #expect(result.warnings == ["missing review"])
     let first = try #require(result.pages.first)
     let last = try #require(result.pages.last)
@@ -111,18 +111,144 @@ private func pull(
     #expect(last.data.results.nodes.compactMap { $0?.number } == [6])
 }
 
-@Test func pullSearchStopsAtTheBoardLimitEvenWhenMorePagesExist() async throws {
-    let result = try await GitHubClient.search(filter: "assignee:@me", limit: 5) { _, _ in
-        (Data(#"{"data":{"results":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[{},{},{},{},{}]}}}"#.utf8), [])
+@Test func boardCombinesAllSearchPagesBeforeLinkingIssues() async throws {
+    let board = try await GitHubClient.fetch { _, variables in
+        if let ids = variables["ids"] as? [String] {
+            #expect(ids == ["child"])
+            let json = #"{"data":{"results":[{"id":"child","number":32,"state":"OPEN","parent":{"id":"i31"}}]}}"#
+            return (Data(json.utf8), [])
+        }
+        let filter = try #require(variables["q"] as? String)
+        let issues = filter.contains("is:issue")
+        let authored = filter.contains("author:@me")
+        let size = try #require(variables["first"] as? Int)
+        #expect(size == (issues ? 30 : 5))
+        let start = try #require(Int(variables["after"] as? String ?? "0"))
+        let count = issues ? 32 : authored ? 31 : 16
+        let end = min(start + size, count)
+        let nodes = (start..<end).map { index -> String in
+            if issues && index == 31 {
+                return """
+                {"id":"i31","number":31,"subIssues":{"nodes":[{"id":"child","state":"OPEN","assignees":{"nodes":[]}}]},
+                 "timelineItems":{"nodes":[{"source":{"id":"p31","state":"OPEN"}}]}}
+                """
+            }
+            let number = issues ? min(index + 1, 30) : index + (authored ? 1 : 16)
+            return #"{"id":"\#(issues ? "i" : "p")\#(number)","number":\#(number)}"#
+        }
+        let json = """
+        {"data":{"results":{"issueCount":\(count),"pageInfo":{"hasNextPage":\(end < count),"endCursor":"\(end)"},
+        "nodes":[\(nodes.joined(separator: ","))]}}}
+        """
+        return (Data(json.utf8), issues && start > 0 ? ["partial issue detail"] : [])
     }
-    #expect(result.pages.count == 1)
-    #expect(result.warnings == ["only the first 5 results for assignee:@me are shown"])
+    #expect(board.items.count == 63)
+    #expect(board.details.count == 32)
+    let child = try #require(board.items.first { $0.id == "child" })
+    #expect(child.relations == [.subIssue])
+    #expect(child.parentID == "i31")
+    let pull = try #require(board.items.first { $0.id == "p31" })
+    #expect(pull.relations == [.authored, .assigned])
+    #expect(pull.parentID == "i31")
+    #expect(board.warnings == ["partial issue detail"])
 }
 
-@Test func pullSearchRejectsAnIncompleteBoardWhenPaginationStalls() async {
+@Test func boardLinksPullRequestsFromLaterChildBatches() async throws {
+    let board = try await GitHubClient.fetch { _, variables in
+        if let ids = variables["ids"] as? [String] {
+            #expect(ids.count <= 100)
+            let children = ids.map { id in
+                let link = id == "c101" ? #"{"source":{"id":"pull","state":"OPEN"}}"# : ""
+                return #"{"id":"\#(id)","number":\#(id.dropFirst()),"timelineItems":{"nodes":[\#(link)]}}"#
+            }
+            let json = #"{"data":{"results":[\#(children.joined(separator: ","))]}}"#
+            return (Data(json.utf8), [])
+        }
+        let filter = try #require(variables["q"] as? String)
+        guard filter.contains("is:issue") else {
+            let json = #"{"data":{"results":{"issueCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"pull","number":300}]}}}"#
+            return (Data(json.utf8), [])
+        }
+        let start = try #require(Int(variables["after"] as? String ?? "0"))
+        let end = min(start + 30, 101)
+        let parents = (start..<end).map { index in
+            #"{"id":"i\#(index)","number":\#(index + 102),"subIssues":{"nodes":[{"id":"c\#(index + 1)","state":"OPEN"}]}}"#
+        }
+        let json = """
+        {"data":{"results":{"issueCount":101,"pageInfo":{"hasNextPage":\(end < 101),"endCursor":"\(end)"},
+        "nodes":[\(parents.joined(separator: ","))]}}}
+        """
+        return (Data(json.utf8), [])
+    }
+    #expect(board.items.filter { $0.relations == [.subIssue] }.count == 101)
+    let pull = try #require(board.items.first { $0.id == "pull" })
+    #expect(pull.parentID == "c101")
+}
+
+@Test(arguments: [1000, 1001])
+func searchWarnsOnlyWhenGitHubExcludesMatches(count: Int) async throws {
+    var offset = 0
+    let result = try await GitHubClient.search(filter: "author:@me") { _, _ in
+        offset += 5
+        let json = """
+        {"data":{"results":{"issueCount":\(count),"pageInfo":{"hasNextPage":\(offset < 1000),"endCursor":"\(offset)"},
+        "nodes":[{},{},{},{},{}]}}}
+        """
+        return (Data(json.utf8), [])
+    }
+    #expect(offset == 1000)
+    #expect(result.warnings.isEmpty == (count == 1000))
+}
+
+@Test @MainActor func boardRejectsFailedSecondIssuePage() async throws {
+    let state = AppState(previewItems: [])
+    await state.refresh {
+        try await GitHubClient.fetch { _, variables in
+            let filter = try #require(variables["q"] as? String)
+            let node = filter.contains("is:issue")
+                ? #"{"id":"issue","number":1,"timelineItems":{"nodes":[{"source":{"id":"pull","state":"OPEN"}}]}}"#
+                : #"{"id":"pull","number":2}"#
+            let json = """
+            {"data":{"viewer":{"id":"me"},"results":{"issueCount":1,"pageInfo":{"hasNextPage":false},"nodes":[\(node)]}}}
+            """
+            return (Data(json.utf8), [])
+        }
+    }
+    let previous = state.pullRequests
+    try #require(previous.map(\.id).sorted() == ["issue", "pull"])
+    try #require(previous.first { $0.id == "pull" }?.parentID == "issue")
+
+    await state.refresh {
+        try await GitHubClient.fetch { _, variables in
+            let filter = try #require(variables["q"] as? String)
+            if !filter.contains("is:issue") {
+                return (Data(#"{"data":{"results":{"issueCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.utf8), [])
+            }
+            if variables["after"] as? String == "next" { throw GitHubError(message: "page failed") }
+            let json = """
+            {"data":{"viewer":{"id":"me"},"results":{"issueCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"next"},
+             "nodes":[{"id":"newIssue","number":3}]}}}
+            """
+            return (Data(json.utf8), [])
+        }
+    }
+    #expect(state.errorMessage == "page failed")
+    #expect(state.pullRequests == previous)
+    #expect(state.pullRequests.first { $0.id == "pull" }?.parentID == "issue")
+}
+
+@Test(arguments: [[nil], [""], ["a", "b", "a"]] as [[String?]])
+func pullSearchRejectsAnIncompleteBoardWhenPaginationStalls(cursors: [String?]) async {
     await #expect(throws: GitHubError.self) {
-        try await GitHubClient.search(filter: "author:@me", limit: 15) { _, _ in
-            (Data(#"{"data":{"results":{"pageInfo":{"hasNextPage":true,"endCursor":"same"},"nodes":[{}]}}}"#.utf8), [])
+        var index = 0
+        return try await GitHubClient.search(filter: "author:@me") { _, _ in
+            try #require(index < cursors.count)
+            let cursor = cursors[index].map { "\"\($0)\"" } ?? "null"
+            index += 1
+            let json = """
+            {"data":{"results":{"issueCount":20,"pageInfo":{"hasNextPage":true,"endCursor":\(cursor)},"nodes":[{}]}}}
+            """
+            return (Data(json.utf8), [])
         }
     }
 }
