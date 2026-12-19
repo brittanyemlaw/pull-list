@@ -65,7 +65,7 @@ struct ContentView: View {
 
             repositoryMenu
 
-            TextField("Search title or number", text: $search)
+            TextField("Search title or number", text: $search, prompt: Text("Title or number"))
                 .textFieldStyle(.roundedBorder)
                 .frame(minWidth: 120, maxWidth: 220)
                 .focused($searchFocused)
