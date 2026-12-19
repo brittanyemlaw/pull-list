@@ -1,10 +1,13 @@
+import Foundation
+
 extension CodespaceRunner {
     private static let minimumFreeGiB = 10
 
-    static func ensureDiskSpace(in codespace: String, forTests: Bool = false) throws {
+    static func ensureDiskSpace(in codespace: String, forTests: Bool = false,
+                                ssh: (String, String, TimeInterval) throws -> Data? = CodespaceRunner.ssh) throws {
         let minimumFreeKiB = minimumFreeGiB * 1024 * 1024
         let script = "set -- \(root) \(minimumFreeKiB) /proc \(forTests ? "tests" : "agents")\n" + diskSpaceScript
-        let fields = ssh(codespace, script, timeout: 1800).map {
+        let fields = try ssh(codespace, script, 1800).map {
             String(decoding: $0, as: UTF8.self).split(whereSeparator: \.isWhitespace)
         }
         if fields == ["ready"] { return }

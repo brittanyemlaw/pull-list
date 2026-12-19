@@ -4,7 +4,7 @@ import Testing
 import WebKit
 @testable import PullListCore
 
-private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: ReviewState,
+func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: ReviewState,
                   issue: Bool = false, parent: String? = nil, draft: Bool = false) -> WorkItem {
     WorkItem(id: "\(number)", kind: issue ? .issue : .pullRequest, number: number, title: title,
              repo: "sample/atlas", url: "https://example.org/\(number)", isDraft: draft,

@@ -47,7 +47,8 @@ public final class AppState {
     private var copilotRequestedAt: [String: Date] = [:]
     private var remoteSyncedAt: [String: Date] = [:]
     private let chatStore = ChatStore()
-    private let testStore = CodespaceTestStore()
+    private let testStore: CodespaceTestStore
+    private let isPreview: Bool
     private(set) var agentDisabled: Set<String> = []
     private(set) var buildDisabled: Set<String> = []
     private(set) var testsDisabledRepos: Set<String> = []
@@ -70,6 +71,8 @@ public final class AppState {
     init(previewItems: [WorkItem]? = nil) {
         let base = previewItems == nil ? Storage.directory
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        isPreview = previewItems != nil
+        testStore = CodespaceTestStore(directory: previewItems == nil ? base : nil)
         storeURL = base.appendingPathComponent("annotations.json")
         cacheURL = base.appendingPathComponent("pull-requests.json")
         lanesURL = base.appendingPathComponent("lanes.json")
@@ -1127,8 +1130,13 @@ public final class AppState {
         codespaceTests[key]?.stack = nil
     }
 
-    private func launchTest(_ members: [WorkItem], codespace item: CLIRunner.Codespace) {
-        guard let pr = members.first else { return }
+    @discardableResult
+    func launchTest(_ members: [WorkItem], codespace item: CLIRunner.Codespace,
+                    ssh: @escaping @Sendable (String, String, TimeInterval) throws -> Data? = CodespaceRunner.ssh,
+                    start: @escaping @MainActor (String, String) throws -> String = { prompt, repo in
+                        try CLIRunner.start(prompt: prompt, directory: CLIRunner.testDirectory(for: repo), extraDirs: [], model: AgentDispatch.model(for: .test), denied: CLIRunner.testDenied)
+                    }) -> Task<Void, Never>? {
+        guard let pr = members.first else { return nil }
         let codespace = item.name
         let runningSince = Date()
         preparingTestCodespaces.insert(codespace)
@@ -1140,7 +1148,7 @@ public final class AppState {
             codespaceTests[member.key]?.progress = "checking disk space in \(codespace)"
         }
         testStore.save(codespaceTests)
-        Task {
+        return Task {
             defer {
                 preparingTestCodespaces.remove(codespace)
                 testStore.save(codespaceTests)
@@ -1153,17 +1161,19 @@ public final class AppState {
             do {
                 started = try await Task.detached { try CodespaceRunner.ensureStarted(item, forTests: true) }.value
                 guard members.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
-                try await Task.detached { try CodespaceRunner.ensureDiskSpace(in: codespace, forTests: true) }.value
+                try await Task.detached { try CodespaceRunner.ensureDiskSpace(in: codespace, forTests: true, ssh: ssh) }.value
                 guard members.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
                 let prompt = AgentPrompt.renderTest(for: pr, codespace: codespace, stack: members, alreadyRunning: !started, startedByPullList: started)
-                let base = try CLIRunner.start(prompt: prompt, directory: CLIRunner.testDirectory(for: pr.repo), extraDirs: [], model: AgentDispatch.model(for: .test), denied: CLIRunner.testDenied)
+                let base = try start(prompt, pr.repo)
                 for member in members {
                     codespaceTests[member.key]?.base = base
                     codespaceTests[member.key]?.progress = "starting \(codespace)"
                     testedOn[member.key] = codespace
                 }
-                UserDefaults.standard.set(testedOn, forKey: "testedOn")
-                pollAgents()
+                if !isPreview {
+                    UserDefaults.standard.set(testedOn, forKey: "testedOn")
+                    pollAgents()
+                }
             } catch {
                 var message = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
                 if started {

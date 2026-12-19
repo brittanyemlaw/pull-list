@@ -102,6 +102,83 @@ import Testing
     }
 }
 
+@MainActor private func queuedStack() -> AppState {
+    let state = AppState(previewItems: [item(41, "First", .success, .none), item(42, "Second", .success, .none)])
+    for pr in state.pullRequests {
+        state.codespaceTests[pr.key] = CodespaceTest(status: .queued, startedAt: Date(), updatedAt: Date())
+    }
+    return state
+}
+
+private let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test", repository: "sample/atlas",
+                                         state: "Available", lastUsedAt: nil)
+
+@Test @MainActor func testerPreflightBlocksTheStackWhenCleanupIsNotEnough() async throws {
+    let fixture = try DiskFixture()
+    defer { fixture.cleanUp() }
+    let tree = try fixture.testWorktree()
+    let state = queuedStack()
+    let task = state.launchTest(state.pullRequests, codespace: testBox, ssh: { _, script, _ in
+        try fixture.preflight(script)
+    }) { _, _ in
+        Issue.record("Tester launched with insufficient space")
+        return "unexpected"
+    }
+    #expect(state.testCodespacesInUse == [testBox.name])
+    await task?.value
+    #expect(!FileManager.default.fileExists(atPath: tree.path))
+    #expect(state.testCodespacesInUse.isEmpty)
+    for pr in state.pullRequests {
+        let test = try #require(state.codespaceTests[pr.key])
+        #expect(test.status == .blocked)
+        #expect(test.summary?.contains("test-box has only 4 MiB free in /workspaces (needs 10 GiB)") == true)
+        #expect(test.summary?.contains("idle Pull List test worktrees") == true)
+        #expect(test.base == nil)
+    }
+}
+
+@Test @MainActor func cancellingDuringPreparationReleasesTheStackWithoutLaunching() async throws {
+    let state = queuedStack()
+    let task = state.launchTest(state.pullRequests, codespace: testBox, ssh: { _, _, _ in
+        Issue.record("Cleanup ran after cancellation")
+        return Data("ready".utf8)
+    }) { _, _ in
+        Issue.record("Cancelled tester launched")
+        return "unexpected"
+    }
+    state.clearTest(try #require(state.pullRequests.last))
+    #expect(state.codespaceTests.isEmpty)
+    #expect(state.testCodespacesInUse == [testBox.name])
+    await task?.value
+    #expect(state.codespaceTests.isEmpty)
+    #expect(state.testCodespacesInUse.isEmpty)
+}
+
+@Test @MainActor func testerStartsOnceForTheStackAfterCleanupFreesSpace() async throws {
+    let fixture = try DiskFixture()
+    defer { fixture.cleanUp() }
+    let tree = try fixture.testWorktree()
+    let state = queuedStack()
+    var launches = 0
+    let task = state.launchTest(state.pullRequests, codespace: testBox, ssh: { _, script, _ in
+        try fixture.preflight(script, enoughAfterRemoving: tree)
+    }) { _, _ in
+        #expect(!FileManager.default.fileExists(atPath: tree.path))
+        launches += 1
+        return "stack-run"
+    }
+    await task?.value
+    #expect(launches == 1)
+    for pr in state.pullRequests {
+        let test = try #require(state.codespaceTests[pr.key])
+        #expect(test.status == .running)
+        #expect(test.base == "stack-run")
+    }
+    #expect(state.testCodespacesInUse == [testBox.name])
+    state.codespaceTests.removeAll()
+    #expect(state.testCodespacesInUse.isEmpty)
+}
+
 private struct DiskFixture {
     let workspace: URL
     var root: URL { workspace.appendingPathComponent(".pull-list") }
@@ -126,7 +203,7 @@ private struct DiskFixture {
         let df = bin.appendingPathComponent("df")
         try """
         #!/bin/sh
-        if [ -n "$RECLAIMED_TREE" ] && [ ! -e "$RECLAIMED_TREE" ]; then FREE_KIB=200; fi
+        if [ -n "$RECLAIMED_TREE" ] && [ ! -e "$RECLAIMED_TREE" ]; then FREE_KIB=10485760; fi
         printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 400 400 %s 100%% /workspaces\\n' "$FREE_KIB"
         """.write(to: df, atomically: true, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: df.path)
@@ -192,6 +269,17 @@ private struct DiskFixture {
     func check(free: Int, enoughAfterRemoving tree: URL? = nil, forTests: Bool = false) throws -> String {
         try run("/bin/bash", ["-c", CodespaceRunner.diskSpaceScript, "disk-test", root.path, "200", proc.path, forTests ? "tests" : "agents"],
                 extraEnvironment: ["FREE_KIB": String(free), "RECLAIMED_TREE": tree?.path ?? ""])
+    }
+
+    func preflight(_ script: String, enoughAfterRemoving tree: URL? = nil) throws -> Data {
+        let parts = script.split(separator: "\n", maxSplits: 1)
+        try #require(parts.count == 2)
+        let arguments = parts[0].split(separator: " ")
+        try #require(arguments.count == 6 && arguments[5] == "tests")
+        let result = try run("/bin/bash", ["-c", String(parts[1]), "disk-test",
+                                          root.path, String(arguments[3]), proc.path, String(arguments[5])],
+                             extraEnvironment: ["FREE_KIB": "4096", "RECLAIMED_TREE": tree?.path ?? ""])
+        return Data(result.utf8)
     }
 
     func cleanUp() {

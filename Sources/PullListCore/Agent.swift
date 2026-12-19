@@ -1117,16 +1117,21 @@ final class ChatStore {
 }
 
 final class CodespaceTestStore {
-    private let url = Storage.directory.appendingPathComponent("codespace-tests.json")
+    private let url: URL?
+
+    init(directory: URL?) {
+        url = directory?.appendingPathComponent("codespace-tests.json")
+    }
 
     func load() -> [String: CodespaceTest] {
-        guard let data = try? Data(contentsOf: url) else { return [:] }
+        guard let url, let data = try? Data(contentsOf: url) else { return [:] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode([String: CodespaceTest].self, from: data)) ?? [:]
     }
 
     func save(_ tests: [String: CodespaceTest]) {
+        guard let url else { return }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
