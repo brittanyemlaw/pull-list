@@ -29,13 +29,24 @@ struct BoardOrder: Equatable {
         guard origin.y > 0, old.ids.indices.contains(first), first < table.numberOfRows,
               let target = old.targetRow(for: first, in: new) else { return }
         let clipped = origin.y - table.rect(ofRow: first).minY
+        let replacing = old.ids[first] != new.ids[target]
 
         // List applies its diff after onChange. Only correct an unchanged scroll origin.
         pending = Task { @MainActor [weak table] in
-            guard !Task.isCancelled, let table, table.window != nil,
+            guard !Task.isCancelled, let table, let window = table.window,
                   table.numberOfRows == new.ids.count, table.visibleRect.origin == origin else { return }
+            if replacing {
+                // The table can still have the deleted item's height at this index.
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0
+                    table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: target))
+                }
+                window.layoutIfNeeded()
+                guard !Task.isCancelled, table.numberOfRows == new.ids.count,
+                      table.visibleRect.origin == origin else { return }
+            }
             let rect = table.rect(ofRow: target)
-            let offset = old.ids[first] == new.ids[target] ? clipped : min(clipped, max(0, rect.height - 1))
+            let offset = replacing ? min(clipped, max(0, rect.height - 1)) : clipped
             let y = rect.minY + offset
             guard y != origin.y else { return }
             table.scroll(NSPoint(x: origin.x, y: y))
