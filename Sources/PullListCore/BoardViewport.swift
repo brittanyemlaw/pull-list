@@ -1,0 +1,60 @@
+import SwiftUI
+
+struct BoardOrder: Equatable {
+    let ids: [String]
+    let search: String
+    let collapsed: Set<String>
+    let sort: SortMode
+    let move: Int
+}
+
+@MainActor final class BoardViewport {
+    weak var table: NSTableView?
+    private var pending: Task<Void, Never>?
+
+    func preserve(from old: BoardOrder, to new: BoardOrder) {
+        pending?.cancel()
+        guard old.search == new.search, old.collapsed == new.collapsed,
+              old.sort == new.sort, old.move == new.move, let table else { return }
+        let origin = table.visibleRect.origin
+        let first = table.rows(in: table.visibleRect).location
+        guard origin.y > 0, old.ids.indices.contains(first), first < table.numberOfRows,
+              let target = new.ids.firstIndex(of: old.ids[first]), target != first else { return }
+        let clipped = origin.y - table.rect(ofRow: first).minY
+
+        // List applies its diff after onChange. Only correct an unchanged scroll origin.
+        pending = Task { @MainActor [weak table] in
+            guard !Task.isCancelled, let table, table.window != nil,
+                  table.numberOfRows == new.ids.count, table.visibleRect.origin == origin else { return }
+            table.scroll(NSPoint(x: origin.x, y: table.rect(ofRow: target).minY + clipped))
+        }
+    }
+}
+
+struct BoardTableReader: NSViewRepresentable {
+    let viewport: BoardViewport
+
+    func makeNSView(context: Context) -> Reader {
+        Reader(viewport: viewport)
+    }
+
+    func updateNSView(_ view: Reader, context: Context) {}
+
+    final class Reader: NSView {
+        let viewport: BoardViewport
+
+        init(viewport: BoardViewport) {
+            self.viewport = viewport
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let table = enclosingScrollView?.documentView as? NSTableView {
+                viewport.table = table
+            }
+        }
+    }
+}

@@ -46,15 +46,19 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     }
 
     func check(_ id: String, _ phase: String) async throws {
-        for _ in 0..<6 {
+        let rows = BoardRow.rows(state.sorted)
+        for sample in 0..<6 {
             try await Task.sleep(for: .milliseconds(20))
             window.layoutIfNeeded()
+            await Task.yield()
+            if sample < 5, list.numberOfRows != rows.count { continue }
+            try #require(list.numberOfRows == rows.count)
+            try #require(table(in: host) === list)
             let row = list.rows(in: list.visibleRect).location
-            let rows = BoardRow.rows(state.sorted)
             try #require(rows.indices.contains(row))
             let clipped = list.visibleRect.minY - list.rect(ofRow: row).minY
             #expect(rows[row].id == id && abs(clipped - 11) <= 1,
-                    "\(phase): expected \(id) clipped by 11, got \(rows[row].id) clipped by \(clipped)")
+                    "\(phase), sample \(sample): expected \(id) clipped by 11, got \(rows[row].id) clipped by \(clipped)")
         }
     }
 
@@ -82,6 +86,12 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
         return .init(account: "preview", items: Array(items.dropFirst(5)), details: [:], warnings: [])
     }
     try await check(items[45].id, "removed rows above viewport")
+    await state.refresh {
+        .init(account: "preview", items: items, details: [:], warnings: [])
+    }
+    try await check(items[45].id, "restored rows above viewport")
+    state.pullRequests.removeAll { $0.id == items[45].id }
+    try await check(items[46].id, "removed visible row")
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
