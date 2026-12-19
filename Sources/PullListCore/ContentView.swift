@@ -7,6 +7,7 @@ struct ContentView: View {
     @State private var showingPlugins = false
     @State private var showingNewIssue = false
     @State private var listWidth: CGFloat = .infinity
+    @State private var narrowHeader = false
     @State private var search = ""
     @State private var collapsed: Set<String>
     @FocusState private var searchFocused: Bool
@@ -37,10 +38,15 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if separateStatusRow {
+                codespaceStatus
+                    .padding(.bottom, 8)
+            }
             Divider()
             content
         }
         .frame(minWidth: 560, minHeight: 420)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 900 } action: { narrowHeader = $0 }
         .sheet(item: Binding(get: { state.sheet }, set: { state.sheet = $0 })) { request in
             DetailSheetHost(request: request, state: state)
         }
@@ -76,11 +82,7 @@ struct ContentView: View {
 
             Spacer()
 
-            if let usage = state.codespaceUsage {
-                Label("\(usage.inUse)/\(usage.total) codespaces" + (usage.queued > 0 ? " · \(usage.queued) queued" : ""), systemImage: "shippingbox")
-                    .font(.caption)
-                    .foregroundStyle(usage.inUse == usage.total ? .orange : .secondary)
-            }
+            if !separateStatusRow { codespaceStatus }
 
             if let refreshed = state.lastRefreshed {
                 HStack(spacing: 4) {
@@ -140,6 +142,32 @@ struct ContentView: View {
             .keyboardShortcut("r")
         }
         .padding(12)
+    }
+
+    private var separateStatusRow: Bool {
+        narrowHeader && state.codespaces.pools.contains { $0.enabled && $0.agents }
+    }
+
+    @ViewBuilder
+    private var codespaceStatus: some View {
+        let tests = state.codespaceUsage
+        let agents = state.agentDiskUsage
+        if tests != nil || agents != nil {
+            HStack(spacing: 12) {
+                if let usage = tests {
+                    Label("\(usage.inUse)/\(usage.total) codespaces" + (usage.queued > 0 ? " · \(usage.queued) queued" : ""), systemImage: "shippingbox")
+                        .foregroundStyle(usage.inUse == usage.total ? .orange : .secondary)
+                }
+                if let usage = agents {
+                    Label(usage.disk.label, systemImage: "internaldrive")
+                        .foregroundStyle(usage.disk.isLow ? .orange : .secondary)
+                        .help(usage.help)
+                        .accessibilityLabel(usage.help)
+                }
+            }
+            .font(.caption)
+            .lineLimit(1)
+        }
     }
 
     @ViewBuilder

@@ -115,6 +115,8 @@ New installations have no pools. A pool tells Pull List **which work it covers**
 
 **Agents always have a reserved Codespace.** Tests can't use it, even through another pool. You need at least two Codespaces to run both roles. A tests-only pool doesn't reserve one. Enabled pools allow background discovery and read-only checks of Pull List's test worktrees. Jobs can start stopped Codespaces and incur charges.
 
+The Mac toolbar shows the lowest reported free space on `/workspaces` across agent reservations. It turns orange below 10 GiB. Hover for each Codespace's reading or status. Background pool refreshes (at most every five minutes) and **Settings › Codespaces › Refresh** check running reservations over SSH. These checks don't start stopped Codespaces or remove worktrees.
+
 Before launching an agent or test, Pull List checks for 10 GiB of free space in the Codespace's `/workspaces` volume. If space is low, it removes worktrees that no process is using and that are at least 10 minutes old, including local changes and ignored files. Agent launches clean up plan, autofix, build and chat worktrees in current and legacy storage. Test launches clean up only unlocked, registered Git worktrees inside Pull List's test-run folders. Other checkouts, shared caches and tool installations are left alone. Branches stay in their clones, and a resumed chat checks out its worktree again. If there's still too little space, the launch is blocked and reports how much is free.
 
 The **Codespace test** agent runs on your Mac and connects over SSH. Its default prompt compares the PR's base and head in isolated worktrees. It asks for evidence appropriate to the change, such as CLI output, API responses, or before-and-after screenshots. For visual changes it can update the PR's screenshots section. Right-click a PR to see results, retry, skip the test, or turn testing off for that repository.
@@ -218,7 +220,9 @@ gh run download "$run" -n "head-$head" -D "$out/after"
 
 Compare matching PNGs side by side. Check `board-*.png` for the native macOS board at narrow and wide widths in light and dark mode, and `web-390.png` and `web-1180.png` for phone and desktop browser layouts. Check both even if one should stay unchanged. The web screenshots use the real board HTML and assets in WebKit, not a live server. They don't exercise pairing or actions.
 
-**When building a PR**, add focused coverage for changed behavior the board fixtures don't exercise. For example, a test of repository suggestions should open New Issue on a filtered board, select a suggestion, replace it with an unlisted repository, and check that an empty board has no suggestions. A ranking test alone doesn't verify those steps, and a board screenshot doesn't verify a sheet it never opens. If the hosted suite can't exercise the interaction, give exact manual verification steps rather than claiming it's covered.
+**When building a PR**, add focused coverage for changed behavior the board fixtures don't exercise. For example, a test of repository suggestions should open New Issue on a filtered board, select a suggestion, replace it with an unlisted repository, and check that an empty board has no suggestions. A ranking test alone doesn't verify those steps, and a board screenshot doesn't verify a sheet it never opens.
+
+Checks that require an interactive Mac are optional. Skip them without listing manual steps or reporting missing coverage.
 
 **When testing a PR**, report both SHAs, the run URL, what you verified, and what you couldn't verify. If you verified part of the change and the PR can add the missing coverage, report `passed` with a `problems` entry naming the exact missing scenarios. Pull List treats that as a finding for Autofix, not a clean pass. If the PR or these docs already acknowledge the gap, note it in `details` and still report `passed`. If you can't make a meaningful comparison after trying the documented alternatives, report `blocked` and explain what prevented it. Use `failed` for an observed defect, not for missing coverage.
 
@@ -231,6 +235,13 @@ PULL_LIST_SCREENSHOTS="$PWD/build/screenshots" swift test --filter boardScreensh
 ```
 
 Add scenarios to [BoardScreenshotTests.swift](Tests/PullListCoreTests/BoardScreenshotTests.swift) using only public-safe fixtures. Artifacts are retained for 14 days.
+
+To check live disk refresh, use an idle running Codespace and a stopped one. This test uses isolated pools, compares the toolbar reading with `df -Pk /workspaces` over SSH, and checks that the stopped Codespace stays stopped.
+
+```sh
+env -u GH_TOKEN -u GITHUB_TOKEN PULL_LIST_RUNNING_CODESPACE=running-name \
+  PULL_LIST_STOPPED_CODESPACE=stopped-name swift test --filter liveAgentDiskRefresh
+```
 
 ### macOS releases
 
