@@ -38,7 +38,14 @@ public final class AppState {
     var recentEmoji: [String] = []
     var requestingCopilot: Set<String> = []
     var rerunningChecks: Set<String> = []
-    var signedIn: Bool
+    private var authGeneration = 0
+    var signedIn: Bool {
+        didSet {
+            authGeneration += 1
+            isLoading = false
+            rolloutAccount = nil
+        }
+    }
     var agentRuns: [String: AgentRun] = [:]
     var codespaceTests: [String: CodespaceTest] = [:]
     var chats: [String: ChatThread] = [:]
@@ -238,13 +245,20 @@ public final class AppState {
     }
 
     public func refresh() async {
+        await refresh { try await GitHubClient.fetch(lanes: lanes, hiddenIssueTypes: workflow.hiddenTypeNames) }
+    }
+
+    func refresh(fetch: () async throws -> GitHubClient.Fetched) async {
         guard signedIn, !isLoading else { return }
+        let generation = authGeneration
         refreshCodespacePool()
         isLoading = true
+        defer { if generation == authGeneration { isLoading = false } }
         errorMessage = nil
         do {
-            let fetched = try await GitHubClient.fetch(lanes: lanes, hiddenIssueTypes: workflow.hiddenTypeNames)
-            guard signedIn, let account = fetched.account else { throw GitHubError(message: "couldn't verify the GitHub account") }
+            let fetched = try await fetch()
+            guard generation == authGeneration else { return }
+            guard let account = fetched.account else { throw GitHubError(message: "couldn't verify the GitHub account") }
             rolloutAccount = account
             if let warning = fetched.warnings.first {
                 errorMessage = "github hid some results: \(warning)"
@@ -253,7 +267,10 @@ public final class AppState {
             seedOrdering(for: pullRequests)
             annotations.linkPulls(pullRequests, account: account)
             save()
-            for plugin in plugins { await plugin.refreshed(pullRequests, details: fetched.details) }
+            for plugin in plugins {
+                await plugin.refreshed(pullRequests, details: fetched.details)
+                guard generation == authGeneration else { return }
+            }
             clearSettledReviewRequests(for: pullRequests)
             clearStaleWorking(for: pullRequests)
             lastRefreshed = Date()
@@ -261,12 +278,11 @@ public final class AppState {
             saveCache()
             retryQueuedReruns()
             runAuto()
-        } catch is SignedOut {
-            signOut()
         } catch {
+            guard generation == authGeneration else { return }
+            if error is SignedOut { return signOut() }
             errorMessage = GitHubClient.friendlyMessage(error)
         }
-        isLoading = false
     }
 
     func beginSignIn() {
@@ -314,7 +330,6 @@ public final class AppState {
     func signOut() {
         Auth.signOut()
         signedIn = false
-        rolloutAccount = nil
         pullRequests = []
         lastRefreshed = nil
         hasSyncedThisLaunch = false
@@ -1481,9 +1496,10 @@ public final class AppState {
             LocalPlan.cleanUp(path)
         }
         guard let id = run.buildTaskID else { return }
+        let generation = authGeneration
         do {
             let result = try await task(run.repo, id)
-            guard agentRuns[key]?.buildTaskID == id else { return }
+            guard generation == authGeneration, agentRuns[key]?.buildTaskID == id else { return }
             if let url = result.html_url, url != run.buildTaskURL { updateRun(key) { $0.buildTaskURL = url } }
             guard AgentClient.terminal.contains(result.state) else { return }
             if ["failed", "timed_out", "cancelled"].contains(result.state) {
@@ -1495,11 +1511,11 @@ public final class AppState {
                 return
             }
             let message = try await reply(session.id)
-            guard agentRuns[key]?.buildTaskID == id else { return }
+            guard generation == authGeneration, agentRuns[key]?.buildTaskID == id else { return }
             finishBuild(key: key, message: message ?? "")
-        } catch is SignedOut {
-            signOut()
         } catch {
+            guard generation == authGeneration, agentRuns[key]?.buildTaskID == id else { return }
+            if error is SignedOut { return signOut() }
             updateRun(key) { $0.buildProgress = "couldn't check build: \(GitHubClient.friendlyMessage(error))" }
         }
     }

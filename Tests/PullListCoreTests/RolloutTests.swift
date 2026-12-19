@@ -74,6 +74,47 @@ struct RolloutTests {
         #expect(state.annotations["team/docs#7"] == nil)
     }
 
+    @Test func newSignInRefreshesWhileOldFetchIsPending() async {
+        let state = AppState(previewItems: [])
+        await state.refresh {
+            state.signedIn = false
+            state.signedIn = true
+            await state.refresh {
+                .init(account: "new", items: [item(2)], details: [:], warnings: [])
+            }
+            return .init(account: "old", items: [item(1)], details: [:], warnings: [])
+        }
+        #expect(state.rolloutAccount == "new")
+        #expect(state.pullRequests.map(\.number) == [2])
+        #expect(!state.isLoading)
+    }
+
+    @Test func staleCloudErrorsLeaveReplacementAndSignInAlone() async {
+        let state = AppState(previewItems: [])
+        var original = run()
+        original.buildTaskID = "old"
+        var replacement = run()
+        replacement.buildTaskID = "new"
+        replacement.buildProgress = "running"
+        state.agentRuns[issue] = original
+        await state.checkBuild(key: issue, run: original, task: { _, _ in
+            state.agentRuns[issue] = replacement
+            throw URLError(.timedOut)
+        })
+        #expect(state.agentRuns[issue] == replacement)
+
+        await state.checkBuild(key: issue, run: replacement, task: { _, id in
+            .init(id: id, html_url: nil, state: "completed",
+                  sessions: [.init(id: "session", state: "completed", created_at: nil)])
+        }, reply: { _ in
+            state.signedIn = false
+            state.signedIn = true
+            throw URLError(.notConnectedToInternet)
+        })
+        #expect(state.signedIn)
+        #expect(state.agentRuns[issue] == replacement)
+    }
+
     @Test func clearedCloudLaunchCannotReplaceOrFailRestartedBuild() {
         let state = AppState(previewItems: [])
         let original = Date()
