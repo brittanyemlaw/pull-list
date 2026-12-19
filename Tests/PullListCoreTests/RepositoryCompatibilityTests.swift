@@ -67,10 +67,18 @@ func checkNewIssueSheet(state: AppState, repository: String, search: String? = n
         try replaceText(in: field, with: search, window: parent)
     }
     try await waitForLayout { controls(NSTableView.self, in: board).first?.numberOfRows == 1 }
-    let plus = try #require(controls(NSButton.self, in: board).first {
-        $0.accessibilityLabel() == "New Issue" || $0.toolTip == "New Issue"
-    })
-    plus.performClick(nil)
+    func newIssueButton(in element: any NSAccessibilityProtocol) -> (any NSAccessibilityProtocol)? {
+        if element.accessibilityRole() == .button,
+           [element.accessibilityLabel(), element.accessibilityTitle(), element.accessibilityHelp()].contains("New Issue") {
+            return element
+        }
+        for case let child as any NSAccessibilityProtocol in element.accessibilityChildren() ?? [] {
+            if let button = newIssueButton(in: child) { return button }
+        }
+        return nil
+    }
+    let plus = try #require(newIssueButton(in: board))
+    try #require(plus.accessibilityPerformPress())
     try await waitForLayout { parent.attachedSheet?.contentView != nil }
     let window = try #require(parent.attachedSheet)
     let host = try #require(window.contentView)
