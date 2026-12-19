@@ -3,58 +3,50 @@ import Foundation
 import Testing
 @testable import PullListCore
 
-@Test func agentDiskCleanupReclaimsOnlyUntilThereIsEnoughSpace() throws {
+@Test func agentDiskCleanupLeavesWorktreesAloneWhileThereIsEnoughSpace() throws {
     let fixture = try DiskFixture()
     defer { fixture.cleanUp() }
     let plan = try fixture.worktree("plan")
-    let autofix = try fixture.worktree("autofix")
 
     #expect(try fixture.check(free: 200) == "ready")
     #expect(FileManager.default.fileExists(atPath: plan.path))
-    #expect(try fixture.check(free: 0, enoughAfterRemoving: plan) == "ready")
-    #expect(!FileManager.default.fileExists(atPath: plan.path))
-    #expect(FileManager.default.fileExists(atPath: autofix.path))
 }
 
-@Test func agentDiskCleanupPreservesWorkWithLocalState() throws {
+@Test func agentDiskCleanupRemovesEveryIdleWorktreeIncludingLocalState() throws {
     let fixture = try DiskFixture()
     defer { fixture.cleanUp() }
     let tracked = try fixture.worktree("plan")
     let ignored = try fixture.worktree("autofix")
-    let unpublished = try fixture.worktree("autofix")
-    let reflog = try fixture.worktree("plan")
     let locked = try fixture.worktree("plan")
-    let recent = try fixture.worktree("autofix", old: false)
     let chat = try fixture.worktree("chat")
-    let foreign = try fixture.worktree("plan", fromOutsidePullList: true)
     let removable = try fixture.worktree("autofix")
     try Data("changed".utf8).write(to: tracked.appendingPathComponent("tracked"))
     try Data("notes".utf8).write(to: ignored.appendingPathComponent("ignored"))
-    try fixture.git("-C", unpublished.path, "commit", "-qm", "local", "--allow-empty")
-    try fixture.git("-C", reflog.path, "commit", "-qm", "local", "--allow-empty")
-    try fixture.git("-C", reflog.path, "reset", "--soft", "origin/main")
     try fixture.git("-C", fixture.clone.path, "worktree", "lock", locked.path)
+
+    #expect(try fixture.check(free: 0, enoughAfterRemoving: removable) == "ready")
+    for removed in [tracked, ignored, locked, chat, removable] {
+        #expect(!FileManager.default.fileExists(atPath: removed.path))
+    }
+    #expect(!FileManager.default.fileExists(atPath: tracked.deletingLastPathComponent().path))
+}
+
+@Test func agentDiskCleanupKeepsWorktreesInUseRecentOrOutsidePullList() throws {
+    let fixture = try DiskFixture()
+    defer { fixture.cleanUp() }
+    let running = try fixture.worktree("build")
+    let added = try fixture.worktree("plan")
+    let wrapped = try fixture.worktree("plan")
+    let recent = try fixture.worktree("autofix", old: false)
+    let foreign = try fixture.worktree("plan", fromOutsidePullList: true)
+    let removable = try fixture.worktree("autofix")
+    try fixture.process(cwd: running.appendingPathComponent("sub"), arguments: ["copilot", "--add-dir", added.path])
+    try fixture.process(cwd: fixture.root, arguments: ["sh", "-c", "copilot -p x --add-dir '\(wrapped.path)' > log"])
 
     #expect(try fixture.check(free: 0) == "low 0")
     #expect(!FileManager.default.fileExists(atPath: removable.path))
-    for preserved in [tracked, ignored, unpublished, reflog, locked, recent, chat, foreign] {
+    for preserved in [running, added, wrapped, recent, foreign] {
         #expect(FileManager.default.fileExists(atPath: preserved.path))
-    }
-}
-
-@Test func agentDiskCleanupDefersWhileAnotherAgentIsRunning() throws {
-    let fixture = try DiskFixture()
-    defer { fixture.cleanUp() }
-    let plan = try fixture.worktree("plan")
-    for root in [fixture.root, fixture.legacy] {
-        let runs = root.appendingPathComponent("runs")
-        try FileManager.default.createDirectory(at: runs, withIntermediateDirectories: true)
-        let marker = runs.appendingPathComponent("run.pid")
-        try "\(ProcessInfo.processInfo.processIdentifier)\n".write(to: marker, atomically: true, encoding: .utf8)
-
-        #expect(try fixture.check(free: 0) == "busy 0")
-        #expect(FileManager.default.fileExists(atPath: plan.path))
-        try FileManager.default.removeItem(at: marker)
     }
 }
 
@@ -71,15 +63,120 @@ import Testing
     #expect(try fixture.git("-C", fixture.legacyClone.path, "rev-parse", branch) == head)
 }
 
-@Test func agentDiskCleanupPreservesBuildCommitsOnlyInItsHeadReflog() throws {
+@Test func testerDiskCleanupReclaimsAnIdleWorktreeFromThePrimaryCloneOnlyWhenLow() throws {
     let fixture = try DiskFixture()
     defer { fixture.cleanUp() }
-    let build = try fixture.legacyBuild()
-    try fixture.git("-C", build.path, "commit", "-qm", "unpublished build", "--allow-empty")
-    try fixture.git("-C", build.path, "reset", "--soft", "origin/main")
+    let test = try fixture.testWorktree()
+    let agent = try fixture.worktree("plan")
+    try Data("build output".utf8).write(to: test.appendingPathComponent("ignored"))
 
+    #expect(try fixture.check(free: 200, forTests: true) == "ready")
     #expect(try fixture.check(free: 0) == "low 0")
-    #expect(FileManager.default.fileExists(atPath: build.path))
+    #expect(FileManager.default.fileExists(atPath: test.path))
+    #expect(!FileManager.default.fileExists(atPath: agent.path))
+    let otherAgent = try fixture.worktree("autofix")
+
+    #expect(try fixture.check(free: 0, enoughAfterRemoving: test, forTests: true) == "ready")
+    #expect(!FileManager.default.fileExists(atPath: test.deletingLastPathComponent().path))
+    #expect(!(try fixture.git("-C", fixture.origin.path, "worktree", "list", "--porcelain")).contains(test.path))
+    #expect(FileManager.default.fileExists(atPath: otherAgent.path))
+    #expect(FileManager.default.fileExists(atPath: fixture.origin.appendingPathComponent("tracked").path))
+}
+
+@Test func testerDiskCleanupKeepsActiveRecentLockedAndUnregisteredCheckouts() throws {
+    let fixture = try DiskFixture()
+    defer { fixture.cleanUp() }
+    let active = try fixture.testWorktree()
+    let recent = try fixture.testWorktree(old: false)
+    let locked = try fixture.testWorktree()
+    try fixture.git("-C", fixture.origin.path, "worktree", "lock", locked.path)
+    let outsideRun = try fixture.testWorktree(run: "manual")
+    let independent = fixture.root.appendingPathComponent("tests/\(UUID().uuidString)/clone")
+    try FileManager.default.createDirectory(at: independent.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try fixture.git("clone", "-q", fixture.origin.path, independent.path)
+    try fixture.process(cwd: active.appendingPathComponent("tmp"), arguments: ["ruby"])
+
+    #expect(try fixture.check(free: 0, forTests: true) == "low 0")
+    for preserved in [active, recent, locked, outsideRun, independent] {
+        #expect(FileManager.default.fileExists(atPath: preserved.path))
+    }
+}
+
+@MainActor private func queuedStack() -> AppState {
+    let state = AppState(previewItems: [item(41, "First", .success, .none), item(42, "Second", .success, .none)])
+    for pr in state.pullRequests {
+        state.codespaceTests[pr.key] = CodespaceTest(status: .queued, startedAt: Date(), updatedAt: Date())
+    }
+    return state
+}
+
+private let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test", repository: "sample/atlas",
+                                         state: "Available", lastUsedAt: nil)
+
+@Test @MainActor func testerPreflightBlocksTheStackWhenCleanupIsNotEnough() async throws {
+    let fixture = try DiskFixture()
+    defer { fixture.cleanUp() }
+    let tree = try fixture.testWorktree()
+    let state = queuedStack()
+    let task = state.launchTest(state.pullRequests, codespace: testBox, ssh: { _, script, _ in
+        try fixture.preflight(script)
+    }) { _, _ in
+        Issue.record("Tester launched with insufficient space")
+        return "unexpected"
+    }
+    #expect(state.testCodespacesInUse == [testBox.name])
+    await task?.value
+    #expect(!FileManager.default.fileExists(atPath: tree.path))
+    #expect(state.testCodespacesInUse.isEmpty)
+    for pr in state.pullRequests {
+        let test = try #require(state.codespaceTests[pr.key])
+        #expect(test.status == .blocked)
+        #expect(test.summary?.contains("test-box has only 4 MiB free in /workspaces (needs 10 GiB)") == true)
+        #expect(test.summary?.contains("idle Pull List test worktrees") == true)
+        #expect(test.base == nil)
+    }
+}
+
+@Test @MainActor func cancellingDuringPreparationReleasesTheStackWithoutLaunching() async throws {
+    let state = queuedStack()
+    let task = state.launchTest(state.pullRequests, codespace: testBox, ssh: { _, _, _ in
+        Issue.record("Cleanup ran after cancellation")
+        return Data("ready".utf8)
+    }) { _, _ in
+        Issue.record("Cancelled tester launched")
+        return "unexpected"
+    }
+    state.clearTest(try #require(state.pullRequests.last))
+    #expect(state.codespaceTests.isEmpty)
+    #expect(state.testCodespacesInUse == [testBox.name])
+    await task?.value
+    #expect(state.codespaceTests.isEmpty)
+    #expect(state.testCodespacesInUse.isEmpty)
+}
+
+@Test @MainActor func testerStartsOnceForTheStackAfterCleanupFreesSpace() async throws {
+    let fixture = try DiskFixture()
+    defer { fixture.cleanUp() }
+    let tree = try fixture.testWorktree()
+    let state = queuedStack()
+    var launches = 0
+    let task = state.launchTest(state.pullRequests, codespace: testBox, ssh: { _, script, _ in
+        try fixture.preflight(script, enoughAfterRemoving: tree)
+    }) { _, _ in
+        #expect(!FileManager.default.fileExists(atPath: tree.path))
+        launches += 1
+        return "stack-run"
+    }
+    await task?.value
+    #expect(launches == 1)
+    for pr in state.pullRequests {
+        let test = try #require(state.codespaceTests[pr.key])
+        #expect(test.status == .running)
+        #expect(test.base == "stack-run")
+    }
+    #expect(state.testCodespacesInUse == [testBox.name])
+    state.codespaceTests.removeAll()
+    #expect(state.testCodespacesInUse.isEmpty)
 }
 
 private struct DiskFixture {
@@ -88,8 +185,9 @@ private struct DiskFixture {
     var clone: URL { root.appendingPathComponent("clones/team/project") }
     var legacy: URL { workspace.appendingPathComponent("pull-list") }
     var legacyClone: URL { legacy.appendingPathComponent("clones/team-project") }
-    private var origin: URL { workspace.appendingPathComponent("origin") }
+    var origin: URL { workspace.appendingPathComponent("origin") }
     private var bin: URL { workspace.appendingPathComponent("bin") }
+    private var proc: URL { workspace.appendingPathComponent("proc") }
 
     init() throws {
         let files = FileManager.default
@@ -101,10 +199,11 @@ private struct DiskFixture {
         try files.createDirectory(at: origin, withIntermediateDirectories: true)
         try files.createDirectory(at: clone.deletingLastPathComponent(), withIntermediateDirectories: true)
         try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        try files.createDirectory(at: proc, withIntermediateDirectories: true)
         let df = bin.appendingPathComponent("df")
         try """
         #!/bin/sh
-        if [ -n "$RECLAIMED_TREE" ] && [ ! -e "$RECLAIMED_TREE" ]; then FREE_KIB=200; fi
+        if [ -n "$RECLAIMED_TREE" ] && [ ! -e "$RECLAIMED_TREE" ]; then FREE_KIB=10485760; fi
         printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 400 400 %s 100%% /workspaces\\n' "$FREE_KIB"
         """.write(to: df, atomically: true, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: df.path)
@@ -119,13 +218,28 @@ private struct DiskFixture {
     func worktree(_ group: String, old: Bool = true, fromOutsidePullList: Bool = false) throws -> URL {
         let scope = "team+project-1-\(UUID().uuidString)"
         let directory = root.appendingPathComponent("worktrees/\(group)/\(scope)")
-        let tree = group == "plan" ? directory.appendingPathComponent("team+project") : directory
+        let tree = ["plan", "build"].contains(group) ? directory.appendingPathComponent("team+project") : directory
         try FileManager.default.createDirectory(at: tree.deletingLastPathComponent(), withIntermediateDirectories: true)
         let repo = fromOutsidePullList ? origin : clone
         if fromOutsidePullList {
             try git("-C", repo.path, "update-ref", "refs/remotes/origin/main", "HEAD")
         }
         try git("-C", repo.path, "worktree", "add", "-q", "--detach", tree.path, "origin/main")
+        if old { try age(tree) }
+        return tree
+    }
+
+    func process(cwd: URL, arguments: [String]) throws {
+        let entry = proc.appendingPathComponent(String(Int.random(in: 1...999_999)))
+        try FileManager.default.createDirectory(at: entry, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: entry.appendingPathComponent("cwd").path, withDestinationPath: cwd.path)
+        try Data(arguments.map { $0 + "\0" }.joined().utf8).write(to: entry.appendingPathComponent("cmdline"))
+    }
+
+    func testWorktree(run: String = UUID().uuidString, old: Bool = true) throws -> URL {
+        let tree = root.appendingPathComponent("tests/\(run)/base")
+        try FileManager.default.createDirectory(at: tree.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try git("-C", origin.path, "worktree", "add", "-q", "--detach", tree.path, "HEAD")
         if old { try age(tree) }
         return tree
     }
@@ -152,9 +266,20 @@ private struct DiskFixture {
         try run("/usr/bin/git", arguments)
     }
 
-    func check(free: Int, enoughAfterRemoving tree: URL? = nil) throws -> String {
-        try run("/bin/bash", ["-c", CodespaceRunner.diskSpaceScript, "disk-test", root.path, "200"],
+    func check(free: Int, enoughAfterRemoving tree: URL? = nil, forTests: Bool = false) throws -> String {
+        try run("/bin/bash", ["-c", CodespaceRunner.diskSpaceScript, "disk-test", root.path, "200", proc.path, forTests ? "tests" : "agents"],
                 extraEnvironment: ["FREE_KIB": String(free), "RECLAIMED_TREE": tree?.path ?? ""])
+    }
+
+    func preflight(_ script: String, enoughAfterRemoving tree: URL? = nil) throws -> Data {
+        let parts = script.split(separator: "\n", maxSplits: 1)
+        try #require(parts.count == 2)
+        let arguments = parts[0].split(separator: " ")
+        try #require(arguments.count == 6 && arguments[5] == "tests")
+        let result = try run("/bin/bash", ["-c", String(parts[1]), "disk-test",
+                                          root.path, String(arguments[3]), proc.path, String(arguments[5])],
+                             extraEnvironment: ["FREE_KIB": "4096", "RECLAIMED_TREE": tree?.path ?? ""])
+        return Data(result.utf8)
     }
 
     func cleanUp() {

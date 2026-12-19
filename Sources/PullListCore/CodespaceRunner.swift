@@ -18,26 +18,47 @@ enum CodespaceRunner {
     }
 
     /// Starts a stopped codespace and waits up to 5 minutes for it to be ready.
-    static func ensureStarted(_ codespace: CLIRunner.Codespace) throws {
-        if codespace.available { return }
+    @discardableResult
+    static func ensureStarted(_ codespace: CLIRunner.Codespace, forTests: Bool = false,
+                              readinessTimeout: TimeInterval = 300,
+                              shell: (String, TimeInterval) -> Data? = CLIRunner.shell) throws -> Bool {
+        if codespace.available { return false }
         let label = codespace.displayName.isEmpty ? codespace.name : codespace.displayName
         let endpoint = "user/codespaces/\(codespace.name)"
         func currentState() -> String? {
-            CLIRunner.shell("gh api \(endpoint) --jq .state").map {
+            shell("gh api \(endpoint) --jq .state", 30).map {
                 String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
         let state = currentState() ?? codespace.state
-        if state == "Available" { return }
-        if state != "Starting", CLIRunner.shell("gh api -X POST \(endpoint)/start", timeout: 60) == nil {
+        if state == "Available" { return false }
+        let started = state != "Starting"
+        if started, shell("gh api -X POST \(endpoint)/start", 60) == nil {
             throw CLIRunner.Failure(message: "Couldn't start \(label) (\(state)). Check its status on GitHub.")
         }
-        let deadline = Date().addingTimeInterval(300)
+        let deadline = Date().addingTimeInterval(readinessTimeout)
         while Date() < deadline {
             Thread.sleep(forTimeInterval: 10)
-            if currentState() == "Available" { return }
+            if currentState() == "Available" { return started }
         }
-        throw CLIRunner.Failure(message: "\(label) didn't start within 5 minutes. Retry once it's running.")
+        let timeout = "\(label) didn't start within 5 minutes."
+        if forTests && started {
+            do {
+                try stopAfterFailedTestSetup(codespace.name, shell: shell)
+            } catch {
+                NSLog("%@", error.message)
+                throw CLIRunner.Failure(message: "\(timeout) \(error.message)")
+            }
+            throw CLIRunner.Failure(message: "\(timeout) Pull List requested a stop. Retry the test.")
+        }
+        throw CLIRunner.Failure(message: "\(timeout) Retry once it's running.")
+    }
+
+    static func stopAfterFailedTestSetup(_ codespace: String,
+                                         shell: (String, TimeInterval) -> Data? = CLIRunner.shell) throws(CLIRunner.Failure) {
+        guard shell("gh api -X POST user/codespaces/\(codespace)/stop", 60) != nil else {
+            throw CLIRunner.Failure(message: "Couldn't stop \(codespace) after test setup failed. Check its status on GitHub.")
+        }
     }
 
     /// A git credential helper that hands git the codespace's own token whenever it's needed, including lazy blob fetches while the agent reads files. The token isn't stored.
@@ -61,6 +82,8 @@ enum CodespaceRunner {
         let path: String
         let mode: Mode
         var needsWrite = false
+        /// Keep an existing checkout at `path` instead of creating one.
+        var reuse = false
     }
 
     struct Setup: Sendable {
@@ -108,7 +131,7 @@ enum CodespaceRunner {
         """
     }
 
-    static func chatSpec(_ pr: WorkItem, scope: String) throws -> Spec {
+    static func chatSpec(_ pr: WorkItem, scope: String, existing: String? = nil) throws -> Spec {
         let mode: Spec.Mode
         if pr.isIssue {
             mode = .readOnly(hint: pr.baseRef ?? "")
@@ -117,7 +140,7 @@ enum CodespaceRunner {
         } else {
             mode = .pull(try CLIRunner.PullHead(pr))
         }
-        return Spec(repo: pr.repo, path: worktree("chat", scope), mode: mode)
+        return Spec(repo: pr.repo, path: existing ?? worktree("chat", scope), mode: mode, reuse: existing != nil)
     }
 
     /// Prepares clones and worktrees in the codespace with plain git; no agent is involved.
@@ -126,7 +149,7 @@ enum CodespaceRunner {
         for spec in specs {
             let repo = spec.repo
             let tree = quoted(spec.path)
-            let checkout: String
+            var checkout: String
             switch spec.mode {
             case .readOnly(let hint):
                 checkout = """
@@ -153,6 +176,9 @@ enum CodespaceRunner {
                 [ -n "$B" ] && git fetch -q origin "+refs/heads/$B:refs/remotes/origin/$B" || return 1
                 mkdir -p "$(dirname \(tree))" && git worktree add -q -b \(quoted(branch)) \(tree) "origin/$B" || return 1
                 """
+            }
+            if spec.reuse {
+                checkout = "if [ ! -f \(tree)/.git ]; then\n\(checkout)\nfi"
             }
             let write = spec.needsWrite
                 ? "git push --dry-run -q origin \"refs/remotes/origin/$B:refs/heads/pull-list-write-check\" >/dev/null 2>&1 || W=no"

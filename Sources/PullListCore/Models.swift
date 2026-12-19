@@ -535,7 +535,7 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
 }
 public struct Annotation: Codable, Sendable {
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case emoji, priority, order, reviewRequestedAt, batchedForRollout, lastSeenFeedbackAt, workingMarker, workingSince, workingElsewhere, autofixNotes
+        case emoji, priority, order, reviewRequestedAt, batchedForRollout, rollouts, lastSeenFeedbackAt, workingMarker, workingSince, workingElsewhere, autofixNotes
     }
 
     private struct AnyKey: CodingKey {
@@ -552,6 +552,7 @@ public struct Annotation: Codable, Sendable {
     var order: Int = 0
     var reviewRequestedAt: Date?
     var batchedForRollout = false
+    var rollouts: [String: RolloutNote] = [:]
     var lastSeenFeedbackAt: Date?
     var workingMarker: String?
     var workingSince: Date?
@@ -578,6 +579,7 @@ public struct Annotation: Codable, Sendable {
         order = (try? container.decodeIfPresent(Int.self, forKey: .order)).flatMap { $0 } ?? 0
         reviewRequestedAt = Annotation.lenientDate(container, .reviewRequestedAt)
         batchedForRollout = (try? container.decodeIfPresent(Bool.self, forKey: .batchedForRollout)) ?? false
+        rollouts = (try? container.decodeIfPresent([String: RolloutNote].self, forKey: .rollouts)) ?? [:]
         lastSeenFeedbackAt = Annotation.lenientDate(container, .lastSeenFeedbackAt)
         workingMarker = (try? container.decodeIfPresent(String.self, forKey: .workingMarker)).flatMap { $0 }
         workingSince = Annotation.lenientDate(container, .workingSince)
@@ -599,6 +601,7 @@ public struct Annotation: Codable, Sendable {
         try container.encode(order, forKey: .order)
         try container.encodeIfPresent(reviewRequestedAt, forKey: .reviewRequestedAt)
         if batchedForRollout { try container.encode(true, forKey: .batchedForRollout) }
+        if !rollouts.isEmpty { try container.encode(rollouts, forKey: .rollouts) }
         try container.encodeIfPresent(lastSeenFeedbackAt, forKey: .lastSeenFeedbackAt)
         if workingElsewhere { try container.encode(true, forKey: .workingElsewhere) }
         if !autofixNotes.isEmpty { try container.encode(autofixNotes, forKey: .autofixNotes) }

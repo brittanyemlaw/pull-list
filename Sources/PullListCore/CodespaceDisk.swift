@@ -1,29 +1,33 @@
+import Foundation
+
 extension CodespaceRunner {
     private static let minimumFreeGiB = 10
 
-    static func ensureDiskSpace(in codespace: String) throws {
+    static func ensureDiskSpace(in codespace: String, forTests: Bool = false,
+                                ssh: (String, String, TimeInterval) throws -> Data? = CodespaceRunner.ssh) throws {
         let minimumFreeKiB = minimumFreeGiB * 1024 * 1024
-        let script = "set -- \(root) \(minimumFreeKiB)\n" + diskSpaceScript
-        let fields = ssh(codespace, script, timeout: 600).map {
+        let script = "set -- \(root) \(minimumFreeKiB) /proc \(forTests ? "tests" : "agents")\n" + diskSpaceScript
+        let fields = try ssh(codespace, script, 1800).map {
             String(decoding: $0, as: UTF8.self).split(whereSeparator: \.isWhitespace)
         }
         if fields == ["ready"] { return }
-        guard let fields, fields.count == 2, ["low", "busy"].contains(fields[0]),
+        guard let fields, fields.count == 2, fields[0] == "low",
               let free = Int(fields[1]), free >= 0 else {
             throw CLIRunner.Failure(message: "Couldn't check free disk space in \(codespace). Verify SSH in Settings > Codespaces.")
         }
-        let detail = fields[0] == "busy"
-            ? "Cleanup was skipped because another agent may still be running. Retry after it finishes or free space manually."
-            : "Pull List couldn't reclaim enough space from unused worktrees. Free space or use another Codespace."
-        throw CLIRunner.Failure(message: "\(codespace) has only \(free / 1024) MiB free in /workspaces (needs \(minimumFreeGiB) GiB). \(detail)")
+        let worktrees = forTests ? "Pull List test worktrees" : "Pull List agent worktrees"
+        throw CLIRunner.Failure(message: "\(codespace) has only \(free / 1024) MiB free in /workspaces (needs \(minimumFreeGiB) GiB) after cleanup of idle \(worktrees). Free space or use another Codespace.")
     }
 
+    /// Below the minimum, reclaims idle worktrees for the launching role, including local changes. Branches stay in their clones.
     static let diskSpaceScript = #"""
     export LC_ALL=C GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1
     shopt -s nullglob
     root=$1
     legacy="${root%/*}/pull-list"
     minimum_free=$2
+    proc=${3:-/proc}
+    role=${4:-agents}
 
     free_kib() {
       local free
@@ -35,62 +39,67 @@ extension CodespaceRunner {
     free=$(free_kib) || exit 1
     if (( free >= minimum_free )); then echo ready; exit 0; fi
 
-    for marker in "$root"/runs/*.pid "$legacy"/runs/*.pid; do
-      [[ -e "$marker" ]] || continue
-      [[ -f "${marker%.pid}.exit" ]] && continue
-      if ! read -r pid < "$marker" || [[ ! $pid =~ ^[1-9][0-9]*$ ]] || kill -0 "$pid" 2>/dev/null; then
-        echo "busy $free"
-        exit 0
-      fi
+    in_use=()
+    for process in "$proc"/[0-9]*; do
+      path=$(readlink "$process/cwd" 2>/dev/null) && in_use+=("$path")
+      while IFS= read -r -d '' path; do
+        in_use+=("$path")
+      done < "$process/cmdline" 2>/dev/null
     done
 
-    reclaim() {
-      local storage=$1 tree=$2 group=$3 scope=$4 common head history ref commit status
-      local managed='-[0-9]+-[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$'
-      case "$group" in
-        build) [[ $scope =~ ^pull-list-.+-[0-9]+$ ]] || return 1 ;;
-        *) [[ $storage == "$legacy" || $scope =~ $managed ]] || return 1 ;;
-      esac
-      [[ -f "$tree/.git" && ! -L "$tree/.git" ]] || return 1
-      [[ $(cd -P -- "$tree" && pwd -P) == "$tree" ]] || return 1
-      [[ -n $(find "$tree/.git" -mmin +59 -print) ]] || return 1
-      [[ $(git -C "$tree" rev-parse --show-toplevel) == "$tree" ]] || return 1
-      common=$(git -C "$tree" rev-parse --path-format=absolute --git-common-dir) || return 1
-      case "$common" in "$storage"/clones/*/.git) ;; *) return 1;; esac
-      [[ $(cd -P -- "$common" && pwd -P) == "$common" ]] || return 1
-      head=$(git -C "$tree" rev-parse --verify HEAD) || return 1
-      history=$(git -C "$tree" reflog show --format=%H HEAD) || return 1
-      # Removing a worktree also removes its HEAD reflog.
-      if [[ $group == build ]]; then
-        ref=$(git -C "$tree" symbolic-ref -q HEAD) || return 1
-        [[ $ref == refs/heads/pull-list/* ]] || return 1
-        for commit in $history; do
-          [[ $commit == "$head" ]] || git -C "$tree" merge-base --is-ancestor "$commit" "$head" || return 1
-        done
-      else
-        git -C "$tree" symbolic-ref -q HEAD >/dev/null
-        [[ $? -eq 1 && $history == "$head" ]] || return 1
-        ref=$(git -C "$tree" for-each-ref --count=1 --contains="$head" --format='%(refname)' refs/remotes/origin/) || return 1
-        [[ -n $ref ]] || return 1
-      fi
-      status=$(git -C "$tree" -c core.fsmonitor=false status --porcelain --untracked-files=normal --ignored=matching) || return 1
-      [[ -z $status ]] || return 1
-      git --git-dir="$common" -c core.fsmonitor=false worktree remove -- "$tree"
+    # Matches the tree as a working directory or anywhere in an argument, such as the agent's sh -c wrapper.
+    used() {
+      local path
+      for path in "${in_use[@]}"; do
+        case "$path" in
+          "$1" | "$1"/* | *[\ \'\"=]"$1" | *[\ \'\"=]"$1"[/\ \'\"]*) return 0 ;;
+        esac
+      done
+      return 1
     }
 
-    for storage in "$legacy" "$root"; do
-      for tree in "$storage"/worktrees/build/*/* "$storage"/worktrees/plan/*/* \
-                  "$storage"/worktrees/plan/* "$storage"/worktrees/autofix/*; do
-        relative=${tree#"$storage"/worktrees/}
-        group=${relative%%/*}
-        scope=${relative#*/}
-        scope=${scope%%/*}
-        if reclaim "$storage" "$tree" "$group" "$scope"; then
-          free=$(free_kib) || exit 1
-          if (( free >= minimum_free )); then echo ready; exit 0; fi
-        fi
+    reclaim() {
+      local storage=$1 tree=$2 common admin
+      [[ -f "$tree/.git" && ! -L "$tree/.git" ]] || return 1
+      [[ $(cd -P -- "$tree" && pwd -P) == "$tree" ]] || return 1
+      used "$tree" && return 1
+      # Leave a launch time to start its agent after preparing the checkout.
+      [[ -n $(find "$tree/.git" -mmin +10 -print) ]] || return 1
+      common=$(git -C "$tree" rev-parse --path-format=absolute --git-common-dir) || return 1
+      [[ $(cd -P -- "$common" && pwd -P) == "$common" ]] || return 1
+      if [[ $role == tests ]]; then
+        admin=$(git -C "$tree" rev-parse --absolute-git-dir) || return 1
+        [[ ${admin%/*} == "$common/worktrees" && $(cd -P -- "$admin" && pwd -P) == "$admin" &&
+           -f "$admin/gitdir" && ! -L "$admin/gitdir" &&
+           $(cat "$admin/gitdir") == "$tree/.git" ]] || return 1
+        git --git-dir="$common" worktree remove --force -- "$tree" >/dev/null 2>&1
+        return
+      fi
+      case "$common" in "$storage"/clones/*/.git) ;; *) return 1;; esac
+      git --git-dir="$common" worktree remove --force --force -- "$tree" 2>/dev/null && return 0
+      rm -rf -- "$tree" && git --git-dir="$common" worktree prune
+    }
+
+    if [[ $role == tests ]]; then
+      for run in "$root"/tests/*; do
+        [[ ${run##*/} =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]] || continue
+        for tree in "$run"/*; do
+          if reclaim "$root" "$tree"; then
+            rmdir -- "$run" 2>/dev/null
+          fi
+        done
       done
-    done
-    echo "low $free"
+    else
+      for storage in "$legacy" "$root"; do
+        for tree in "$storage"/worktrees/{build,plan}/*/* "$storage"/worktrees/{plan,autofix,chat}/*; do
+          if reclaim "$storage" "$tree"; then
+            rmdir -- "${tree%/*}" 2>/dev/null
+          fi
+        done
+      done
+    fi
+
+    free=$(free_kib) || exit 1
+    if (( free >= minimum_free )); then echo ready; else echo "low $free"; fi
     """#
 }

@@ -12,6 +12,25 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
     CLIRunner.Codespace(name: name, displayName: name, repository: repo, state: state, lastUsedAt: nil)
 }
 
+@Test func readinessTimeoutStopsOnlyCodespacesStartedForTests() {
+    let post = "gh api -X POST user/codespaces/dev"
+    for (state, forTests, expected) in [
+        ("Shutdown", true, ["\(post)/start", "\(post)/stop"]),
+        ("Starting", true, []),
+        ("Shutdown", false, ["\(post)/start"])
+    ] {
+        var requests: [String] = []
+        #expect(throws: CLIRunner.Failure.self) {
+            try CodespaceRunner.ensureStarted(space("dev", state: state), forTests: forTests, readinessTimeout: 0) { command, _ in
+                if command.hasSuffix("--jq .state") { return Data(state.utf8) }
+                requests.append(command)
+                return Data()
+            }
+        }
+        #expect(requests == expected)
+    }
+}
+
 @Test func disabledPoolsDoNotDiscoverOrRoute() throws {
     var disabled = try pool("*")
     disabled.enabled = false
