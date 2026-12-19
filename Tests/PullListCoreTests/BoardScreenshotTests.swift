@@ -22,6 +22,68 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     return nil
 }
 
+@Test(arguments: [610, 800, 1180])
+@MainActor func boardKeepsScrollPosition(width: Int) async throws {
+    _ = NSApplication.shared
+    let items = (100..<180).map { item($0, "Change \($0)", .pending, .none) }
+    let state = AppState(previewItems: items)
+    let frame = NSRect(x: 0, y: 0, width: width, height: 480)
+    let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+    let host = NSHostingView(rootView: ContentView(state: state))
+    window.contentView = host
+    window.setContentSize(frame.size)
+    for _ in 0..<100 {
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(20))
+        if table(in: host)?.numberOfRows == items.count { break }
+    }
+    let list = try #require(table(in: host))
+    try #require(list.numberOfRows == items.count)
+
+    func scroll(to row: Int) {
+        list.scroll(NSPoint(x: 0, y: list.rect(ofRow: row).minY + 11))
+        window.layoutIfNeeded()
+    }
+
+    func check(_ id: String, _ phase: String) async throws {
+        for _ in 0..<6 {
+            try await Task.sleep(for: .milliseconds(20))
+            window.layoutIfNeeded()
+            let row = list.rows(in: list.visibleRect).location
+            let rows = BoardRow.rows(state.sorted)
+            try #require(rows.indices.contains(row))
+            let clipped = list.visibleRect.minY - list.rect(ofRow: row).minY
+            #expect(rows[row].id == id && abs(clipped - 11) <= 1,
+                    "\(phase): expected \(id) clipped by 11, got \(rows[row].id) clipped by \(clipped)")
+        }
+    }
+
+    scroll(to: 32)
+    let anchor = items[32].id
+    try await check(anchor, "initial scroll")
+    let changed = item(133, "Change 133", .failure, .none)
+    state.pullRequests[33] = changed
+    try await check(anchor, "checks failed")
+    state.codespaceTests[changed.key] = CodespaceTest(status: .queued, startedAt: .now, updatedAt: .now)
+    try #require(state.pill(for: changed)?.companion != nil)
+    try await check(anchor, "second pill appeared")
+    state.codespaceTests[changed.key] = nil
+    try await check(anchor, "second pill disappeared")
+    for _ in 0..<2 {
+        await state.refresh {
+            try await check(anchor, "refreshing")
+            return .init(account: "preview", items: items, details: [:], warnings: ["partial results"])
+        }
+        try await check(anchor, "warning")
+    }
+    await state.refresh {
+        scroll(to: 45)
+        try await check(items[45].id, "scrolled during refresh")
+        return .init(account: "preview", items: Array(items.dropFirst(5)), details: [:], warnings: [])
+    }
+    try await check(items[45].id, "removed rows above viewport")
+}
+
 @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
 @MainActor func boardScreenshots() async throws {
     let path = try #require(ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"])
