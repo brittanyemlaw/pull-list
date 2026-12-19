@@ -23,7 +23,7 @@ struct AgentPromptTests {
             AgentPrompt.render(for: pr, kind: .build, plan: "the agreed steps", defaults: defaults)
         }
 
-        let build = "Build team/tool from the agreed steps"
+        let build = "Build team/tool from the agreed steps\n\n" + AgentPrompt.buildContract
         let original = render()
         #expect(original == AgentPrompt.defaultGeneralPrompt + "\n\n" + build)
         #expect(defaults.object(forKey: AgentPrompt.generalKey) == nil)
@@ -34,6 +34,14 @@ struct AgentPromptTests {
         #expect(render() == build)
         defaults.removeObject(forKey: AgentPrompt.generalKey)
         #expect(render() == original)
+        #expect(!AgentPrompt.render(for: pr, kind: .adr, defaults: defaults).contains("featureFlags"))
+        for kind in [AgentKind.fixhelp, .autofix] {
+            defaults.set("Inspect {url}", forKey: AgentPrompt.key(kind))
+            let fix = AgentPrompt.render(for: pr, kind: kind, flags: ["current_gate"], defaults: defaults)
+            #expect(fix.contains("current_gate"))
+            #expect(fix.contains("featureFlags"))
+            #expect(fix.contains("Inspect \(pr.url)"))
+        }
     }
 
     @Test func defaultsUseRepositoryContextAndActualBase() throws {

@@ -212,6 +212,9 @@ struct AgentRun: Codable, Hashable, Sendable {
     var resultPath: String?
     var cliBase: String?
     var buildCLIBase: String?
+    var buildResultPath: String?
+    var buildTaskID: String?
+    var rolloutAccount: String?
     /// Why a run meant for the codespace ran somewhere else.
     var locationNote: String?
     var buildTaskURL: String?
@@ -361,6 +364,17 @@ enum AgentPrompt {
     Here's the plan:
     {plan}
     """
+
+    static let buildContract = """
+    End your final reply with a single JSON object in a ```json block and nothing after it:
+    {"pullRequests":[{"url":"https://github.com/OWNER/REPO/pull/NUMBER","featureFlags":["flag_name"]}]}
+    Include every draft PR you opened, across all repositories. Inspect each PR's implementation for the feature flags needed to roll out its changes, including existing gates. Don't copy the plan or list unrelated flags. Use [] when no flags are needed.
+    """
+
+    static func checkoutInstructions(branch: String, kind: AgentKind) -> String {
+        "\n\nEach checkout is on a fresh branch named \(branch). Commit in the ones you change, push that branch, and open a draft pull request with gh pr create --draft. Leave checkouts you don't need untouched. Put anything you'd have asked me, and anything you couldn't check, in the pull request description."
+            + (kind == .adr ? " End your final reply with the pull request URLs." : "")
+    }
 
     /// The plan reply format, always added to plan prompts.
     static let planContract = """
@@ -517,7 +531,9 @@ enum AgentPrompt {
     static let contract = """
     When you're finished, end your final reply with a single JSON object in a ```json block and nothing after it, in exactly this shape:
 
-    {"issues": [{"title": "very short title", "description": "summary, including context and any change you drafted", "status": "complete"}], "resolve": ["https://github.com/OWNER/REPO/pull/NUMBER#discussion_r123456789"]}
+    {"issues": [{"title": "very short title", "description": "summary, including context and any change you drafted", "status": "complete"}], "resolve": ["https://github.com/OWNER/REPO/pull/NUMBER#discussion_r123456789"], "featureFlags": ["flag_name"]}
+
+    Inspect the actual implementation. Return the complete list of feature flags needed to roll out this PR, including existing gates. Reflect additions, renames and removals, not unapplied proposals. Use [] if none are needed.
 
     status must be one of: "human input" (you need information or a decision from me), "proposal" (a change you drafted for me to accept or reject), "complete" (done and committed), "rejected" (you decided not to act on it; say why).
 
@@ -560,7 +576,7 @@ enum AgentPrompt {
     static let firstRound = "first round"
     static let noInput = "none"
 
-    static func render(for pr: WorkItem, kind: AgentKind, lastRound: String? = nil, humanInput: String? = nil, plan: String? = nil, notes: String? = nil, defaults: UserDefaults = .standard) -> String {
+    static func render(for pr: WorkItem, kind: AgentKind, lastRound: String? = nil, humanInput: String? = nil, plan: String? = nil, notes: String? = nil, flags: [String]? = nil, defaults: UserDefaults = .standard) -> String {
         let general = defaults.string(forKey: generalKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? defaultGeneralPrompt
         var template = current(kind, defaults: defaults)
         if kind == .plan {
@@ -590,7 +606,8 @@ enum AgentPrompt {
         let trimmed = notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let standing = kind.isFix && !trimmed.isEmpty ? ["My standing notes for this pull request (they apply to every round):\n" + trimmed] : []
         let mode = kind == .fixhelp ? [lastRound?.isEmpty == false ? fixhelpApply : fixhelpReview] : []
-        let reply = kind.isFix ? [contract] : kind == .plan ? [planContract] : []
+        let reply = kind.isFix ? ["Last reported rollout flags: \(flags?.description ?? "unknown")", contract]
+            : kind == .plan ? [planContract] : kind == .build ? [buildContract] : []
         return (parts + standing + mode + reply).joined(separator: "\n\n")
     }
 
@@ -949,13 +966,16 @@ enum LocalPlan {
         return result.path
     }
 
-    static func launchBuild(for pr: WorkItem, prompt: String, extraRepos: [String]) -> Bool {
+    static func launchBuild(for pr: WorkItem, prompt: String, extraRepos: [String], report: Bool) -> String? {
         let instructions = folder.appendingPathComponent("build-\(UUID().uuidString).md")
-        let text = unattended + "\n\n" + prompt + "\n\nPut anything you'd have asked me, and anything you couldn't check, in the pull request description instead."
-        guard (try? text.write(to: instructions, atomically: true, encoding: .utf8)) != nil else { return false }
+        let result = instructions.deletingPathExtension().appendingPathExtension("json")
+        var text = unattended + "\n\n" + prompt + "\n\nPut anything you'd have asked me, and anything you couldn't check, in the pull request description instead."
+        if report { text += "\n\nWhen finished, also write only the complete JSON object to `\(result.path)` in one atomic write." }
+        guard (try? text.write(to: instructions, atomically: true, encoding: .utf8)) != nil else { return nil }
         let name = projectName(repo: pr.repo, number: pr.number)
-        guard let url = link(for: pr, instructions: instructions.path, name: name, extraRepos: extraRepos) else { return false }
-        return NSWorkspace.shared.open(url)
+        guard let url = link(for: pr, instructions: instructions.path, name: name, extraRepos: extraRepos),
+              NSWorkspace.shared.open(url) else { return nil }
+        return result.path
     }
 
     static func projectName(repo: String, number: Int, round: Int? = nil) -> String {
@@ -1133,7 +1153,11 @@ final class CodespaceTestStore {
 }
 
 final class AgentStore {
-    private let url = Storage.directory.appendingPathComponent("agent-runs.json")
+    private let url: URL
+
+    init(directory: URL = Storage.directory) {
+        url = directory.appendingPathComponent("agent-runs.json")
+    }
 
     func load() -> [String: AgentRun] {
         guard let data = try? Data(contentsOf: url) else { return [:] }
