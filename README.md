@@ -236,7 +236,9 @@ Add scenarios to [BoardScreenshotTests.swift](Tests/PullListCoreTests/BoardScree
 
 [Release Pull List](.github/workflows/release.yml) tests and publishes the Apple silicon app without local plugins on every push to `main`, including merges. Build `1` was published manually. The release tag and `CFBundleVersion` continue at `2` using the workflow run number plus one. Reruns keep their number. Failed releases leave gaps. macOS gets the corresponding three-part `CFBundleShortVersionString`, for example `3.0.0`.
 
-Download `Pull-List-arm64.zip` and `Pull-List-arm64.zip.sha256` from [GitHub Releases](https://github.com/brittanyemlaw/pull-list/releases). Verify the download with `shasum -a 256 -c Pull-List-arm64.zip.sha256` in the directory containing both files. The app doesn't install updates automatically.
+**Existing installs need one manual upgrade** to a notarized release with the updater. For that upgrade or to recover from a failed update, download `Pull-List-arm64.zip` and `Pull-List-arm64.zip.sha256` from the same [GitHub release](https://github.com/brittanyemlaw/pull-list/releases). Run `shasum -a 256 -c Pull-List-arm64.zip.sha256` in the directory containing both files. If it passes, quit Pull List, unzip the download and replace the app in Applications. Leave Application Support and Keychain alone.
+
+Notarized releases check for and download updates in the background, even when you're signed out. Sparkle installs the update when you quit normally. Use **Pull List › Check for Updates…** to check now or turn off **Automatically Update Pull List** in the same menu. If the feed is unavailable, keep working and try again later. Local, plugin and ad-hoc builds stay manual.
 
 **No Apple credentials are required to publish.** Until all five secrets below are configured, the workflow signs ad hoc and labels the release as not notarized. Gatekeeper may block these downloads on first launch.
 
@@ -251,6 +253,12 @@ For Developer ID signing and notarization, add these **environment secrets** und
 | `APPLE_APP_PASSWORD` | App-specific password for notarization, not the account password. |
 
 Once configured, the workflow signs with the hardened runtime, notarizes, staples the ticket and checks Gatekeeper. A failure in that process stops the release rather than silently downgrading the signature.
+
+Sparkle uses a separate Ed25519 key for both the final ZIP and `appcast.xml`. The app requires both signatures. This doesn't replace notarization or bypass Gatekeeper. A manual-only release carries forward the previous feed so `releases/latest/download/appcast.xml` still points to the last eligible ZIP.
+
+The `release` environment needs `SPARKLE_PRIVATE_KEY` for notarized releases. The backup is in the signing Mac's login Keychain under account `com.emlawsoftware.pulllist.release`. After `swift package resolve`, use `.build/artifacts/sparkle/Sparkle/bin/generate_keys --account com.emlawsoftware.pulllist.release -p` to check the public key against `.github/scripts/enable-updates.sh`. To restore the secret, export with `-x` to a private temporary file, pipe its contents to `gh secret set SPARKLE_PRIVATE_KEY --env release`, then remove the file. Only generate a new pair for a new distribution: losing the original key requires another manual upgrade.
+
+To test locally, run `./make-app.sh` then `bash .github/scripts/test-updates.sh`. It signs a copy with a temporary key and simulates publishing without contacting GitHub.
 
 ### Plugins
 
