@@ -31,6 +31,21 @@ The **main pill** shows the current step. A smaller pill can show work running a
 
 An accent bar marks rows that need you. The badge beside the PR number shows conflicts, readiness, or merge queue status.
 
+**Settings › General › Board color scheme** defaults to **Interaction Based**, including after an update. Choose **Classic** for the original colors. Changes show up immediately on the Mac and on paired browsers at their next refresh. The labels, actions and custom check lane colors stay the same.
+
+| Interaction Based | Examples |
+| --- | --- |
+| Yellow — quick decision | Fixhelp or Autofix results, plan questions or approval |
+| Magenta — more work | Drafts, requested changes, plans that need work |
+| Green — ready to move on | Approved plans and PRs, Build or ADR, merged issues ready to batch |
+| Blue — waiting | Pending checks, queued reruns, requested reviews, batched rollouts |
+| Dark purple — running | Planning, building, testing or answering a question |
+| Orange — check a possible problem | Copilot flagged, test blocked |
+| Pink — routine follow-up | Copilot resolved or stale |
+| Teal — optional next step | Start Fixhelp from the comment count, read an answer or request review |
+| Gray — unavailable | Blocked or working elsewhere |
+| Red — failure | Failed checks, tests or agents |
+
 | When you see | What to do |
 | --- | --- |
 | `failing` with a retry arrow | Rerun failed jobs or request a fresh check. If GitHub isn't ready, Pull List queues the rerun for up to 30 minutes. |
@@ -149,7 +164,7 @@ Only `id`, `label`, and `match` are required. Matching is a case-insensitive sub
 
 ## Transfer settings
 
-Choose **Settings › General › Export Settings…** to save `pull-list-settings.json`. It includes your prompts, models, agent environments, clone path, repository overrides, workflow preferences, Codespace pools, repository test exclusions, active check lanes, disabled plugins, sort order, and screenshot redaction preference.
+Choose **Settings › General › Export Settings…** to save `pull-list-settings.json`. It includes your prompts, models, agent environments, clone path, repository overrides, workflow preferences, Codespace pools, repository test exclusions, active check lanes, disabled plugins, sort order, board color scheme, and screenshot redaction preference. Importing a file without a color scheme selects **Interaction Based**.
 
 On the receiving Mac, choose **Import Settings…**, review the file, then click **Replace Settings**. This replaces the settings above rather than merging them. Empty lists clear previous entries. Export your current setup first if you want a backup.
 
