@@ -25,7 +25,9 @@ The board works without Copilot, Codespaces, the GitHub CLI, or local clones of 
 
 Number badges are lightly tinted blue for issues and purple for PRs. Click a title to open it on GitHub. Right-click a row for actions specific to that PR or issue.
 
-Click **+** in the Mac app to create an issue in any GitHub.com repository where you can file issues. Enter `owner/repo`, a title, and an optional description. **Assign to me** is checked by default. The popup links to the new issue even if GitHub doesn't allow self-assignment.
+Click **+** in the Mac app to create an issue in any GitHub.com repository where you can file issues. Type `owner/repo` or pick a repository from **Suggestions**. The dropdown lists up to ten repositories with the most PRs, issues, and sub-issues on your board, even when you filter it. Ties are alphabetical.
+
+You can edit the repository after picking it. Enter a title and an optional description. **Assign to me** is checked by default. The popup links to the new issue even if GitHub doesn't allow self-assignment.
 
 The **main pill** shows the current step. A smaller pill can show work running alongside it, such as `testing` while a PR is waiting for review. [Check lanes](#check-lanes) appear separately when there's room.
 

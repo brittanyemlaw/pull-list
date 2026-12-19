@@ -23,15 +23,45 @@ import Testing
     #expect(try GitHubClient.CreatedIssue(data: assigned, repository: "team/project", login: "me").assignedToMe)
 }
 
+@MainActor
+@Test func issueRepositorySuggestionsCountEachBoardItemOnce() {
+    let other = pull(repo: "team/alpha")
+    let state = AppState(previewItems: [
+        other, other,
+        pull(repo: "team/beta", number: 2),
+        pull(repo: "team/beta", number: 3),
+        pull(repo: "Team/Zebra", number: 4),
+        pull(repo: "team/zebra", number: 5, kind: .issue),
+        pull(repo: "TEAM/Zebra", number: 6, kind: .issue, relation: .subIssue),
+    ])
+    #expect(state.issueRepositorySuggestions == ["team/zebra", "team/beta", "team/alpha"])
+}
+
+@MainActor
+@Test func issueRepositorySuggestionsBreakTiesAlphabeticallyBeforeLimiting() {
+    let repos = (0...10).map { "team/repo-\($0)" }
+    let state = AppState(previewItems: repos.reversed().map { pull(repo: $0) })
+    #expect(state.issueRepositorySuggestions == Array(repos.sorted().prefix(10)))
+}
+
+@MainActor
+@Test func issueRepositorySuggestionsSkipInvalidRepositories() {
+    let state = AppState(previewItems: [])
+    #expect(state.issueRepositorySuggestions.isEmpty)
+    state.pullRequests = ["", "*", "owner", "owner/..", "owner/repo/issues"].map { pull(repo: $0) }
+    #expect(state.issueRepositorySuggestions.isEmpty)
+}
+
 private func pull(
+    repo: String = "team/project", number: Int = 7, kind: ItemKind = .pullRequest, relation: Relation = .assigned,
     checks: CheckState = .none, review: ReviewState = .none, mergeable: String? = "MERGEABLE",
     oid: String? = nil, fork: Bool? = false
 ) -> WorkItem {
     var item = WorkItem(
-        id: "pull", kind: .pullRequest, number: 7, title: "", repo: "team/project", url: "",
+        id: "\(repo)#\(number)", kind: kind, number: number, title: "", repo: repo, url: "",
         isDraft: false, updatedAt: .distantPast, checks: checks, review: review, copilot: .absent,
         lastFeedbackAt: nil, mergeable: mergeable, lanes: [:], queueState: nil, queuePosition: nil,
-        headOid: oid, checksDeferred: false, headCommittedAt: nil, copilotReviewedAt: nil, relations: [.assigned]
+        headOid: oid, checksDeferred: false, headCommittedAt: nil, copilotReviewedAt: nil, relations: [relation]
     )
     item.baseRef = "release/next"
     item.headRef = "topic"
