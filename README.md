@@ -229,7 +229,7 @@ Compare matching PNGs side by side. Check `board-*.png` for the native macOS boa
 - `newIssueSheetAllowsEditingSuggestedRepository` picks a repository hidden by search, replaces it with an unlisted one, then checks that an empty board hides the menu but keeps the typed value.
 - `newIssueSheetSuggestsRepositoryInCollapsedGroup` checks that only the parent row is visible, then picks the repository used only by its hidden child. Search is off because searching expands groups.
 
-If a test only exists on the head, say so rather than treating its absence on the base as a failure.
+Check for `passed` next to each test name. A `started` line alone doesn't confirm the result, even if the job is green. If a test only exists on the head, say so rather than treating its absence on the base as a failure.
 
 **When building a PR**, add focused tests for interactions the board fixtures don't exercise. If the hosted suite can't exercise the interaction, give exact manual verification steps rather than claiming it's covered.
 
