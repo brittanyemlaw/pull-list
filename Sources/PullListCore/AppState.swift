@@ -15,7 +15,6 @@ public final class AppState {
     var rolloutAccount: String?
     private(set) var verifiedBatch: Set<String> = []
     private var batchCheck: (account: String, keys: Set<String>, task: Task<Void, Never>)?
-    private let preview: Bool
     // Keep unverified reports across relaunches, but never carry them into another sign-in.
     private var pendingAccount = "pending:\(UUID())"
     private let rolloutDefaults: UserDefaults?
@@ -27,7 +26,7 @@ public final class AppState {
     }
     var workflow: WorkflowPreferences {
         didSet {
-            if !preview { workflow.save(to: .standard) }
+            if !isPreview { workflow.save(to: .standard) }
             if !workflow.rolloutBatching {
                 cancelBatchCheck()
                 verifiedBatch.removeAll()
@@ -69,7 +68,8 @@ public final class AppState {
     private var copilotRequestedAt: [String: Date] = [:]
     private var remoteSyncedAt: [String: Date] = [:]
     private let chatStore = ChatStore()
-    private let testStore = CodespaceTestStore()
+    private let testStore: CodespaceTestStore
+    private let isPreview: Bool
     private(set) var agentDisabled: Set<String> = []
     private(set) var buildDisabled: Set<String> = []
     private(set) var testsDisabledRepos: Set<String> = []
@@ -89,10 +89,11 @@ public final class AppState {
     private let cacheURL: URL
     private let lanesURL: URL
 
-    init(previewItems: [WorkItem]? = nil) {
-        preview = previewItems != nil
+    init(previewItems: [WorkItem]? = nil, previewDefaults: UserDefaults = .standard) {
         let base = previewItems == nil ? Storage.directory
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        isPreview = previewItems != nil
+        testStore = CodespaceTestStore(directory: previewItems == nil ? base : nil)
         storeURL = base.appendingPathComponent("annotations.json")
         agentStore = AgentStore(directory: base)
         cacheURL = base.appendingPathComponent("pull-requests.json")
@@ -103,7 +104,7 @@ public final class AppState {
             rolloutAccount = "preview"
             signedIn = true
             workflow = WorkflowPreferences()
-            codespaces = CodespacePools(loadSaved: false)
+            codespaces = CodespacePools(defaults: previewDefaults, loadSaved: false)
             pullRequests = previewItems
             return
         }
@@ -1214,6 +1215,7 @@ public final class AppState {
     }
 
     private var dispatching = false
+    private var preparingTestCodespaces: Set<String> = []
 
     /// The open pull requests whose head commit a codespace has checked out.
     func prsCheckedOut(in codespace: String) -> [WorkItem] {
@@ -1236,7 +1238,7 @@ public final class AppState {
     static let preparingCodespace = "initializing codespace"
 
     var testCodespacesInUse: Set<String> {
-        Set(codespaceTests.values.filter { $0.status == .running }.compactMap(\.codespace))
+        Set(codespaceTests.values.filter { $0.status == .running }.compactMap(\.codespace)).union(preparingTestCodespaces)
     }
 
     func dispatchTests() {
@@ -1300,31 +1302,65 @@ public final class AppState {
         codespaceTests[key]?.stack = nil
     }
 
-    private func launchTest(_ members: [WorkItem], codespace item: CLIRunner.Codespace) {
-        guard let pr = members.first else { return }
+    @discardableResult
+    func launchTest(_ members: [WorkItem], codespace item: CLIRunner.Codespace,
+                    ssh: @escaping @Sendable (String, String, TimeInterval) throws -> Data? = CodespaceRunner.ssh,
+                    start: @escaping @MainActor (String, String) throws -> String = { prompt, repo in
+                        try CLIRunner.start(prompt: prompt, directory: CLIRunner.testDirectory(for: repo), extraDirs: [], model: AgentDispatch.model(for: .test), denied: CLIRunner.testDenied)
+                    }) -> Task<Void, Never>? {
+        guard let pr = members.first else { return nil }
         let codespace = item.name
-        let prompt = AgentPrompt.renderTest(for: pr, codespace: codespace, stack: members, alreadyRunning: item.available)
+        let runningSince = Date()
+        preparingTestCodespaces.insert(codespace)
         for member in members {
             codespaceTests[member.key]?.stack = members.count > 1 ? members.map(\.key) : nil
             codespaceTests[member.key]?.status = .running
-            codespaceTests[member.key]?.runningSince = Date()
+            codespaceTests[member.key]?.runningSince = runningSince
             codespaceTests[member.key]?.codespace = codespace
-            codespaceTests[member.key]?.progress = "starting \(codespace)"
-            testedOn[member.key] = codespace
+            codespaceTests[member.key]?.progress = "checking disk space in \(codespace)"
         }
-        UserDefaults.standard.set(testedOn, forKey: "testedOn")
         testStore.save(codespaceTests)
-        do {
-            let base = try CLIRunner.start(prompt: prompt, directory: CLIRunner.testDirectory(for: pr.repo), extraDirs: [], model: AgentDispatch.model(for: .test), denied: CLIRunner.testDenied)
-            for member in members { codespaceTests[member.key]?.base = base }
-            testStore.save(codespaceTests)
-            pollAgents()
-        } catch {
-            for member in members {
-                codespaceTests[member.key]?.status = .blocked
-                codespaceTests[member.key]?.summary = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
+        return Task {
+            defer {
+                preparingTestCodespaces.remove(codespace)
+                testStore.save(codespaceTests)
+                dispatchTests()
             }
-            testStore.save(codespaceTests)
+            @MainActor func isCurrent(_ member: WorkItem) -> Bool {
+                codespaceTests[member.key]?.status == .running && codespaceTests[member.key]?.runningSince == runningSince
+            }
+            var started = false
+            do {
+                started = try await Task.detached { try CodespaceRunner.ensureStarted(item, forTests: true) }.value
+                guard members.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
+                try await Task.detached { try CodespaceRunner.ensureDiskSpace(in: codespace, forTests: true, ssh: ssh) }.value
+                guard members.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
+                let prompt = AgentPrompt.renderTest(for: pr, codespace: codespace, stack: members, alreadyRunning: !started, startedByPullList: started)
+                let base = try start(prompt, pr.repo)
+                for member in members {
+                    codespaceTests[member.key]?.base = base
+                    codespaceTests[member.key]?.progress = "starting \(codespace)"
+                    testedOn[member.key] = codespace
+                }
+                if !isPreview {
+                    UserDefaults.standard.set(testedOn, forKey: "testedOn")
+                    pollAgents()
+                }
+            } catch {
+                var message = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
+                if started {
+                    do {
+                        try await Task.detached { try CodespaceRunner.stopAfterFailedTestSetup(codespace) }.value
+                    } catch {
+                        let stopFailure = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
+                        message += " " + stopFailure
+                        NSLog("%@", stopFailure)
+                    }
+                }
+                for member in members where isCurrent(member) {
+                    blockTest(member.key, message: message)
+                }
+            }
         }
     }
 
@@ -1352,6 +1388,11 @@ public final class AppState {
             CLIRunner.stop(base)
             CLIRunner.cleanUp(base)
             for key in codespaceTests.keys where key != pr.key && codespaceTests[key]?.base == base {
+                codespaceTests[key] = nil
+            }
+        }
+        if let test = codespaceTests[pr.key], test.status == .running, test.base == nil, let runningSince = test.runningSince {
+            for key in test.stack ?? [] where codespaceTests[key]?.runningSince == runningSince {
                 codespaceTests[key] = nil
             }
         }

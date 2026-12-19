@@ -329,7 +329,7 @@ enum AgentPrompt {
 
     {"status": "passed", "summary": "one or two plain sentences about the whole stack", "details": "what you ran and what you saw", "screenshots": 2, "codespace": "codespace name", "previewURL": null, "results": [{"pr": "owner/repo#123", "status": "passed", "summary": "one or two plain sentences about this pull request", "problems": [{"title": "short title", "detail": "what's wrong, how to reproduce it, and any error output"}]}]}
 
-    status is "passed" (the change works), "failed" (the change itself is broken) or "blocked" (you couldn't get to a real test: no codespace setup, setup broke for unrelated reasons, or access). results has one entry per pull request in the stack, with its own status, summary and problems; put each problem on the pull request whose code needs to change, because each one goes to an agent working on that pull request alone. problems lists everything that should be fixed, including when status is passed; use an empty list if there are none. screenshots is how many images are in the screenshots sections you updated. previewURL is a forwarded URL if you started something viewable, otherwise null.
+    status is "passed" (the change works), "failed" (the change itself is broken) or "blocked" (you couldn't get to a real test: no codespace setup, setup broke for unrelated reasons, or access). results has one entry per pull request in the stack, with its own status, summary and problems; put each problem on the pull request whose code needs to change, because each one goes to an agent working on that pull request alone. problems lists everything that should be fixed, including when status is passed; use an empty list if there are none. Untested areas that the repository docs or the PR already acknowledge go in details and don't make the status blocked; any other gap goes in problems. screenshots is how many images are in the screenshots sections you updated. previewURL is a forwarded URL if you started something viewable, otherwise null.
     """
 
     static let testContract = """
@@ -337,7 +337,7 @@ enum AgentPrompt {
 
     {"status": "passed", "summary": "one or two plain sentences", "details": "what you ran and what you saw", "problems": [{"title": "short title", "detail": "what's wrong, how to reproduce it, and any error output"}], "screenshots": 2, "codespace": "codespace name", "previewURL": null}
 
-    status is "passed" (the change works), "failed" (the change itself is broken) or "blocked" (you couldn't get to a real test: no codespace setup, setup broke for unrelated reasons, or access). problems lists everything that should be fixed, including when status is passed; each one goes to an agent to fix, so make them specific. Use an empty list if there are none. screenshots is how many images are in the description's screenshots section now. previewURL is a forwarded URL if you started something viewable, otherwise null.
+    status is "passed" (the change works), "failed" (the change itself is broken) or "blocked" (you couldn't get to a real test: no codespace setup, setup broke for unrelated reasons, or access). problems lists everything that should be fixed, including when status is passed; each one goes to an agent to fix, so make them specific. Use an empty list if there are none. Untested areas that the repository docs or the PR already acknowledge go in details and don't make the status blocked; any other gap goes in problems. screenshots is how many images are in the description's screenshots section now. previewURL is a forwarded URL if you started something viewable, otherwise null.
     """
 
     static let defaultADRPrompt = """
@@ -612,7 +612,7 @@ enum AgentPrompt {
         return (parts + standing + mode + reply).joined(separator: "\n\n")
     }
 
-    static func renderTest(for pr: WorkItem, codespace: String, stack: [WorkItem], alreadyRunning: Bool = false, defaults: UserDefaults = .standard) -> String {
+    static func renderTest(for pr: WorkItem, codespace: String, stack: [WorkItem], alreadyRunning: Bool = false, startedByPullList: Bool = false, defaults: UserDefaults = .standard) -> String {
         let instructions = render(for: pr, kind: .test, defaults: defaults).replacingOccurrences(of: "{codespace}", with: codespace)
         var parts = [LocalPlan.unattended, instructions]
         if stack.count > 1 {
@@ -626,13 +626,16 @@ enum AgentPrompt {
         let runner = usesMacRunner ? """
         - For brittanyemlaw/pull-list only, use GitHub Actions for ALL tests, including nonvisual changes. The assigned Codespace is the controller, not the Mac. Don't run SwiftUI on Linux or report "blocked" just because the Codespace runs Linux. This overrides any instruction to run the product inside the Codespace.
         - For each Pull List PR, follow README.md "Testing from a Codespace" on main. Even on older branches, use gh pr view PR_URL --json baseRefOid,headRefOid and gh run list -R brittanyemlaw/pull-list -w test.yml --json databaseId,displayTitle,status,conclusion,url. Match the exact title "Test BASE_SHA vs HEAD_SHA". If missing, dispatch only gh workflow run test.yml -R brittanyemlaw/pull-list --ref main -f base=BASE_SHA -f head=HEAD_SHA with those full SHAs. Never dispatch a release or a different workflow.
-        - Wait for both Mac jobs. Inspect gh run view RUN_ID -R brittanyemlaw/pull-list --log for the specific tests that exercise the change. For refresh changes, check pagination and error handling, not static screenshots. Report the run URL, SHAs, observed evidence and any untested live behavior. Don't claim an end-to-end test from fixtures. If blocked, name the failed command or missing coverage, not the OS.
+        - Wait for both Mac jobs. Inspect gh run view RUN_ID -R brittanyemlaw/pull-list --log for the specific tests that exercise the change. For refresh changes, check pagination and error handling, not static screenshots. Report the run URL, SHAs, observed evidence and any untested live behavior. Don't claim an end-to-end test from fixtures. If blocked, name the failed command, not the OS.
         - For UI changes compare both macOS and web app screenshots from base-BASE_SHA and head-HEAD_SHA using gh run download in this run's scratch directory. Older commits can run tests without producing screenshots.
         """ : ""
+        let lifecycle = startedByPullList
+            ? "Pull List started this Codespace for this run. Stop it when this run is done."
+            : "Start it only if stopped. Stop it only if you started it for this run; never stop a previously running Codespace."
         parts.append("""
         These limits apply even if earlier instructions conflict:
         \(runner)
-        - Use only the assigned Codespace \(codespace) for Codespace work. Don't create or delete Codespaces. Check its state before connecting. Start it only if stopped. Stop it only if you started it for this run; never stop a previously running Codespace.
+        - Use only the assigned Codespace \(codespace) for Codespace work. Don't create or delete Codespaces. Check its state before connecting. \(lifecycle)
         - \(usesMacRunner ? "Outside the hosted Mac jobs, test" : "Test") only in new isolated worktrees under \(CodespaceRunner.root)/tests/\(UUID().uuidString) and in this run's local scratch directory. Never discard existing work or switch branches in existing checkouts. Clean up only worktrees, files, data and processes you created for this run.
         - Use only documented, test-local settings needed for the scenario. Don't change shared feature flags or settings. If you can't test safely, report "blocked".
         """)
@@ -1135,16 +1138,21 @@ final class ChatStore {
 }
 
 final class CodespaceTestStore {
-    private let url = Storage.directory.appendingPathComponent("codespace-tests.json")
+    private let url: URL?
+
+    init(directory: URL?) {
+        url = directory?.appendingPathComponent("codespace-tests.json")
+    }
 
     func load() -> [String: CodespaceTest] {
-        guard let data = try? Data(contentsOf: url) else { return [:] }
+        guard let url, let data = try? Data(contentsOf: url) else { return [:] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode([String: CodespaceTest].self, from: data)) ?? [:]
     }
 
     func save(_ tests: [String: CodespaceTest]) {
+        guard let url else { return }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

@@ -137,6 +137,10 @@ struct AgentPromptTests {
         #expect(!next.contains(other.url))
         #expect(next.hasSuffix(AgentPrompt.testContract))
         #expect(prompt.hasSuffix(AgentPrompt.stackTestContract))
+
+        let started = AgentPrompt.renderTest(for: pr, codespace: "test-box", stack: [pr], startedByPullList: true, defaults: defaults)
+        #expect(started.contains("Pull List started this Codespace for this run. Stop it when this run is done."))
+        #expect(!started.contains("Stop it only if you started it"))
     }
 
     @Test func fixesIncludeAllTriggersAndRespectApprovalRounds() throws {
