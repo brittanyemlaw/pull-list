@@ -158,6 +158,10 @@ private func reviewItem(_ feedback: Set<String>, head: String = "abc") -> WorkIt
     await state.finish(key: pr.key, run: run, content: "interrupted")
     #expect(state.step(for: pr)?.id == "autofix-failed")
     #expect(state.step(for: .review, of: pr)?.commentLabel == "1 comment")
+    let malformed = reviewing(pr, in: state)
+    await state.finish(key: pr.key, run: malformed, content: #"{"issues":[{"title":"Done","status":"complete"},{"status":"proposal"}]}"#)
+    #expect(state.agentRuns[pr.key]?.phase == .failed)
+    #expect(state.step(for: .review, of: pr)?.commentLabel == "1 comment")
     let interrupted = reviewing(pr, in: state)
     state.agentRuns[pr.key] = nil
     await state.finish(key: pr.key, run: interrupted, content: #"{"issues":[]}"#)
