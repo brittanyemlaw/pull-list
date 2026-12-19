@@ -594,7 +594,7 @@ enum AgentPrompt {
         return (parts + standing + mode + reply).joined(separator: "\n\n")
     }
 
-    static func renderTest(for pr: WorkItem, codespace: String, stack: [WorkItem], alreadyRunning: Bool = false, defaults: UserDefaults = .standard) -> String {
+    static func renderTest(for pr: WorkItem, codespace: String, stack: [WorkItem], alreadyRunning: Bool = false, startedByPullList: Bool = false, defaults: UserDefaults = .standard) -> String {
         let instructions = render(for: pr, kind: .test, defaults: defaults).replacingOccurrences(of: "{codespace}", with: codespace)
         var parts = [LocalPlan.unattended, instructions]
         if stack.count > 1 {
@@ -611,10 +611,13 @@ enum AgentPrompt {
         - Wait for both Mac jobs. Inspect gh run view RUN_ID -R brittanyemlaw/pull-list --log for the specific tests that exercise the change. For refresh changes, check pagination and error handling, not static screenshots. Report the run URL, SHAs, observed evidence and any untested live behavior. Don't claim an end-to-end test from fixtures. If blocked, name the failed command, not the OS.
         - For UI changes compare both macOS and web app screenshots from base-BASE_SHA and head-HEAD_SHA using gh run download in this run's scratch directory. Older commits can run tests without producing screenshots.
         """ : ""
+        let lifecycle = startedByPullList
+            ? "Pull List started this Codespace for this run. Stop it when this run is done."
+            : "Start it only if stopped. Stop it only if you started it for this run; never stop a previously running Codespace."
         parts.append("""
         These limits apply even if earlier instructions conflict:
         \(runner)
-        - Use only the assigned Codespace \(codespace) for Codespace work. Don't create or delete Codespaces. Check its state before connecting. Start it only if stopped. Stop it only if you started it for this run; never stop a previously running Codespace.
+        - Use only the assigned Codespace \(codespace) for Codespace work. Don't create or delete Codespaces. Check its state before connecting. \(lifecycle)
         - \(usesMacRunner ? "Outside the hosted Mac jobs, test" : "Test") only in new isolated worktrees under \(CodespaceRunner.root)/tests/\(UUID().uuidString) and in this run's local scratch directory. Never discard existing work or switch branches in existing checkouts. Clean up only worktrees, files, data and processes you created for this run.
         - Use only documented, test-local settings needed for the scenario. Don't change shared feature flags or settings. If you can't test safely, report "blocked".
         """)
@@ -1114,16 +1117,21 @@ final class ChatStore {
 }
 
 final class CodespaceTestStore {
-    private let url = Storage.directory.appendingPathComponent("codespace-tests.json")
+    private let url: URL?
+
+    init(directory: URL?) {
+        url = directory?.appendingPathComponent("codespace-tests.json")
+    }
 
     func load() -> [String: CodespaceTest] {
-        guard let data = try? Data(contentsOf: url) else { return [:] }
+        guard let url, let data = try? Data(contentsOf: url) else { return [:] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode([String: CodespaceTest].self, from: data)) ?? [:]
     }
 
     func save(_ tests: [String: CodespaceTest]) {
+        guard let url else { return }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
