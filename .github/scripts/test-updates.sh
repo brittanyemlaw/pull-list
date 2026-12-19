@@ -1,0 +1,75 @@
+#!/bin/bash
+set -euo pipefail
+
+# Exercise a packaged build with a throwaway key, without publishing anything.
+root=$PWD
+scripts="$root/.github/scripts"
+tmp=$(mktemp -d)
+trap 'rm -r "$tmp"' EXIT
+cd "$tmp"
+ln -s "$root/.build" .build
+mkdir build
+app="build/Pull List.app"
+plist="$app/Contents/Info.plist"
+ditto "$root/$app" "$app"
+codesign --verify --deep --strict "$app"
+if plutil -extract SUFeedURL raw "$plist" >/dev/null 2>&1; then
+  echo "Unexpected updater in a manual build" >&2
+  exit 1
+fi
+export PULL_LIST_BUILD_NUMBER=10 GITHUB_REPOSITORY=example/test GITHUB_SHA=test RUNNER_TEMP="$tmp"
+plutil -replace CFBundleVersion -string 10 "$plist"
+plutil -replace CFBundleShortVersionString -string 10.0.0 "$plist"
+if PULL_LIST_BUILD_NUMBER=9 bash "$scripts/enable-updates.sh" "$app"; then
+  echo "Accepted a mismatched build number" >&2
+  exit 1
+fi
+bash "$scripts/enable-updates.sh" "$app"
+keys=$(swift -e 'import CryptoKit
+let key = Curve25519.Signing.PrivateKey()
+print(key.rawRepresentation.base64EncodedString(), key.publicKey.rawRepresentation.base64EncodedString())')
+export SPARKLE_PRIVATE_KEY="${keys% *}"
+plutil -replace SUPublicEDKey -string "${keys#* }" "$plist"
+bash "$scripts/sign-app.sh" "$app" --sign -
+zip=build/Pull-List-arm64.zip
+ditto -c -k --keepParent "$app" "$zip"
+if SPARKLE_PRIVATE_KEY=$(openssl rand -base64 32) bash "$scripts/sign-update.sh" > mismatch.log 2>&1; then
+  echo "Accepted a mismatched signing key" >&2
+  exit 1
+fi
+test ! -e build/appcast.xml
+bash "$scripts/sign-update.sh"
+feed=build/appcast.xml
+test "$(xmllint --xpath 'string(//item/*[local-name()="version"])' "$feed")" = 10
+test "$(xmllint --xpath 'string(//item/*[local-name()="minimumSystemVersion"])' "$feed")" = 14.0
+signature=$(xmllint --xpath 'string(//enclosure/@*[local-name()="edSignature"])' "$feed")
+printf x >> "$zip"
+if .build/artifacts/sparkle/Sparkle/bin/sign_update --ed-key-file - --verify "$zip" "$signature" \
+    <<< "$SPARKLE_PRIVATE_KEY" > tamper.log 2>&1; then
+  echo "Accepted an altered download" >&2
+  exit 1
+fi
+
+git() { printf '%s\n' "refs/tags/10"; }
+gh() {
+  case "$1 $2" in
+    "api --paginate") printf '9\n10\n' ;;
+    "release view") echo true ;;
+    "release download") cp previous.xml "$feed" ;;
+    "release create") echo "$*" > published ;;
+    *) exit 1 ;;
+  esac
+}
+publish() ( source "$scripts/publish-release.sh" )
+if publish > duplicate.log 2>&1; then
+  echo "Replaced an existing tag" >&2
+  exit 1
+fi
+grep -q 'already exists' duplicate.log
+PULL_LIST_BUILD_NUMBER=8 publish
+grep -q -- '--latest=false' published
+mv "$feed" previous.xml
+PULL_LIST_BUILD_NUMBER=11 publish
+grep -q -- '--latest=true.*build/appcast.xml' published
+cmp previous.xml "$feed"
+echo "Verified signed updates, tamper rejection, release ordering and feed carry-forward."

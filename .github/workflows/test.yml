@@ -64,3 +64,8 @@ jobs:
           path: ${{ runner.temp }}/board/*.png
           if-no-files-found: error
           retention-days: 14
+      - name: Test packaged updates with a temporary signing key
+        if: matrix.side == 'head' && hashFiles('.github/scripts/test-updates.sh') != ''
+        run: |
+          ./make-app.sh
+          bash .github/scripts/test-updates.sh
