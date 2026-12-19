@@ -6,11 +6,27 @@ static void pass(void) {
     exit(0);
 }
 
+static void captureMenu(NSMenu *menu, NSString *directory) {
+    NSString *path = [directory stringByAppendingPathComponent:@"updater-menu.png"];
+    NSSize size = menu.size;
+    NSTask *capture = [NSTask new];
+    capture.executableURL = [NSURL fileURLWithPath:@"/usr/sbin/screencapture"];
+    capture.arguments = @[@"-x", [NSString stringWithFormat:@"-R80,80,%.0f,%.0f", size.width + 40, size.height + 40], path];
+    NSError *error = nil;
+    if (![capture launchAndReturnError:&error]) {
+        NSLog(@"Could not capture menu: %@", error);
+        exit(1);
+    }
+    [capture waitUntilExit];
+    if (capture.terminationStatus != 0) exit(1);
+}
+
 // Drive the packaged app's own menu without requiring Accessibility permission on the runner.
 __attribute__((constructor)) static void testMenu(void) {
     unsetenv("DYLD_INSERT_LIBRARIES");
     dispatch_async(dispatch_get_main_queue(), ^{
         NSString *phase = NSProcessInfo.processInfo.environment[@"MENU_TEST"];
+        NSString *screenshots = NSProcessInfo.processInfo.environment[@"PULL_LIST_SCREENSHOTS"];
         __block BOOL toggled = NO;
         __block NSInteger attempts = 0;
         [NSTimer scheduledTimerWithTimeInterval:0.3 repeats:YES block:^(NSTimer *timer) {
@@ -24,11 +40,15 @@ __attribute__((constructor)) static void testMenu(void) {
                 exit(1);
             }
             if (![menu itemWithTitle:@"Sign Out of GitHub"]) return;
-            NSTimer *close = [NSTimer timerWithTimeInterval:0.1 repeats:NO block:^(NSTimer *unused) {
+            BOOL capture = screenshots.length && [phase isEqualToString:@"disable"] && !toggled;
+            NSTimer *close = [NSTimer timerWithTimeInterval:capture ? 0.5 : 0.1 repeats:NO block:^(NSTimer *unused) {
+                if (capture) captureMenu(menu, screenshots);
                 [menu cancelTracking];
             }];
             [NSRunLoop.mainRunLoop addTimer:close forMode:NSEventTrackingRunLoopMode];
-            [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(100, 500) inView:nil];
+            // AppKit measures from the bottom left, screencapture from the top left.
+            NSPoint origin = NSMakePoint(100, NSMaxY(NSScreen.screens.firstObject.frame) - 100);
+            [menu popUpMenuPositioningItem:nil atLocation:origin inView:nil];
 
             NSMenuItem *check = [menu itemWithTitle:@"Check for Updates…"];
             NSMenuItem *toggle = [menu itemWithTitle:@"Automatically Update Pull List"];

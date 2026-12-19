@@ -32,6 +32,7 @@ def launch(bundle, phase):
             "PATH": os.environ["PATH"],
             "DYLD_INSERT_LIBRARIES": str(Path("menu.dylib").resolve()),
             "MENU_TEST": phase,
+            "PULL_LIST_SCREENSHOTS": os.environ.get("PULL_LIST_SCREENSHOTS", ""),
         },
         timeout=45,
         check=True,
