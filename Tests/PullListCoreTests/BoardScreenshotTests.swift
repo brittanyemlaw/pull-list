@@ -42,7 +42,11 @@ struct MacInterfaceTests {
     }
 
     @Test func newIssueSheetAllowsEditingSuggestedRepository() async throws {
-        try await checkNewIssueSheet()
+        _ = NSApplication.shared
+        let visible = item(1, "Visible", .none, .none)
+        let hidden = item(2, "Hidden", .none, .none, repo: "team/hidden")
+        let state = AppState(previewItems: [visible, hidden])
+        try await checkNewIssueSheet(state: state, repository: hidden.repo, search: "#1")
     }
 
     @Test func newIssueSheetSuggestsRepositoryInCollapsedGroup() async throws {
@@ -54,12 +58,7 @@ struct MacInterfaceTests {
         try #require(expanded.map(\.id) == [parent.id, child.id])
         try #require(expanded.last?.depth == 1)
 
-        let host = NSHostingView(rootView: ContentView(state: state, collapsed: [parent.id]))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 420),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.contentView = host
-        try await waitForRows(1, in: host, window: window)
-        try await checkNewIssueSheet(state: state, repository: child.repo)
+        try await checkNewIssueSheet(state: state, repository: child.repo, collapsed: [parent.id])
     }
 }
 

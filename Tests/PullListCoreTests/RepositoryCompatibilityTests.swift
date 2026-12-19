@@ -25,21 +25,17 @@ import Testing
 }
 
 @MainActor
-func checkNewIssueSheet() async throws {
-    _ = NSApplication.shared
-    let visible = pull(repo: "team/visible", number: 1)
-    let state = AppState(previewItems: [visible, pull(repo: "team/hidden", number: 2)])
-    let rows = BoardRow.rows(state.sorted, search: "#1")
-    try #require(rows.map(\.id) == [visible.id])
-    try await checkNewIssueSheet(state: state, repository: "team/hidden")
-}
-
-@MainActor
-func checkNewIssueSheet(state: AppState, repository: String) async throws {
-    let host = NSHostingView(rootView: NewIssueSheet(state: state))
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 400),
-                          styleMask: .borderless, backing: .buffered, defer: false)
-    window.contentView = host
+func checkNewIssueSheet(state: AppState, repository: String, search: String? = nil,
+                        collapsed: Set<String> = []) async throws {
+    let board = NSHostingView(rootView: ContentView(state: state, collapsed: collapsed))
+    let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 420),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    parent.contentView = board
+    parent.makeKeyAndOrderFront(nil)
+    defer {
+        if let sheet = parent.attachedSheet { parent.endSheet(sheet) }
+        parent.orderOut(nil)
+    }
 
     func controls<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
         if let control = view as? T { return [control] }
@@ -47,13 +43,37 @@ func checkNewIssueSheet(state: AppState, repository: String) async throws {
     }
     @MainActor func waitForLayout(_ ready: @MainActor () -> Bool) async throws {
         for _ in 0..<100 {
-            window.layoutIfNeeded()
+            parent.layoutIfNeeded()
+            parent.attachedSheet?.layoutIfNeeded()
             if ready() { return }
             try await Task.sleep(for: .milliseconds(20))
         }
         try #require(ready())
     }
 
+    func replaceText(in field: NSTextField, with text: String, window: NSWindow) throws {
+        try #require(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        window.makeFirstResponder(nil)
+    }
+
+    if let search {
+        try await waitForLayout { controls(NSTableView.self, in: board).first?.numberOfRows == 2 }
+        let field = try #require(controls(NSTextField.self, in: board).first {
+            $0.placeholderString == "Search title or number"
+        })
+        try replaceText(in: field, with: search, window: parent)
+    }
+    try await waitForLayout { controls(NSTableView.self, in: board).first?.numberOfRows == 1 }
+    let plus = try #require(controls(NSButton.self, in: board).first {
+        $0.accessibilityLabel() == "New Issue" || $0.toolTip == "New Issue"
+    })
+    plus.performClick(nil)
+    try await waitForLayout { parent.attachedSheet?.contentView != nil }
+    let window = try #require(parent.attachedSheet)
+    let host = try #require(window.contentView)
     try await waitForLayout { !controls(NSPopUpButton.self, in: host).isEmpty }
     let popup = try #require(controls(NSPopUpButton.self, in: host).first)
     // SwiftUI populates the menu on click. End tracking without waiting for user input.
@@ -69,11 +89,7 @@ func checkNewIssueSheet(state: AppState, repository: String) async throws {
         $0.placeholderString == "Repository (owner/repo)"
     })
     try await waitForLayout { field.stringValue == repository }
-    try #require(window.makeFirstResponder(field))
-    let editor = try #require(field.currentEditor() as? NSTextView)
-    editor.selectAll(nil)
-    editor.insertText("other/unlisted", replacementRange: editor.selectedRange())
-    window.makeFirstResponder(nil)
+    try replaceText(in: field, with: "other/unlisted", window: window)
 
     state.pullRequests = []
     try await waitForLayout { controls(NSPopUpButton.self, in: host).isEmpty }

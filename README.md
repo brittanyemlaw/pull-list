@@ -226,7 +226,7 @@ Compare matching PNGs side by side. Check `board-*.png` for the native macOS boa
 
 **For sheets and menus**, check the Mac job logs for interaction tests. The board screenshots don't show the New Issue sheet. Look for both cases in `gh run view "$run" --log`:
 
-- `newIssueSheetAllowsEditingSuggestedRepository` picks a repository hidden by search, replaces it with an unlisted one, then checks that an empty board hides the menu but keeps the typed value.
+- `newIssueSheetAllowsEditingSuggestedRepository` types `#1` into the board search and waits for two rows to drop to one. It opens **+**, picks the hidden repository, replaces it with an unlisted one, then checks that clearing the board hides the menu but keeps the typed value.
 - `newIssueSheetSuggestsRepositoryInCollapsedGroup` checks that only the parent row is visible, then picks the repository used only by its hidden child. Search is off because searching expands groups.
 
 Check for `passed` next to each test name. A `started` line alone doesn't confirm the result, even if the job is green. If a test only exists on the head, say so rather than treating its absence on the base as a failure.
