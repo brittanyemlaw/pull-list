@@ -50,13 +50,13 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     let list = try #require(table(in: host))
     try #require(list.numberOfRows == items.count)
 
-    func scroll(to row: Int) {
-        list.scroll(NSPoint(x: 0, y: list.rect(ofRow: row).minY + 11))
+    func scroll(to row: Int, clipped: CGFloat = 11) {
+        list.scroll(NSPoint(x: 0, y: list.rect(ofRow: row).minY + clipped))
         window.layoutIfNeeded()
     }
 
-    func check(_ id: String, _ phase: String) async throws {
-        let rows = BoardRow.rows(state.sorted)
+    func check(_ id: String, _ phase: String, expectedClip: CGFloat = 11) async throws {
+        let rows = BoardRow.rows(state.sorted, annotations: state.annotations)
         for sample in 0..<6 {
             try await Task.sleep(for: .milliseconds(20))
             window.layoutIfNeeded()
@@ -67,8 +67,8 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
             let row = list.rows(in: list.visibleRect).location
             try #require(rows.indices.contains(row))
             let clipped = list.visibleRect.minY - list.rect(ofRow: row).minY
-            #expect(rows[row].id == id && abs(clipped - 11) <= 1,
-                    "\(phase), sample \(sample): expected \(id) clipped by 11, got \(rows[row].id) clipped by \(clipped)")
+            #expect(rows[row].id == id && abs(clipped - expectedClip) <= 1,
+                    "\(phase), sample \(sample): expected \(id) clipped by \(expectedClip), got \(rows[row].id) clipped by \(clipped)")
         }
     }
 
@@ -107,6 +107,28 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
         return .init(account: "preview", items: remaining, details: [:], warnings: [])
     }
     try await check(items[48].id, "removed rows above and at the viewport")
+
+    let parent = items[40].id
+    for index in state.pullRequests.indices where (141...143).contains(state.pullRequests[index].number) {
+        state.pullRequests[index].parentID = parent
+    }
+    for child in items[42...43] {
+        state.annotations[child.key, default: Annotation()].priority = .blocked
+    }
+    state.pullRequests.removeAll { $0.id == items[39].id }
+    try await check(items[48].id, "replaced an item above the viewport with a heading")
+
+    let heading = "blocked:\(parent)"
+    let rows = BoardRow.rows(state.sorted, annotations: state.annotations)
+    let row = try #require(rows.firstIndex { $0.id == items[41].id })
+    try #require(rows[row + 1].id == heading)
+    let headingHeight = list.rect(ofRow: row + 1).height
+    let deepClip = list.rect(ofRow: row).height - 2
+    try #require(deepClip > headingHeight)
+    scroll(to: row, clipped: deepClip)
+    try await check(items[41].id, "deeply clipped item", expectedClip: deepClip)
+    state.pullRequests.removeAll { $0.id == items[41].id }
+    try await check(heading, "shorter replacement heading", expectedClip: headingHeight - 1)
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))

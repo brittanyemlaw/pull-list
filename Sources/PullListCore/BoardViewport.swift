@@ -27,14 +27,18 @@ struct BoardOrder: Equatable {
         let origin = table.visibleRect.origin
         let first = table.rows(in: table.visibleRect).location
         guard origin.y > 0, old.ids.indices.contains(first), first < table.numberOfRows,
-              let target = old.targetRow(for: first, in: new), target != first else { return }
+              let target = old.targetRow(for: first, in: new) else { return }
         let clipped = origin.y - table.rect(ofRow: first).minY
 
         // List applies its diff after onChange. Only correct an unchanged scroll origin.
         pending = Task { @MainActor [weak table] in
             guard !Task.isCancelled, let table, table.window != nil,
                   table.numberOfRows == new.ids.count, table.visibleRect.origin == origin else { return }
-            table.scroll(NSPoint(x: origin.x, y: table.rect(ofRow: target).minY + clipped))
+            let rect = table.rect(ofRow: target)
+            let offset = old.ids[first] == new.ids[target] ? clipped : min(clipped, max(0, rect.height - 1))
+            let y = rect.minY + offset
+            guard y != origin.y else { return }
+            table.scroll(NSPoint(x: origin.x, y: y))
         }
     }
 }
