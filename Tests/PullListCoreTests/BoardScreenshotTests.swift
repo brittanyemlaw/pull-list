@@ -97,7 +97,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     NSApp.setActivationPolicy(.regular)
     let original = try #require(CGEvent(source: nil)?.location)
     defer { CGWarpMouseCursorPosition(original) }
-    let screen = try #require(NSScreen.screens.first)
+    let screenHeight = try #require(NSScreen.screens.first).frame.maxY
     Timer.scheduledTimer(withTimeInterval: 0.1, repeats: false) { _ in
         MainActor.assumeIsolated {
             NSApp.activate(ignoringOtherApps: true)
@@ -108,7 +108,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
         MainActor.assumeIsolated {
             // With no test pool the warning is centered on the narrow board's second row.
             let point = window.convertPoint(toScreen: NSPoint(x: host.bounds.midX, y: host.bounds.height - 55))
-            let target = CGPoint(x: point.x, y: screen.frame.maxY - point.y)
+            let target = CGPoint(x: point.x, y: screenHeight - point.y)
             CGWarpMouseCursorPosition(target)
             CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: target,
                     mouseButton: .left)?.postToPid(ProcessInfo.processInfo.processIdentifier)
