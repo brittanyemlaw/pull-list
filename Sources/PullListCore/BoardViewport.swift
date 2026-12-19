@@ -6,6 +6,14 @@ struct BoardOrder: Equatable {
     let collapsed: Set<String>
     let sort: SortMode
     let move: Int
+
+    func targetRow(for first: Int, in new: BoardOrder) -> Int? {
+        if let row = new.ids.firstIndex(of: ids[first]) { return row }
+
+        let positions = Dictionary(uniqueKeysWithValues: zip(new.ids, new.ids.indices))
+        return ids[(first + 1)...].lazy.compactMap { positions[$0] }.first
+            ?? ids[..<first].reversed().lazy.compactMap { positions[$0] }.first
+    }
 }
 
 @MainActor final class BoardViewport {
@@ -19,7 +27,7 @@ struct BoardOrder: Equatable {
         let origin = table.visibleRect.origin
         let first = table.rows(in: table.visibleRect).location
         guard origin.y > 0, old.ids.indices.contains(first), first < table.numberOfRows,
-              let target = new.ids.firstIndex(of: old.ids[first]), target != first else { return }
+              let target = old.targetRow(for: first, in: new), target != first else { return }
         let clipped = origin.y - table.rect(ofRow: first).minY
 
         // List applies its diff after onChange. Only correct an unchanged scroll origin.

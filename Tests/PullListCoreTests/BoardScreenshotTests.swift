@@ -22,6 +22,16 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     return nil
 }
 
+@Test func boardFallsBackToPreviousRowWhenNoSuccessorRemains() {
+    func order(_ ids: [String]) -> BoardOrder {
+        BoardOrder(ids: ids, search: "", collapsed: [], sort: .custom, move: 0)
+    }
+
+    let old = order(["a", "b", "c", "d"])
+    #expect(old.targetRow(for: 2, in: order(["b", "a", "e"])) == 0)
+    #expect(old.targetRow(for: 2, in: order(["e"])) == nil)
+}
+
 @Test(arguments: [610, 800, 1180])
 @MainActor func boardKeepsScrollPosition(width: Int) async throws {
     _ = NSApplication.shared
@@ -92,6 +102,11 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     try await check(items[45].id, "restored rows above viewport")
     state.pullRequests.removeAll { $0.id == items[45].id }
     try await check(items[46].id, "removed visible row")
+    await state.refresh {
+        let remaining = Array(items[5..<45]) + Array(items[48...])
+        return .init(account: "preview", items: remaining, details: [:], warnings: [])
+    }
+    try await check(items[48].id, "removed rows above and at the viewport")
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
