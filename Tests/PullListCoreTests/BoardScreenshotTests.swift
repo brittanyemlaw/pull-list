@@ -52,15 +52,14 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
     try await captureMacBoard(state, in: directory, prefix: "board-low")
 }
 
-@MainActor private func diskIndicator(in element: NSAccessibilityProtocol) -> NSAccessibilityProtocol? {
-    if element.accessibilityLabel()?.hasPrefix("Agent disk space") == true { return element }
-    for case let child as NSAccessibilityProtocol in element.accessibilityChildren() ?? [] {
-        if let indicator = diskIndicator(in: child) { return indicator }
-    }
-    return nil
+@MainActor private func tooltipText(in view: NSView) -> [String] {
+    if let field = view as? NSTextField { return [field.stringValue] }
+    if let text = view as? NSTextView { return [text.string] }
+    return view.subviews.flatMap { tooltipText(in: $0) }
 }
 
-@Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
+@Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ||
+               ProcessInfo.processInfo.environment["PULL_LIST_HOVER"] == "1"))
 @MainActor func agentDiskTooltip() async throws {
     _ = NSApplication.shared
     let suite = UUID().uuidString
@@ -89,19 +88,42 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
     window.contentView = host
     window.center()
     window.acceptsMouseMovedEvents = true
+    NSApp.setActivationPolicy(.regular)
+    NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
     window.layoutIfNeeded()
-    try await Task.sleep(for: .milliseconds(200))
-    let indicator = try #require(diskIndicator(in: host))
-    let frame = indicator.accessibilityFrame()
-    let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
-    try #require(host.bounds.contains(host.convert(point, from: nil)))
+    try await Task.sleep(for: .milliseconds(500))
+    // On a narrow board with no test pool the warning is centered on its own row.
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let row = try #require((0..<bitmap.pixelsHigh / 4).first { y in
+        (bitmap.pixelsWide / 2 - 30...bitmap.pixelsWide / 2 + 30).contains { x in
+            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+            return color.redComponent > 0.9 && color.greenComponent < 0.8 && color.blueComponent < 0.3
+        }
+    })
+    let point = NSPoint(x: host.bounds.midX, y: host.bounds.height * (1 - CGFloat(row) / CGFloat(bitmap.pixelsHigh)) - 5)
+    let screenPoint = window.convertPoint(toScreen: point)
+    let original = try #require(CGEvent(source: nil)?.location)
+    defer { CGWarpMouseCursorPosition(original) }
+    let screen = try #require(NSScreen.screens.first)
+    try #require(CGWarpMouseCursorPosition(CGPoint(x: screenPoint.x, y: screen.frame.maxY - screenPoint.y)) == .success)
     let event = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
                                                timestamp: ProcessInfo.processInfo.systemUptime,
                                                windowNumber: window.windowNumber, context: nil,
                                                eventNumber: 0, clickCount: 0, pressure: 0))
     window.sendEvent(event)
-    let help = try #require(indicator.accessibilityHelp())
+    for _ in 0..<60 {
+        while let next = NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) {
+            NSApp.sendEvent(next)
+        }
+        if NSApp.windows.contains(where: { $0 !== window && $0.isVisible }) { break }
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    let panels = NSApp.windows.filter { $0 !== window && $0.isVisible }
+    print("Hover", point, NSEvent.mouseLocation, window.isKeyWindow, host.accessibilityHitTest(screenPoint) as Any,
+          panels, panels.map { $0.contentView?.subviews as Any })
+    let help = panels.compactMap(\.contentView).flatMap { tooltipText(in: $0) }.joined(separator: "\n")
     #expect(help.components(separatedBy: "\n") == [
         "Agent disk space on /workspaces", "alpha: 8 GiB free", "beta: 18 GiB free",
         "failed: Check failed", "offline: Stopped",
