@@ -7,6 +7,7 @@ struct ContentView: View {
     @State private var showingPlugins = false
     @State private var showingNewIssue = false
     @State private var listWidth: CGFloat = .infinity
+    @State private var narrowHeader = false
     @State private var search = ""
     @State private var collapsed: Set<String>
     @FocusState private var searchFocused: Bool
@@ -37,10 +38,15 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if separateStatusRow {
+                codespaceStatus
+                    .padding(.bottom, 8)
+            }
             Divider()
             content
         }
         .frame(minWidth: 560, minHeight: 420)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 900 } action: { narrowHeader = $0 }
         .sheet(item: Binding(get: { state.sheet }, set: { state.sheet = $0 })) { request in
             DetailSheetHost(request: request, state: state)
         }
@@ -76,15 +82,7 @@ struct ContentView: View {
 
             Spacer()
 
-            if let usage = state.agentDiskUsage {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { codespaceStatus(usage, compact: false) }
-                    VStack(alignment: .leading, spacing: 2) { codespaceStatus(usage, compact: true) }
-                }
-                .font(.caption)
-            } else if let usage = state.codespaceUsage {
-                testUsage(usage, compact: false)
-            }
+            if !separateStatusRow { codespaceStatus }
 
             if let refreshed = state.lastRefreshed {
                 HStack(spacing: 4) {
@@ -146,20 +144,30 @@ struct ContentView: View {
         .padding(12)
     }
 
-    @ViewBuilder
-    private func codespaceStatus(_ usage: (disk: AgentDisk, help: String), compact: Bool) -> some View {
-        if let tests = state.codespaceUsage { testUsage(tests, compact: compact) }
-        Label(usage.disk.label, systemImage: "internaldrive")
-            .foregroundStyle(usage.disk.isLow ? .orange : .secondary)
-            .help(usage.help)
-            .accessibilityLabel(usage.help)
+    private var separateStatusRow: Bool {
+        narrowHeader && state.codespaces.pools.contains { $0.enabled && $0.agents }
     }
 
-    private func testUsage(_ usage: (inUse: Int, total: Int, queued: Int), compact: Bool) -> some View {
-        let count = "\(usage.inUse)/\(usage.total)" + (compact ? "" : " codespaces")
-        return Label(count + (usage.queued > 0 ? " · \(usage.queued) queued" : ""), systemImage: "shippingbox")
+    @ViewBuilder
+    private var codespaceStatus: some View {
+        let tests = state.codespaceUsage
+        let agents = state.agentDiskUsage
+        if tests != nil || agents != nil {
+            HStack(spacing: 12) {
+                if let usage = tests {
+                    Label("\(usage.inUse)/\(usage.total) codespaces" + (usage.queued > 0 ? " · \(usage.queued) queued" : ""), systemImage: "shippingbox")
+                        .foregroundStyle(usage.inUse == usage.total ? .orange : .secondary)
+                }
+                if let usage = agents {
+                    Label(usage.disk.label, systemImage: "internaldrive")
+                        .foregroundStyle(usage.disk.isLow ? .orange : .secondary)
+                        .help(usage.help)
+                        .accessibilityLabel(usage.help)
+                }
+            }
             .font(.caption)
-            .foregroundStyle(usage.inUse == usage.total ? .orange : .secondary)
+            .lineLimit(1)
+        }
     }
 
     @ViewBuilder
