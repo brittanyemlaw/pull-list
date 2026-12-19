@@ -10,6 +10,8 @@ struct CodespaceSnapshot: Sendable {
 @MainActor
 @Observable
 public final class AppState {
+    let focus = Focus()
+    private var focusSettingsRevision = 0
     var pullRequests: [WorkItem] = []
     var annotations: [String: Annotation] = [:]
     var sortMode: SortMode = .custom {
@@ -67,7 +69,7 @@ public final class AppState {
     private let cacheURL: URL
     private let lanesURL: URL
 
-    init(previewItems: [WorkItem]? = nil) {
+    init(previewItems: [WorkItem]? = nil, previewPools: CodespacePools? = nil) {
         let base = previewItems == nil ? Storage.directory
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         storeURL = base.appendingPathComponent("annotations.json")
@@ -77,7 +79,7 @@ public final class AppState {
         if let previewItems {
             signedIn = true
             workflow = WorkflowPreferences()
-            codespaces = CodespacePools(loadSaved: false)
+            codespaces = previewPools ?? CodespacePools(loadSaved: false)
             pullRequests = previewItems
             return
         }
@@ -116,6 +118,7 @@ public final class AppState {
             chats[key]?.base = nil
             chats[key]?.messages.append(.init(role: .error, text: CLIRunner.interrupted, date: Date()))
         }
+        observeFocus()
     }
 
     public func install(_ plugins: [any PullListPlugin]) {
@@ -305,6 +308,7 @@ public final class AppState {
     }
 
     func signOut() {
+        focus.reset()
         Auth.signOut()
         signedIn = false
         pullRequests = []
@@ -393,14 +397,17 @@ public final class AppState {
         }
     }
 
+    func canAutoRun(_ step: Step, on pr: WorkItem) -> Bool {
+        guard autoMode, step.auto, let action = step.action, hasCodespaceRoute(for: action, on: pr) else { return false }
+        return autoFired[pr.key] != "\(step.id)@\(pr.progressMarker)"
+    }
+
     func runAuto() {
         guard autoMode, signedIn else { return }
         var changed = false
         for pr in pullRequests {
-            guard let step = step(for: pr), step.auto, let action = step.action else { continue }
-            guard hasCodespaceRoute(for: action, on: pr) else { continue }
+            guard let step = step(for: pr), canAutoRun(step, on: pr), let action = step.action else { continue }
             let stamp = "\(step.id)@\(pr.progressMarker)"
-            guard autoFired[pr.key] != stamp else { continue }
             autoFired[pr.key] = stamp
             lastAuto[pr.key] = "auto: \(step.reason)"
             changed = true
@@ -1680,6 +1687,36 @@ public final class AppState {
         }
     }
 
+    var focusRequest: FocusRequest? {
+        guard signedIn, hasSyncedThisLaunch, UserDefaults.standard.bool(forKey: FocusRequest.enabledKey),
+              let scope = RepositoryScope(rawValue: UserDefaults.standard.string(forKey: FocusRequest.scopeKey) ?? "*") else { return nil }
+        let request = FocusRequest(state: self, scope: scope)
+        return request.items.isEmpty ? nil : request
+    }
+
+    func focusSettingsChanged() {
+        focusSettingsRevision &+= 1
+    }
+
+    private func observeFocus() {
+        let request = withObservationTracking {
+            _ = focusSettingsRevision
+            return focusRequest
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeFocus() }
+        }
+        updateFocus(request)
+    }
+
+    func updateFocus(_ request: FocusRequest?, retry: Bool = false) {
+        focus.update(request, retry: retry) { [weak self] request in
+            guard let self, self.focusRequest == request else { throw CancellationError() }
+            let answer = try await self.runFocus(request)
+            guard self.focusRequest == request else { throw CancellationError() }
+            return answer
+        }
+    }
+
     func webRows() -> [BoardEntry<WebRow>] {
         BoardRow.rows(sorted, annotations: annotations).map { $0.map(webRow) }
     }
@@ -1690,7 +1727,7 @@ public final class AppState {
         return WebRow(
             key: pr.key, repo: pr.repo, number: pr.number, title: pr.title, url: pr.url,
             emoji: note.emoji, isIssue: pr.isIssue, priority: note.priority.rawValue,
-            pill: pill(for: pr), needsYou: current?.engage == true,
+            pill: pill(for: pr), needsYou: current?.engage == true, focused: focus.key == pr.key,
             lanes: pr.isIssue ? [] : visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } }
         )
     }

@@ -23,15 +23,26 @@ struct ContentView: View {
         UserDefaults.standard.set(Array(collapsed), forKey: "collapsedIssues")
     }
 
-    private func disclosure(_ id: String, label: String) -> some View {
+    private var hiddenFocus: Set<String> {
+        guard !collapsed.isEmpty, searchTerm.isEmpty, let key = state.focus.key,
+              let item = state.pullRequests.first(where: { $0.key == key }) else { return [] }
+        return BoardRow.ancestors(of: item.id, in: BoardRow.rows(state.sorted, annotations: state.annotations))
+            .intersection(collapsed)
+    }
+
+    private func disclosure(_ id: String, label: String, containsFocus: Bool) -> some View {
         Button { toggleGroup(id) } label: {
             Image(systemName: collapsed.contains(id) ? "chevron.right" : "chevron.down")
                 .font(.caption.bold())
+                .overlay(alignment: .topTrailing) {
+                    if containsFocus { Circle().fill(.orange).frame(width: 7, height: 7).offset(x: 6, y: -5) }
+                }
                 .frame(width: 22, height: 32)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(collapsed.contains(id) ? "Expand \(label)" : "Collapse \(label)")
+        .accessibilityLabel(containsFocus ? "Expand \(label), contains Copilot Focus" : collapsed.contains(id) ? "Expand \(label)" : "Collapse \(label)")
+        .help(containsFocus ? "Contains Copilot Focus" : label)
     }
 
     var body: some View {
@@ -148,6 +159,7 @@ struct ContentView: View {
             SignInView(state: state)
         } else if !state.pullRequests.isEmpty {
             let rows = BoardRow.rows(state.sorted, collapsed: collapsed, search: searchTerm, annotations: state.annotations)
+            let hidden = hiddenFocus
             let companionColumn = rows.contains { row in
                 guard case .item(let item, _) = row.content else { return false }
                 return state.pill(for: item)?.companion != nil
@@ -161,13 +173,20 @@ struct ContentView: View {
                 if let error = state.errorMessage {
                     errorBanner(state.redacted ? "sync failed" : error)
                 }
+                if let error = state.focus.error {
+                    HStack {
+                        Text(state.redacted ? "Focus failed" : "Focus: \(error)")
+                        Button("Retry Focus") { state.updateFocus(state.focusRequest, retry: true) }
+                    }
+                    .padding(8)
+                }
                 List {
                     ForEach(rows) { row in
                         let indent = CGFloat(row.depth) * 20
                         switch row.content {
                         case .heading(let title):
                             HStack(spacing: 12) {
-                                if searchTerm.isEmpty { disclosure(row.id, label: title) }
+                                if searchTerm.isEmpty { disclosure(row.id, label: title, containsFocus: hidden.contains(row.id)) }
                                 Text(title)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(.secondary)
@@ -178,7 +197,7 @@ struct ContentView: View {
                         case .item(let item, let count):
                             let expandable = count > 0 && searchTerm.isEmpty
                             HStack(spacing: 0) {
-                                if expandable { disclosure(row.id, label: "\(count) items") }
+                                if expandable { disclosure(row.id, label: "\(count) items", containsFocus: hidden.contains(row.id)) }
                                 WorkItemRow(pr: item, state: state, listWidth: listWidth - indent - gutter,
                                             companionColumn: companionColumn, childCount: count)
                                     .padding(.leading, expandable ? 0 : gutter)
@@ -533,11 +552,11 @@ struct WorkItemRow: View {
     }
 
     var body: some View {
-        let attention = state.attention(for: pr)
+        let highlight: Color = state.focus.key == pr.key ? .orange : state.attention(for: pr) == nil ? .clear : .accentColor
 
         return HStack(alignment: .center, spacing: 12) {
             Rectangle()
-                .fill(attention == nil ? Color.clear : Color.accentColor)
+                .fill(highlight)
                 .frame(width: 3)
                 .clipShape(Capsule())
 
@@ -566,7 +585,7 @@ struct WorkItemRow: View {
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 4)
-        .background(rowBackground(attention: attention))
+        .background(highlight.opacity(state.focus.key == pr.key ? 0.13 : 0.07))
         .opacity(annotation.priority == .low || parked ? 0.55 : 1)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { state.open(pr) }
@@ -729,6 +748,11 @@ struct WorkItemRow: View {
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
+                if state.focus.key == pr.key {
+                    Image(systemName: "scope").foregroundStyle(.orange)
+                        .accessibilityLabel("Copilot Focus")
+                        .help("Copilot Focus")
+                }
                 Text(verbatim: Redactor.number(pr.number, state.redacted))
                     .font(.system(size: 13, weight: .bold, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -1273,11 +1297,6 @@ struct WorkItemRow: View {
         case .normal, .low: return Color.secondary.opacity(0.15)
         }
     }
-
-    private func rowBackground(attention: String?) -> Color {
-        return attention == nil ? .clear : Color.accentColor.opacity(0.07)
-    }
-
 
     private var checkTint: Color {
         switch pr.checks {
@@ -2413,6 +2432,8 @@ struct AgentSettings: View {
 
 struct AgentSettingsDetail: View {
     let kind: AgentKind
+    @AppStorage(FocusRequest.scopeKey) private var scope = "*"
+    @State private var draftScope = ""
     @AppStorage private var environment: String
     @AppStorage private var model: String
     @State private var models = AgentModels.cached
@@ -2423,12 +2444,38 @@ struct AgentSettingsDetail: View {
         _model = AppStorage(wrappedValue: "", AgentDispatch.modelKey(kind))
     }
 
-    private var chosen: AgentEnvironment { AgentDispatch.environment(for: kind) }
+    private var places: [AgentEnvironment] {
+        guard kind == .focus else { return AgentEnvironment.allCases }
+        guard let target = RepositoryScope(rawValue: scope),
+              FocusRequest.pool(for: target, in: AppState.shared.codespaces.pools) != nil else { return [.cli] }
+        return kind.environments
+    }
+
+    private var chosen: AgentEnvironment {
+        let saved = AgentDispatch.environment(for: kind)
+        return places.contains(saved) ? saved : .cli
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("Runs on", selection: $environment) {
-                ForEach(AgentEnvironment.allCases) { place in
+            if kind == .focus {
+                HStack {
+                    TextField("Applies to", text: $draftScope, prompt: Text("owner/repo, owner, or *"))
+                        .onChange(of: scope, initial: true) { draftScope = scope }
+                    Button("Apply") {
+                        if let target = RepositoryScope(rawValue: draftScope) { scope = target.rawValue }
+                    }
+                    .disabled(RepositoryScope(rawValue: draftScope) == nil || draftScope == scope)
+                }
+                Text("Use owner/repo, owner, or * for all repositories. This also applies on this Mac.")
+                    .font(.caption)
+                if !places.contains(.codespace) {
+                    Text("Only This Mac is available. Enable an agent pool covering \(scope) in Settings > Codespaces.")
+                        .font(.callout)
+                }
+            }
+            Picker("Runs on", selection: kind == .focus ? Binding(get: { chosen.rawValue }, set: { environment = $0 }) : $environment) {
+                ForEach(places) { place in
                     Text(place.label).tag(place.rawValue)
                         .selectionDisabled(kind.unsupported(in: place) != nil)
                 }
@@ -2438,7 +2485,7 @@ struct AgentSettingsDetail: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            ForEach(AgentEnvironment.allCases.filter { kind.unsupported(in: $0) != nil }) { place in
+            ForEach(places.filter { kind.unsupported(in: $0) != nil }) { place in
                 Text("\(place.label) isn't available: \(kind.unsupported(in: place) ?? "")")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
@@ -2482,6 +2529,7 @@ struct AgentSettingsDetail: View {
 
     static func promptHelp(_ kind: AgentKind) -> String {
         switch kind {
+        case .focus: return "Pull List adds the board summary and asks for one item or no pick."
         case .autofix: return "Sent to the agent when you start autofix on a pull request. {url}, {repo}, {number}, {head} and {base} are filled in."
         case .fixhelp: return "Used instead of autofix once a pr is ready for review. The first round only proposes: Pull List tells it not to commit, push, post, resolve or edit anything, and to report every change as a proposal. Next Round makes only what you accepted. {url}, {repo}, {number}, {head} and {base} are filled in."
         case .plan: return "Sent to the agent for each planning round. {url}, {repo}, {number} and {base} are filled in, {lastRound} gets the previous round's JSON (or \"first round\") and {humanInput} gets your comments (or \"none\"). Either is added at the end if missing. Pull List always adds the reply format (the plan JSON's fields, status meanings and question rules), so the prompt doesn't need to describe it."

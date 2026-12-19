@@ -23,6 +23,22 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
     #expect(listed.isEmpty)
 }
 
+@Test func focusPoolMustCoverTheWholeConfiguredScope() throws {
+    let all = try pool("*")
+    let owner = try pool("team")
+    let repo = try pool("team/api")
+    let tests = try pool("*", agents: false)
+    var disabled = all
+    disabled.enabled = false
+    let pools = [all, owner, repo]
+    #expect(FocusRequest.pool(for: repo.scope, in: pools) == repo)
+    #expect(FocusRequest.pool(for: owner.scope, in: pools) == owner)
+    #expect(FocusRequest.pool(for: all.scope, in: pools) == all)
+    #expect(FocusRequest.pool(for: repo.scope, in: [all, owner]) == owner)
+    #expect(FocusRequest.pool(for: owner.scope, in: [all, repo]) == all)
+    #expect(FocusRequest.pool(for: all.scope, in: [owner, repo, tests, disabled]) == nil)
+}
+
 @Test func poolsMatchPerRoleAndRejectAmbiguousScopes() throws {
     let global = try pool("*")
     let owner = try pool("TEAM", agents: false)

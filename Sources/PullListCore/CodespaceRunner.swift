@@ -203,11 +203,11 @@ enum CodespaceRunner {
     }
 
     /// Starts the copilot cli in the background in the codespace and returns a local base path for it.
-    static func start(codespace: String, prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false) throws -> String {
+    static func start(codespace: String, prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false, toolFree: Bool = false) throws -> String {
         let id = UUID().uuidString
         let remoteBase = "\(root)/runs/\(id)"
         var args = ["copilot", "-p", "\"$(cat \(remoteBase).prompt)\"", "--no-ask-user", "--output-format", "json"]
-        args += CLIRunner.permissions(readOnly: readOnly).map(quoted)
+        args += CLIRunner.permissions(readOnly: readOnly, toolFree: toolFree).map(quoted)
         if let model { args += ["--model", quoted(model)] }
         if let resume { args += ["--resume", quoted(resume)] }
         for dir in extraDirs { args += ["--add-dir", quoted(dir)] }
