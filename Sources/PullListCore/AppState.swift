@@ -51,7 +51,7 @@ public final class AppState {
     private(set) var agentDisabled: Set<String> = []
     private(set) var buildDisabled: Set<String> = []
     private(set) var testsDisabledRepos: Set<String> = []
-    private let agentStore = AgentStore()
+    private let agentStore: AgentStore
     private var agentPoller: Task<Void, Never>?
     var signIn: SignInProgress?
     private var signInTask: Task<Void, Never>?
@@ -71,6 +71,7 @@ public final class AppState {
         let base = previewItems == nil ? Storage.directory
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         storeURL = base.appendingPathComponent("annotations.json")
+        agentStore = AgentStore(directory: base)
         cacheURL = base.appendingPathComponent("pull-requests.json")
         lanesURL = base.appendingPathComponent("lanes.json")
 
@@ -343,6 +344,7 @@ public final class AppState {
         let note = annotation(for: pr)
         var input = ProgressInput(pr: withPendingCopilot(pr), review: reviewDisplay(for: pr), workflow: workflow)
         input.run = agentRuns[pr.key]
+        input.pendingFeedback = pr.pendingFeedback(in: note)
         input.agentsAllowed = canRunAgent(pr)
         input.buildDisabled = buildDisabled.contains(pr.key)
         input.autofixCapped = (autoAutofixRuns[pr.key] ?? 0) >= Progression.autofixCap
@@ -399,7 +401,7 @@ public final class AppState {
         for pr in pullRequests {
             guard let step = step(for: pr), step.auto, let action = step.action else { continue }
             guard hasCodespaceRoute(for: action, on: pr) else { continue }
-            let stamp = "\(step.id)@\(pr.progressMarker)"
+            let stamp = step.autoStamp(for: pr)
             guard autoFired[pr.key] != stamp else { continue }
             autoFired[pr.key] = stamp
             lastAuto[pr.key] = "auto: \(step.reason)"
@@ -772,6 +774,7 @@ public final class AppState {
             prompt: prompt, startedAt: Date(), updatedAt: Date(), progress: "\(kind.label) starting"
         )
         run.lastRoundInput = lastRound
+        run.captureFeedback(for: pr, note: annotation(for: pr))
         run.humanInput = humanInput
         run.round = round
         run.previous = previous
@@ -1371,7 +1374,9 @@ public final class AppState {
         }
         if let run = agentRuns[key], run.kind != .plan {
             updateRun(key) { $0.cliBase = nil }
-            if outcome.message.isEmpty {
+            if run.feedbackAtStart != nil, outcome.exitCode != 0 {
+                failCLI(key, "the copilot cli exited (\(outcome.exitCode)). \(outcome.error)")
+            } else if outcome.message.isEmpty {
                 failCLI(key, "the copilot cli exited (\(outcome.exitCode)) without a reply. \(outcome.error)")
             } else {
                 Task { await self.finish(key: key, run: run, content: outcome.message) }
@@ -1566,7 +1571,8 @@ public final class AppState {
         }
     }
 
-    private func finish(key: String, run: AgentRun, content: String) async {
+    func finish(key: String, run: AgentRun, content: String) async {
+            guard let current = agentRuns[key], current.isActive, current.startedAt == run.startedAt else { return }
             let issues = AgentPrompt.parse(content)
             let plan = run.kind == .plan ? AgentPrompt.parsePlan(content) : nil
             updateRun(key) {
@@ -1591,6 +1597,10 @@ public final class AppState {
                 }
             }
             if run.kind != .plan, let issues {
+                if let feedback = run.feedbackAtStart, !feedback.isEmpty {
+                    annotations[key, default: Annotation(order: Int.max / 2)].reviewedFeedback.formUnion(feedback)
+                    save()
+                }
                 let refs = AgentPrompt.parseResolve(content)
                 let body = AgentPrompt.parseBody(content)
                 let summary = AgentPrompt.parseBodyChanges(content)

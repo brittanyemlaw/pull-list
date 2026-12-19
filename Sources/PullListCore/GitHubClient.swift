@@ -102,7 +102,11 @@ enum GitHubClient {
       reviewRequests(first: 25) {
         nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } } }
       }
-      reviewThreads(first: 50) { nodes { isResolved comments(first: 1) { totalCount nodes { author { login __typename } } } latest: comments(last: 1) { nodes { body author { login __typename } } } } }
+      reviewThreads(first: 50) { nodes {
+        id isResolved
+        comments(first: 1) { totalCount nodes { author { login __typename } } }
+        latest: comments(last: 1) { nodes { id lastEditedAt body author { login __typename } } }
+      } }
       reviews(last: 25) {
         nodes { state submittedAt body author { login __typename } }
       }
@@ -204,7 +208,7 @@ enum GitHubClient {
                         }
                     ),
                     lastFeedbackAt: lastFeedback(on: node, viewer: viewer),
-                    humanThreads: (node.reviewThreads?.nodes ?? []).filter(\.awaitsAgent).count,
+                    humanFeedback: Set((node.reviewThreads?.nodes ?? []).compactMap(\.feedbackVersion)),
                     mergeable: node.mergeable,
                     mergeStateStatus: complete ? node.mergeStateStatus : nil,
                     lanes: laneResults,
@@ -423,7 +427,7 @@ enum GitHubClient {
         let review: ReviewState
         let copilot: CopilotReview
         let lastFeedbackAt: Date?
-        let humanThreads: Int
+        let humanFeedback: Set<String>
         let mergeable: String?
         let mergeStateStatus: String?
         let lanes: [String: LaneResult]
@@ -461,7 +465,7 @@ enum GitHubClient {
             item.headRef = headRef
             item.isCrossRepository = isCrossRepository
             item.mergeStateStatus = mergeStateStatus
-            item.humanThreads = humanThreads
+            item.humanFeedback = humanFeedback
             return item
         }
     }
@@ -1166,17 +1170,20 @@ enum GitHubClient {
             struct Entry: Decodable {
                 struct First: Decodable {
                     struct Comment: Decodable {
+                        let id: String?
+                        let lastEditedAt: String?
                         let author: Author?
                         let body: String?
                     }
                     let nodes: [Comment]
                     let totalCount: Int?
                 }
+                let id: String
                 let isResolved: Bool?
                 let comments: First?
                 let latest: First?
 
-                var awaitsAgent: Bool {
+                var feedbackVersion: String? {
                     func human(_ author: Author?) -> Bool {
                         guard let author, author.__typename == "User" else { return false }
                         return !CopilotReview.isCopilot(author.login)
@@ -1184,7 +1191,9 @@ enum GitHubClient {
                     let last = latest?.nodes.first
                     let reply = (comments?.totalCount ?? 1) > 1
                     let tagged = reply && (last?.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("(copilot")
-                    return isResolved != true && human(comments?.nodes.first?.author) && human(last?.author) && !tagged
+                    guard isResolved != true, human(comments?.nodes.first?.author), human(last?.author),
+                          !tagged, let commentID = last?.id else { return nil }
+                    return "\(id):\(commentID):\(last?.lastEditedAt ?? "")"
                 }
             }
             let nodes: [Entry]

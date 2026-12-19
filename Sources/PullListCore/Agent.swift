@@ -200,6 +200,7 @@ struct AgentRun: Codable, Hashable, Sendable {
     var updatedAt: Date
     var progress: String?
     var issues: [AgentIssue]?
+    var feedbackAtStart: Set<String>?
     var finalMessage: String?
     var model: String?
     var planStatus: PlanStatus?
@@ -229,6 +230,11 @@ struct AgentRun: Codable, Hashable, Sendable {
     var bodyNote: String?
     var resolvedThreads: Int?
     var resolveNote: String?
+
+    mutating func captureFeedback(for pr: WorkItem, note: Annotation) {
+        guard kind == .fixhelp, lastRoundInput == nil else { return }
+        feedbackAtStart = pr.pendingFeedback(in: note)
+    }
 
     var document: PlanDocument? { planState.flatMap(PlanDocument.init(json:)) }
 
@@ -1133,7 +1139,11 @@ final class CodespaceTestStore {
 }
 
 final class AgentStore {
-    private let url = Storage.directory.appendingPathComponent("agent-runs.json")
+    private let url: URL
+
+    init(directory: URL) {
+        url = directory.appendingPathComponent("agent-runs.json")
+    }
 
     func load() -> [String: AgentRun] {
         guard let data = try? Data(contentsOf: url) else { return [:] }
