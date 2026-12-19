@@ -52,6 +52,62 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
     try await captureMacBoard(state, in: directory, prefix: "board-low")
 }
 
+@MainActor private func diskIndicator(in element: NSAccessibilityProtocol) -> NSAccessibilityProtocol? {
+    if element.accessibilityLabel()?.hasPrefix("Agent disk space") == true { return element }
+    for case let child as NSAccessibilityProtocol in element.accessibilityChildren() ?? [] {
+        if let indicator = diskIndicator(in: child) { return indicator }
+    }
+    return nil
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
+@MainActor func agentDiskTooltip() async throws {
+    _ = NSApplication.shared
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let state = AppState(previewItems: [], previewDefaults: defaults)
+    let names = ["alpha", "beta", "offline", "failed"]
+    let pools = try names.map { name in
+        CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: name)),
+                      source: .repository("sample/dev"), tests: false, agents: true, reservation: .dedicated(name))
+    }
+    state.codespaces.save(pools)
+    await state.codespaces.refresh(for: state, force: true, inventory: { _ in
+        names.map { name in
+            .init(name: name, displayName: name, repository: "sample/dev",
+                  state: name == "offline" ? "Shutdown" : "Available", lastUsedAt: nil)
+        }
+    }, disk: { name in
+        name == "failed" ? nil : (name == "alpha" ? 8 : 18) * 1024 * 1024
+    })
+
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 610, height: 565),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    defer { window.orderOut(nil) }
+    let host = NSHostingView(rootView: ContentView(state: state))
+    window.contentView = host
+    window.center()
+    window.acceptsMouseMovedEvents = true
+    window.makeKeyAndOrderFront(nil)
+    window.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(200))
+    let indicator = try #require(diskIndicator(in: host))
+    let frame = indicator.accessibilityFrame()
+    let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+    try #require(host.bounds.contains(host.convert(point, from: nil)))
+    let event = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                                               timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil,
+                                               eventNumber: 0, clickCount: 0, pressure: 0))
+    window.sendEvent(event)
+    let help = try #require(indicator.accessibilityHelp())
+    #expect(help.components(separatedBy: "\n") == [
+        "Agent disk space on /workspaces", "alpha: 8 GiB free", "beta: 18 GiB free",
+        "failed: Check failed", "offline: Stopped",
+    ])
+}
+
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL) async throws {
     // Serve the same assets from disk without starting a listener or pairing a device.
     let assets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
