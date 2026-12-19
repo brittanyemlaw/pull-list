@@ -164,6 +164,7 @@ enum AgentKind: String, Codable, Sendable, CaseIterable {
     case adr
     case test
     case chat
+    case focus
 
     var label: String { rawValue }
 
@@ -554,6 +555,9 @@ enum AgentPrompt {
         case .adr: return defaultADRPrompt
         case .test: return defaultTestPrompt
         case .chat: return defaultChatPrompt
+        case .focus: return """
+        Pick the one item where my attention would make the most useful progress now. Weigh priority, dependencies, age and what would otherwise stay stuck. An unhighlighted action like planning an issue can beat a highlighted row. Prefer work I can advance over blocked work, work underway elsewhere, waiting or steps Auto will handle. Pick NONE if nothing would benefit from human input.
+        """
         }
     }
 
@@ -566,6 +570,7 @@ enum AgentPrompt {
         case .adr: return adrKey
         case .test: return testKey
         case .chat: return chatKey
+        case .focus: return "agentFocusPrompt"
         }
     }
 

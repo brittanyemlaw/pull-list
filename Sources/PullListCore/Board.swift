@@ -10,6 +10,17 @@ struct BoardEntry<Item: Sendable>: Identifiable, Sendable {
     let depth: Int
     let content: Content
 
+    static func ancestors(of id: String, in rows: [Self]) -> Set<String> {
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return [] }
+        var depth = rows[index].depth
+        var result: Set<String> = []
+        for row in rows[..<index].reversed() where row.depth < depth {
+            result.insert(row.id)
+            depth = row.depth
+        }
+        return result
+    }
+
     func map<T: Sendable>(_ transform: (Item) -> T) -> BoardEntry<T> {
         switch content {
         case .item(let item, let count):

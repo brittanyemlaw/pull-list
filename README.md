@@ -57,10 +57,21 @@ Open **Settings › Workflow** (`⌘,`) to choose which steps belong on your boa
 
 | Setting | Effect |
 | --- | --- |
+| Copilot Focus | Ask Copilot to highlight one useful next item in orange, independently of Auto and review requests. |
 | Request Copilot reviews | Offer to request a missing or stale review. Existing reviews and findings still count when this is off. |
 | Group Codespace tests by emoji | Test PRs together when they share an emoji, repository owner, and test pool. Each PR gets its own result. |
 | Batch issues for rollout | A merged PR linked to or referencing an open issue replaces its planning step with `merged`. Mark the issue batched here or from its menu. This is a local marker, not a deployment. |
 | Hidden issue types | Enter comma-separated names to hide those issue rows on the next refresh. Eligible children still appear. |
+
+### Copilot Focus
+
+Focus is off by default. It can suggest an unhighlighted item, like an issue you could start planning, or pick nothing. Look for the orange highlight on Mac and web, or an orange dot on a collapsed group. Other highlights keep their usual color. The choice stays in memory and never changes the order of the board.
+
+In **Settings › Agents › Focus**, set the scope to `*` (all repositories, the default), `owner`, or `owner/repo` and click **Apply**. Focus runs on this Mac by default. Codespace is available only if an enabled agent pool covers the whole scope. The most specific match wins. Without a match, Focus uses this Mac. **A run can start a stopped Codespace and incur charges.** Runs also count toward Copilot usage.
+
+After the first successful refresh, Focus sends Copilot the general and Focus prompts plus in-scope titles, item keys, priorities, dates, relationships, attention and workflow steps. It doesn't send bodies, discussions, notes or transcripts. It runs without tools or a checkout and takes no action on GitHub. Search and collapsed groups don't limit what it sees.
+
+Focus asks again when those details or its settings change, including local changes between refreshes. An unchanged refresh doesn't cost another request. If a run fails, use **Retry Focus** on the Mac after fixing the problem. Settings exports include the Focus toggle and scope; older files leave it off.
 
 ### What Auto can do
 

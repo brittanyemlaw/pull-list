@@ -20,6 +20,8 @@ struct SettingsFile: Codable {
     let clonesFolder: String
     let generalPrompt: String?
     let workflow: WorkflowPreferences
+    let focusScope: RepositoryScope?
+    let focusEnabled: Bool?
     let agents: [Agent]
     let pools: [CodespacePool]
     let lanes: [LaneSpec]
@@ -34,6 +36,8 @@ struct SettingsFile: Codable {
         clonesFolder = defaults.string(forKey: CLIRunner.clonesKey) ?? ""
         generalPrompt = defaults.string(forKey: AgentPrompt.generalKey)
         self.workflow = workflow
+        focusScope = RepositoryScope(rawValue: defaults.string(forKey: FocusRequest.scopeKey) ?? "*")
+        focusEnabled = defaults.bool(forKey: FocusRequest.enabledKey)
         self.pools = pools
         self.lanes = lanes
         disabledPlugins = defaults.stringArray(forKey: "disabledPlugins") ?? []
@@ -69,7 +73,10 @@ struct SettingsFile: Codable {
 
     private func validate() throws {
         guard version == 1 else { throw Failure(message: "Unsupported settings version: \(version).") }
-        guard agents.count == AgentKind.allCases.count, Set(agents.map(\.kind)) == Set(AgentKind.allCases) else {
+        var expected = Set(AgentKind.allCases)
+        if focusScope == nil && focusEnabled == nil { expected.remove(.focus) }
+        guard agents.count == expected.count, Set(agents.map(\.kind)) == expected,
+              (focusScope == nil) == (focusEnabled == nil) else {
             throw Failure(message: "Settings must include each agent exactly once.")
         }
         for agent in agents {
@@ -121,6 +128,13 @@ struct SettingsFile: Codable {
         defaults.set(redacted, forKey: "redacted")
         workflow.save(to: defaults)
         codespaces.store(pools, encoded: poolData)
+        defaults.set(focusEnabled ?? false, forKey: FocusRequest.enabledKey)
+        defaults.set(focusScope?.rawValue ?? "*", forKey: FocusRequest.scopeKey)
+        if focusScope == nil {
+            defaults.removeObject(forKey: AgentDispatch.environmentKey(.focus))
+            defaults.removeObject(forKey: AgentDispatch.modelKey(.focus))
+            defaults.removeObject(forKey: AgentPrompt.key(.focus))
+        }
         for agent in agents {
             defaults.set(agent.environment.rawValue, forKey: AgentDispatch.environmentKey(agent.kind))
             defaults.set(agent.model, forKey: AgentDispatch.modelKey(agent.kind))

@@ -17,6 +17,10 @@ public struct PullListWindow: Scene {
         WindowGroup("Pull List") {
             ContentView(state: .shared, collapsed: Set(UserDefaults.standard.stringArray(forKey: "collapsedIssues") ?? []))
                 .task { await AppState.shared.autoRefresh() }
+                .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+                    .receive(on: RunLoop.main)) { _ in
+                    AppState.shared.focusSettingsChanged()
+                }
         }
         .defaultSize(width: 1440, height: 620)
         .commands { PullListCommands(state: AppState.shared) }
