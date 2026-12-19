@@ -20,6 +20,11 @@ fi
 export PULL_LIST_BUILD_NUMBER=10 GITHUB_REPOSITORY=example/test GITHUB_SHA=test RUNNER_TEMP="$tmp"
 plutil -replace CFBundleVersion -string 10 "$plist"
 plutil -replace CFBundleShortVersionString -string 10.0.0 "$plist"
+if [[ "${1:-}" == --menu ]]; then
+  plutil -replace CFBundleIdentifier -string "com.emlawsoftware.pulllist.test-$(uuidgen)" "$plist"
+  ditto "$app" manual.app
+  codesign --force --sign - manual.app
+fi
 if PULL_LIST_BUILD_NUMBER=9 bash "$scripts/enable-updates.sh" "$app"; then
   echo "Accepted a mismatched build number" >&2
   exit 1
@@ -43,6 +48,11 @@ feed=build/appcast.xml
 test "$(xmllint --xpath 'string(//item/*[local-name()="version"])' "$feed")" = 10
 test "$(xmllint --xpath 'string(//item/*[local-name()="minimumSystemVersion"])' "$feed")" = 14.0
 signature=$(xmllint --xpath 'string(//enclosure/@*[local-name()="edSignature"])' "$feed")
+if [[ "${1:-}" == --menu ]]; then
+  clang -dynamiclib -fobjc-arc -framework Cocoa -F "$app/Contents/Frameworks" -framework Sparkle \
+    -Wl,-rpath,@executable_path/../Frameworks "$scripts/update-menu.m" -o menu.dylib
+  python3 "$scripts/test-update-menu.py" "$app" "$feed"
+fi
 printf x >> "$zip"
 if .build/artifacts/sparkle/Sparkle/bin/sign_update --ed-key-file - --verify "$zip" "$signature" \
     <<< "$SPARKLE_PRIVATE_KEY" > tamper.log 2>&1; then
