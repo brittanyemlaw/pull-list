@@ -71,15 +71,16 @@ enum GitHubClient {
     }
     """
 
+    private static let reviewCommentFields = """
+    pageInfo { hasNextPage endCursor }
+    nodes { id createdAt lastEditedAt body author { login __typename } }
+    """
+
     private static let reviewThreadFields = """
     pageInfo { hasNextPage endCursor }
     nodes {
       id isResolved
-      comments(first: 100) {
-        pageInfo { hasNextPage endCursor }
-        totalCount nodes { id lastEditedAt author { login __typename } }
-      }
-      latest: comments(last: 1) { nodes { id lastEditedAt body author { login __typename } } }
+      comments(first: 100) { \(reviewCommentFields) }
     }
     """
 
@@ -1221,42 +1222,47 @@ enum GitHubClient {
                 struct Comments: Decodable {
                     struct Comment: Decodable {
                         let id: String
+                        let createdAt: String
                         let lastEditedAt: String?
                         let author: Author?
                         let body: String?
                     }
                     let nodes: [Comment]
-                    let totalCount: Int?
                     let pageInfo: Search.PageInfo?
                 }
                 let id: String
                 let isResolved: Bool?
                 let comments: Comments?
-                let latest: Comments?
 
                 func feedbackVersion() async throws -> String? {
                     func human(_ author: Author?) -> Bool {
                         guard let author, author.__typename == "User" else { return false }
                         return !CopilotReview.isCopilot(author.login)
                     }
-                    let last = latest?.nodes.first
-                    let reply = (comments?.totalCount ?? 1) > 1
-                    let tagged = reply && (last?.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("(copilot")
-                    guard isResolved != true, var page = comments, human(page.nodes.first?.author),
-                          let last, human(last.author), !tagged else { return nil }
-                    var version = "\(id):\(last.id):\(last.lastEditedAt ?? "")"
+                    guard isResolved != true, var page = comments, let root = page.nodes.first,
+                          human(root.author) else { return nil }
+                    func tagged(_ comment: Comments.Comment) -> Bool {
+                        comment.id != root.id && (comment.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            .lowercased().hasPrefix("(copilot")
+                    }
+                    var entries = page.nodes
                     var after: String?
-                    while true {
-                        for comment in page.nodes where comment.id != last.id {
-                            if let edit = comment.lastEditedAt { version += ":\(comment.id):\(edit)" }
-                        }
-                        guard page.pageInfo?.hasNextPage == true else { return version }
+                    while page.pageInfo?.hasNextPage == true {
                         guard let cursor = page.pageInfo?.endCursor, !cursor.isEmpty, cursor != after else {
                             throw GitHubError(message: "github couldn't load the next page of review comments")
                         }
                         after = cursor
                         page = try await nextComments(after: cursor)
+                        entries += page.nodes
                     }
+                    guard let last = entries.last, human(last.author) else { return nil }
+                    let agentReplied = tagged(last)
+                    var version = agentReplied ? id : "\(id):\(last.id):\(last.lastEditedAt ?? "")"
+                    for comment in entries.dropLast() where human(comment.author) && !tagged(comment) {
+                        guard let edit = comment.lastEditedAt, !agentReplied || edit > last.createdAt else { continue }
+                        version += ":\(comment.id):\(edit)"
+                    }
+                    return version == id ? nil : version
                 }
 
                 private func nextComments(after cursor: String) async throws -> Comments {
@@ -1264,8 +1270,7 @@ enum GitHubClient {
                     query($id: ID!, $after: String!) {
                       node(id: $id) { ... on PullRequestReviewThread {
                         comments(first: 100, after: $after) {
-                          pageInfo { hasNextPage endCursor }
-                          nodes { id lastEditedAt }
+                          \(reviewCommentFields)
                         }
                       } }
                     }

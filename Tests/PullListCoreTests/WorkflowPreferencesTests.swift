@@ -179,17 +179,35 @@ private func reviewItem(_ feedback: Set<String>, head: String = "abc") -> WorkIt
     #expect(threads.map(\.id) == ["old", "new"])
 }
 
+@Test func onlyHumanEditsAfterAnAgentReplyReopenFeedback() async throws {
+    func version(_ edited: String) async throws -> String? {
+        let json = """
+        {"id":"thread","comments":{"nodes":[
+          {"id":"root","createdAt":"2026-12-19T08:00:00Z","lastEditedAt":"\(edited)","author":{"__typename":"User","login":"reviewer"}},
+          {"id":"reply","createdAt":"2026-12-19T10:00:00Z","lastEditedAt":"2026-12-19T12:00:00Z",
+           "body":"(copilot): done","author":{"__typename":"User","login":"author"}}]}}
+        """
+        let thread = try JSONDecoder().decode(GitHubClient.Response.ReviewThreads.Entry.self, from: Data(json.utf8))
+        return try await thread.feedbackVersion()
+    }
+    let before = try await version("2026-12-19T09:00:00Z")
+    let after = try await version("2026-12-19T11:00:00Z")
+    let again = try await version("2026-12-19T13:00:00Z")
+    #expect(before == nil)
+    #expect(after != nil)
+    #expect(again != nil && again != after)
+}
+
 @Test @MainActor func fixhelpAutoTracksRepliesAndEditsInsteadOfCommits() async throws {
     func version(_ id: String, edited: String? = nil) async throws -> String {
         func edit(_ comment: String) -> String {
             edited == comment ? #""2026-12-19T10:00:00Z""# : "null"
         }
         let json = """
-        {"id":"thread","comments":{"totalCount":3,"nodes":[
-          {"id":"root","lastEditedAt":\(edit("root")),"author":{"__typename":"User","login":"author"}},
-          {"id":"middle","lastEditedAt":\(edit("middle"))},
-          {"id":"\(id)","lastEditedAt":\(edit(id))}]},
-         "latest":{"nodes":[{"id":"\(id)","lastEditedAt":\(edit(id)),"author":{"__typename":"User","login":"reviewer"}}]}}
+        {"id":"thread","comments":{"nodes":[
+          {"id":"root","createdAt":"2026-12-19T07:00:00Z","lastEditedAt":\(edit("root")),"author":{"__typename":"User","login":"author"}},
+          {"id":"middle","createdAt":"2026-12-19T08:00:00Z","lastEditedAt":\(edit("middle")),"author":{"__typename":"User","login":"reviewer"}},
+          {"id":"\(id)","createdAt":"2026-12-19T09:00:00Z","lastEditedAt":\(edit(id)),"author":{"__typename":"User","login":"reviewer"}}]}}
         """
         let thread = try JSONDecoder().decode(GitHubClient.Response.ReviewThreads.Entry.self, from: Data(json.utf8))
         let version = try await thread.feedbackVersion()
