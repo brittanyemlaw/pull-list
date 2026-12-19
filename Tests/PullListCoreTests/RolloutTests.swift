@@ -74,6 +74,43 @@ struct RolloutTests {
         #expect(state.annotations["team/docs#7"] == nil)
     }
 
+    @Test func reportsWaitForVerifiedAccountAndApplyOnce() async throws {
+        let state = AppState(previewItems: [])
+        state.rolloutAccount = nil
+        var build = run()
+        build.rolloutAccount = nil
+        state.agentRuns[issue] = build
+        state.finishBuild(key: issue, message: report)
+        let key = "team/app#2"
+        var fix = run(.autofix)
+        fix.rolloutAccount = nil
+        state.agentRuns[key] = fix
+        await state.finish(key: key, run: fix, content: #"{"issues":[],"featureFlags":[]}"#)
+        state.agentRuns = [:]
+        let saved = try JSONEncoder().encode(state.annotations)
+        state.annotations = try JSONDecoder().decode([String: Annotation].self, from: saved)
+        await state.refresh { throw URLError(.timedOut) }
+        #expect(state.rolloutAccount == nil)
+        await state.refresh { .init(account: "verified", items: [], details: [:], warnings: []) }
+        #expect(state.annotations[key]?.rollouts["verified"] == RolloutNote(issue: issue, fromBuild: true, flags: []))
+        #expect(state.annotations["team/api#2"]?.rollouts["verified"]?.flags == ["gate"])
+        #expect(state.annotations[key]?.rollouts.count == 1)
+    }
+
+    @Test func newSignInDoesNotClaimUnverifiedReports() async {
+        let state = AppState(previewItems: [])
+        state.rolloutAccount = nil
+        var fix = run(.fixhelp)
+        fix.rolloutAccount = nil
+        let key = "team/app#2"
+        state.agentRuns[key] = fix
+        await state.finish(key: key, run: fix, content: #"{"issues":[],"featureFlags":["old"]}"#)
+        state.signedIn = false
+        state.signedIn = true
+        await state.refresh { .init(account: "new", items: [], details: [:], warnings: []) }
+        #expect(state.annotations[key]?.rollouts["new"] == nil)
+    }
+
     @Test func newSignInRefreshesWhileOldFetchIsPending() async {
         let state = AppState(previewItems: [])
         await state.refresh {

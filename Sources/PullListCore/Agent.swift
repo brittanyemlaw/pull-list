@@ -289,6 +289,7 @@ struct AgentRun: Codable, Hashable, Sendable {
     }
 
     var isActive: Bool { phase == .starting || phase == .running }
+    var needsPolling: Bool { isActive || buildCLIBase != nil || buildResultPath != nil || buildTaskID != nil }
 }
 
 enum AgentPrompt {

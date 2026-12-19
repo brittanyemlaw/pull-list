@@ -13,6 +13,9 @@ public final class AppState {
     var pullRequests: [WorkItem] = []
     var annotations: [String: Annotation] = [:]
     var rolloutAccount: String?
+    // Keep unverified reports across relaunches, but never carry them into another sign-in.
+    private var pendingAccount = "pending:\(UUID())"
+    private let rolloutDefaults: UserDefaults?
     var sortMode: SortMode = .custom {
         didSet { UserDefaults.standard.set(sortMode.rawValue, forKey: "sortMode") }
     }
@@ -38,12 +41,12 @@ public final class AppState {
     var recentEmoji: [String] = []
     var requestingCopilot: Set<String> = []
     var rerunningChecks: Set<String> = []
-    private var authGeneration = 0
     var signedIn: Bool {
         didSet {
-            authGeneration += 1
             isLoading = false
             rolloutAccount = nil
+            pendingAccount = "pending:\(UUID())"
+            rolloutDefaults?.set(pendingAccount, forKey: "pendingRolloutAccount")
         }
     }
     var agentRuns: [String: AgentRun] = [:]
@@ -82,6 +85,7 @@ public final class AppState {
         agentStore = AgentStore(directory: base)
         cacheURL = base.appendingPathComponent("pull-requests.json")
         lanesURL = base.appendingPathComponent("lanes.json")
+        rolloutDefaults = previewItems == nil ? .standard : nil
 
         if let previewItems {
             rolloutAccount = "preview"
@@ -96,6 +100,11 @@ public final class AppState {
         codespaces = CodespacePools()
         testedOn = UserDefaults.standard.dictionary(forKey: "testedOn") as? [String: String] ?? [:]
         workflow = WorkflowPreferences.load(defaults: .standard, directory: base)
+        if signedIn, let pending = rolloutDefaults?.string(forKey: "pendingRolloutAccount") {
+            pendingAccount = pending
+        } else {
+            rolloutDefaults?.set(pendingAccount, forKey: "pendingRolloutAccount")
+        }
         AgentDispatch.migrate()
 
         if let raw = UserDefaults.standard.string(forKey: "sortMode"),
@@ -115,6 +124,7 @@ public final class AppState {
         loadLanes()
         loadCache()
         agentRuns = agentStore.load().filter { $0.value.error != "the agent cancelled" }
+        bindRolloutRuns(from: nil, to: rolloutAccount ?? pendingAccount)
         sweepInterruptedCLIRuns()
         codespaceTests = testStore.load()
         chats = chatStore.load()
@@ -250,15 +260,19 @@ public final class AppState {
 
     func refresh(fetch: () async throws -> GitHubClient.Fetched) async {
         guard signedIn, !isLoading else { return }
-        let generation = authGeneration
+        let session = pendingAccount
         refreshCodespacePool()
         isLoading = true
-        defer { if generation == authGeneration { isLoading = false } }
+        defer { if session == pendingAccount { isLoading = false } }
         errorMessage = nil
         do {
             let fetched = try await fetch()
-            guard generation == authGeneration else { return }
+            guard session == pendingAccount else { return }
             guard let account = fetched.account else { throw GitHubError(message: "couldn't verify the GitHub account") }
+            if rolloutAccount == nil {
+                annotations.claimRollouts(from: pendingAccount, for: account)
+                bindRolloutRuns(from: pendingAccount, to: account)
+            }
             rolloutAccount = account
             if let warning = fetched.warnings.first {
                 errorMessage = "github hid some results: \(warning)"
@@ -269,7 +283,7 @@ public final class AppState {
             save()
             for plugin in plugins {
                 await plugin.refreshed(pullRequests, details: fetched.details)
-                guard generation == authGeneration else { return }
+                guard session == pendingAccount else { return }
             }
             clearSettledReviewRequests(for: pullRequests)
             clearStaleWorking(for: pullRequests)
@@ -279,7 +293,7 @@ public final class AppState {
             retryQueuedReruns()
             runAuto()
         } catch {
-            guard generation == authGeneration else { return }
+            guard session == pendingAccount else { return }
             if error is SignedOut { return signOut() }
             errorMessage = GitHubClient.friendlyMessage(error)
         }
@@ -653,7 +667,7 @@ public final class AppState {
         let model = job.model
         let key = pr.key
         updateRun(key) {
-            $0.rolloutAccount = rolloutAccount
+            $0.rolloutAccount = rolloutAccount ?? pendingAccount
             $0.buildTaskURL = nil
             $0.buildProgress = nil
             $0.buildOnMac = nil
@@ -823,7 +837,7 @@ public final class AppState {
             phase: .starting, kind: kind, repo: pr.repo, headRef: head ?? "", baseRef: base, headOid: pr.headOid,
             prompt: prompt, startedAt: Date(), updatedAt: Date(), progress: "\(kind.label) starting"
         )
-        run.rolloutAccount = rolloutAccount
+        run.rolloutAccount = rolloutAccount ?? pendingAccount
         run.lastRoundInput = lastRound
         run.humanInput = humanInput
         run.round = round
@@ -1470,12 +1484,22 @@ public final class AppState {
         CLIRunner.cleanUp(base)
     }
 
+    private func bindRolloutRuns(from previous: String?, to account: String) {
+        var changed = false
+        for (key, run) in agentRuns where run.rolloutAccount == previous {
+            guard previous != nil || run.needsPolling else { continue }
+            agentRuns[key]?.rolloutAccount = account
+            changed = true
+        }
+        if changed { agentStore.save(agentRuns) }
+    }
+
     func finishBuild(key: String, message: String, failure: String? = nil) {
         guard let run = agentRuns[key] else { return }
         let pulls = run.path == .build && failure == nil ? AgentPrompt.buildPulls(message) : []
         let link = pulls.first?.url ?? message.firstMatch(of: /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/).map { String($0.0) }
-        if let account = run.rolloutAccount ?? rolloutAccount, !pulls.isEmpty {
-            annotations.record(pulls, issue: key, account: account)
+        if !pulls.isEmpty {
+            annotations.record(pulls, issue: key, account: run.rolloutAccount ?? rolloutAccount ?? pendingAccount)
             save()
         }
         updateRun(key) {
@@ -1496,25 +1520,25 @@ public final class AppState {
             LocalPlan.cleanUp(path)
         }
         guard let id = run.buildTaskID else { return }
-        let generation = authGeneration
+        let session = pendingAccount
         do {
             let result = try await task(run.repo, id)
-            guard generation == authGeneration, agentRuns[key]?.buildTaskID == id else { return }
+            guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
             if let url = result.html_url, url != run.buildTaskURL { updateRun(key) { $0.buildTaskURL = url } }
             guard AgentClient.terminal.contains(result.state) else { return }
             if ["failed", "timed_out", "cancelled"].contains(result.state) {
                 finishBuild(key: key, message: "", failure: "the build \(result.state)")
                 return
             }
-            guard let session = result.sessions?.max(by: { ($0.created_at ?? "") < ($1.created_at ?? "") }) else {
+            guard let buildSession = result.sessions?.max(by: { ($0.created_at ?? "") < ($1.created_at ?? "") }) else {
                 finishBuild(key: key, message: "", failure: "the build finished without a session")
                 return
             }
-            let message = try await reply(session.id)
-            guard generation == authGeneration, agentRuns[key]?.buildTaskID == id else { return }
+            let message = try await reply(buildSession.id)
+            guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
             finishBuild(key: key, message: message ?? "")
         } catch {
-            guard generation == authGeneration, agentRuns[key]?.buildTaskID == id else { return }
+            guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
             if error is SignedOut { return signOut() }
             updateRun(key) { $0.buildProgress = "couldn't check build: \(GitHubClient.friendlyMessage(error))" }
         }
@@ -1546,7 +1570,7 @@ public final class AppState {
     }
 
     func pollAgents() {
-        let pending: (AgentRun) -> Bool = { $0.isActive || $0.buildCLIBase != nil || $0.buildResultPath != nil || $0.buildTaskID != nil }
+        let pending: (AgentRun) -> Bool = \.needsPolling
         let testing = { self.codespaceTests.values.contains { $0.base != nil || $0.status == .queued } || self.chats.values.contains { $0.isRunning } }
         guard agentPoller == nil, agentRuns.values.contains(where: pending) || testing() else { return }
         agentPoller = Task { [weak self] in
@@ -1617,8 +1641,10 @@ public final class AppState {
             return
         }
         guard let taskID = run.taskID else { return }
+        let sessionKey = pendingAccount
         do {
             let task = try await AgentClient.task(repo: run.repo, id: taskID)
+            guard sessionKey == pendingAccount, agentRuns[key]?.taskID == taskID else { return }
             let session = task.sessions?.max { ($0.created_at ?? "") < ($1.created_at ?? "") }
             let finished = AgentClient.terminal.contains(task.state)
             updateRun(key) {
@@ -1633,6 +1659,7 @@ public final class AppState {
                     return
                 }
                 let message = try? await AgentClient.latestMessage(session: sessionID, wantContent: false, limit: 12)
+                guard sessionKey == pendingAccount, agentRuns[key]?.taskID == taskID else { return }
                 updateRun(key) { run in
                     if let intent = message?.intent {
                         run.progress = intent
@@ -1658,10 +1685,11 @@ public final class AppState {
             }
 
             let message = try await AgentClient.latestMessage(session: sessionID, wantContent: true)
+            guard sessionKey == pendingAccount, agentRuns[key]?.taskID == taskID else { return }
             await finish(key: key, run: run, content: message?.content ?? "")
-        } catch is SignedOut {
-            signOut()
         } catch {
+            guard sessionKey == pendingAccount, agentRuns[key]?.taskID == taskID else { return }
+            if error is SignedOut { return signOut() }
             updateRun(key) { $0.progress = "couldn't check progress: \(GitHubClient.friendlyMessage(error))" }
         }
     }
@@ -1692,7 +1720,8 @@ public final class AppState {
                 }
             }
             if run.kind != .plan, let issues {
-                if run.kind?.isFix == true, let account = run.rolloutAccount ?? rolloutAccount, let flags = AgentPrompt.fixFlags(content) {
+                if run.kind?.isFix == true, let flags = AgentPrompt.fixFlags(content) {
+                    let account = agentRuns[key]?.rolloutAccount ?? rolloutAccount ?? pendingAccount
                     annotations[key, default: Annotation()].rollouts[account, default: RolloutNote()].flags = flags
                     save()
                 }

@@ -72,6 +72,19 @@ extension Dictionary where Key == String, Value == Annotation {
         }
     }
 
+    mutating func claimRollouts(from pending: String, for account: String) {
+        for key in keys where self[key]?.rollouts[pending] != nil {
+            guard let report = self[key]?.rollouts.removeValue(forKey: pending) else { continue }
+            var note = self[key]?.rollouts[account] ?? RolloutNote()
+            if report.fromBuild == true {
+                note.issue = report.issue
+                note.fromBuild = true
+            }
+            if let flags = report.flags { note.flags = flags }
+            self[key]?.rollouts[account] = note
+        }
+    }
+
     mutating func linkPulls(_ items: [WorkItem], account: String) {
         let issues = [String: String](uniqueKeysWithValues: items.filter(\.isIssue).map { ($0.id, $0.key) })
         for pr in items where !pr.isIssue {
