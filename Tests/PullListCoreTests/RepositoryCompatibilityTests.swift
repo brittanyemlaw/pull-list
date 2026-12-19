@@ -67,18 +67,21 @@ func checkNewIssueSheet(state: AppState, repository: String, search: String? = n
         try replaceText(in: field, with: search, window: parent)
     }
     try await waitForLayout { controls(NSTableView.self, in: board).first?.numberOfRows == 1 }
-    func newIssueButton(in element: any NSAccessibilityProtocol) -> (any NSAccessibilityProtocol)? {
-        if element.accessibilityRole() == .button,
-           [element.accessibilityLabel(), element.accessibilityTitle(), element.accessibilityHelp()].contains("New Issue") {
-            return element
-        }
-        for case let child as any NSAccessibilityProtocol in element.accessibilityChildren() ?? [] {
-            if let button = newIssueButton(in: child) { return button }
-        }
-        return nil
+    // The + button is drawn by SwiftUI. Click its center in the wide board fixture.
+    let point = NSPoint(x: 957, y: board.bounds.height - 25)
+    func clickEvent(_ type: NSEvent.EventType) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                        timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: parent.windowNumber, context: nil,
+                                        eventNumber: 0, clickCount: 1, pressure: 1))
     }
-    let plus = try #require(newIssueButton(in: board))
-    try #require(plus.accessibilityPerformPress())
+    let down = try clickEvent(.leftMouseDown)
+    let up = try clickEvent(.leftMouseUp)
+    NSApp.postEvent(up, atStart: true)
+    parent.sendEvent(down)
+    if let release = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+        NSApp.sendEvent(release)
+    }
     try await waitForLayout { parent.attachedSheet?.contentView != nil }
     let window = try #require(parent.attachedSheet)
     let host = try #require(window.contentView)
