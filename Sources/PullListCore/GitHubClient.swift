@@ -254,7 +254,7 @@ enum GitHubClient {
             guard let node, node.isOpen, let id = node.id, seenIssues.insert(id).inserted else { return nil }
             return node
         }
-        let childNodes = try await childIssues(ids: childIDs(assignedNodes, viewer: viewer))
+        let childNodes = try await childIssues(ids: childIDs(assignedNodes, viewer: viewer), request: request)
         // Expand assigned issues before filtering so their eligible children stay on the board.
         let issueRows = (assignedNodes.map { ($0, Relation.assigned) } + childNodes.map { ($0, Relation.subIssue) })
             .filter { $0.0.isOpen && !hiddenIssueTypes.contains($0.0.issueType?.name.lowercased() ?? "") }
@@ -542,9 +542,9 @@ enum GitHubClient {
         return childIDs
     }
 
-    private static func childIssues(ids: [String]) async throws -> [Response.IssueNode] {
+    private static func childIssues(ids: [String], request: SearchRequest) async throws -> [Response.IssueNode] {
         guard !ids.isEmpty else { return [] }
-        let result = try await graphqlWithRetry(childIssueQuery, variables: ["ids": Array(ids.prefix(100))])
+        let result = try await request(childIssueQuery, ["ids": Array(ids.prefix(100))])
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(ChildIssueResponse.self, from: result.data).data.results.compactMap { $0 }

@@ -113,6 +113,11 @@ private func pull(
 
 @Test func boardCombinesAllSearchPagesBeforeLinkingIssues() async throws {
     let board = try await GitHubClient.fetch { _, variables in
+        if let ids = variables["ids"] as? [String] {
+            #expect(ids == ["child"])
+            let json = #"{"data":{"results":[{"id":"child","number":32,"state":"OPEN","parent":{"id":"i31"}}]}}"#
+            return (Data(json.utf8), [])
+        }
         let filter = try #require(variables["q"] as? String)
         let issues = filter.contains("is:issue")
         let authored = filter.contains("author:@me")
@@ -123,7 +128,10 @@ private func pull(
         let end = min(start + size, count)
         let nodes = (start..<end).map { index -> String in
             if issues && index == 31 {
-                return #"{"id":"i31","number":31,"timelineItems":{"nodes":[{"source":{"id":"p31","state":"OPEN"}}]}}"#
+                return """
+                {"id":"i31","number":31,"subIssues":{"nodes":[{"id":"child","state":"OPEN","assignees":{"nodes":[]}}]},
+                 "timelineItems":{"nodes":[{"source":{"id":"p31","state":"OPEN"}}]}}
+                """
             }
             let number = issues ? min(index + 1, 30) : index + (authored ? 1 : 16)
             return #"{"id":"\#(issues ? "i" : "p")\#(number)","number":\#(number)}"#
@@ -134,8 +142,11 @@ private func pull(
         """
         return (Data(json.utf8), issues && start > 0 ? ["partial issue detail"] : [])
     }
-    #expect(board.items.count == 62)
-    #expect(board.details.count == 31)
+    #expect(board.items.count == 63)
+    #expect(board.details.count == 32)
+    let child = try #require(board.items.first { $0.id == "child" })
+    #expect(child.relations == [.subIssue])
+    #expect(child.parentID == "i31")
     let pull = try #require(board.items.first { $0.id == "p31" })
     #expect(pull.relations == [.authored, .assigned])
     #expect(pull.parentID == "i31")
@@ -157,17 +168,41 @@ func searchWarnsOnlyWhenGitHubExcludesMatches(count: Int) async throws {
     #expect(result.warnings.isEmpty == (count == 1000))
 }
 
-@Test func boardRejectsFailedSecondIssuePage() async {
-    await #expect(throws: GitHubError.self) {
+@Test @MainActor func boardRejectsFailedSecondIssuePage() async throws {
+    let state = AppState(previewItems: [])
+    await state.refresh {
         try await GitHubClient.fetch { _, variables in
-            if variables["after"] != nil { throw GitHubError(message: "page failed") }
-            let issues = (variables["q"] as? String)?.contains("is:issue") == true
+            let filter = try #require(variables["q"] as? String)
+            let node = filter.contains("is:issue")
+                ? #"{"id":"issue","number":1,"timelineItems":{"nodes":[{"source":{"id":"pull","state":"OPEN"}}]}}"#
+                : #"{"id":"pull","number":2}"#
             let json = """
-            {"data":{"results":{"issueCount":2,"pageInfo":{"hasNextPage":\(issues),"endCursor":"next"},"nodes":[{}]}}}
+            {"data":{"viewer":{"id":"me"},"results":{"issueCount":1,"pageInfo":{"hasNextPage":false},"nodes":[\(node)]}}}
             """
             return (Data(json.utf8), [])
         }
     }
+    let previous = state.pullRequests
+    try #require(previous.map(\.id).sorted() == ["issue", "pull"])
+    try #require(previous.first { $0.id == "pull" }?.parentID == "issue")
+
+    await state.refresh {
+        try await GitHubClient.fetch { _, variables in
+            let filter = try #require(variables["q"] as? String)
+            if !filter.contains("is:issue") {
+                return (Data(#"{"data":{"results":{"issueCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.utf8), [])
+            }
+            if variables["after"] as? String == "next" { throw GitHubError(message: "page failed") }
+            let json = """
+            {"data":{"viewer":{"id":"me"},"results":{"issueCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"next"},
+             "nodes":[{"id":"newIssue","number":3}]}}}
+            """
+            return (Data(json.utf8), [])
+        }
+    }
+    #expect(state.errorMessage == "page failed")
+    #expect(state.pullRequests == previous)
+    #expect(state.pullRequests.first { $0.id == "pull" }?.parentID == "issue")
 }
 
 @Test(arguments: [[nil], [""], ["a", "b", "a"]] as [[String?]])
