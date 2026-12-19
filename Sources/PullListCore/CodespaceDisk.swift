@@ -1,8 +1,43 @@
+import Foundation
+
+enum AgentDisk: Equatable {
+    case free(Int)
+    case failed
+    case unavailable(String)
+
+    var label: String {
+        switch self {
+        case .free(let kib):
+            let gib = Double(kib) / (1024 * 1024)
+            return "\(gib.formatted(.number.precision(.fractionLength(0...1)))) GiB free"
+        case .failed: return "Check failed"
+        case .unavailable(let status): return status
+        }
+    }
+
+    var isLow: Bool {
+        guard case .free(let kib) = self else { return false }
+        return kib < CodespaceRunner.minimumFreeKiB
+    }
+}
+
 extension CodespaceRunner {
     private static let minimumFreeGiB = 10
+    static let minimumFreeKiB = minimumFreeGiB * 1024 * 1024
+
+    static func freeKiB(in codespace: String) -> Int? {
+        let script = "set -- \(root)\n" + diskReadingScript
+        guard let data = ssh(codespace, script, timeout: 30) else { return nil }
+        return parseFreeKiB(String(decoding: data, as: UTF8.self))
+    }
+
+    static func parseFreeKiB(_ output: String) -> Int? {
+        let value = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.wholeMatch(of: /[0-9]+/) != nil else { return nil }
+        return Int(value)
+    }
 
     static func ensureDiskSpace(in codespace: String) throws {
-        let minimumFreeKiB = minimumFreeGiB * 1024 * 1024
         let script = "set -- \(root) \(minimumFreeKiB)\n" + diskSpaceScript
         let fields = ssh(codespace, script, timeout: 600).map {
             String(decoding: $0, as: UTF8.self).split(whereSeparator: \.isWhitespace)
@@ -18,12 +53,9 @@ extension CodespaceRunner {
         throw CLIRunner.Failure(message: "\(codespace) has only \(free / 1024) MiB free in /workspaces (needs \(minimumFreeGiB) GiB). \(detail)")
     }
 
-    static let diskSpaceScript = #"""
-    export LC_ALL=C GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1
-    shopt -s nullglob
+    private static let diskMeasurement = #"""
+    export LC_ALL=C
     root=$1
-    legacy="${root%/*}/pull-list"
-    minimum_free=$2
 
     free_kib() {
       local free
@@ -31,6 +63,15 @@ extension CodespaceRunner {
       [[ $free =~ ^[0-9]+$ ]] || return 1
       printf '%s\n' "$free"
     }
+    """#
+
+    static let diskReadingScript = diskMeasurement + "\nfree_kib"
+
+    static let diskSpaceScript = diskMeasurement + "\n" + #"""
+    export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1
+    shopt -s nullglob
+    legacy="${root%/*}/pull-list"
+    minimum_free=$2
 
     free=$(free_kib) || exit 1
     if (( free >= minimum_free )); then echo ready; exit 0; fi

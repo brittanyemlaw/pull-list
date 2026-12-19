@@ -3,6 +3,29 @@ import Foundation
 import Testing
 @testable import PullListCore
 
+@Test func agentDiskReadingDoesNotReclaimLowSpace() throws {
+    let fixture = try DiskFixture()
+    defer { fixture.cleanUp() }
+    let plan = try fixture.worktree("plan")
+    #expect(try fixture.reading(free: "0") == "0")
+    #expect(FileManager.default.fileExists(atPath: plan.path))
+    #expect(throws: CLIRunner.Failure.self) { try fixture.reading(free: "unknown") }
+}
+
+@Test func agentDiskReadingRequiresOneNonnegativeKiBValue() {
+    #expect(CodespaceRunner.parseFreeKiB("18874368\n") == 18 * 1024 * 1024)
+    for invalid in ["", "-1", "0.5", "12\n34", "12 KiB", "999999999999999999999999"] {
+        #expect(CodespaceRunner.parseFreeKiB(invalid) == nil)
+    }
+}
+
+@Test func agentDiskWarningUsesUnroundedSpace() {
+    let threshold = 10 * 1024 * 1024
+    #expect(AgentDisk.free(threshold - 1).isLow)
+    #expect(!AgentDisk.free(threshold).isLow)
+    #expect(!AgentDisk.free(threshold + 1).isLow)
+}
+
 @Test func agentDiskCleanupReclaimsOnlyUntilThereIsEnoughSpace() throws {
     let fixture = try DiskFixture()
     defer { fixture.cleanUp() }
@@ -150,6 +173,11 @@ private struct DiskFixture {
     @discardableResult
     func git(_ arguments: String...) throws -> String {
         try run("/usr/bin/git", arguments)
+    }
+
+    func reading(free: String) throws -> String {
+        try run("/bin/bash", ["-c", CodespaceRunner.diskReadingScript, "disk-test", root.path],
+                extraEnvironment: ["FREE_KIB": free])
     }
 
     func check(free: Int, enoughAfterRemoving tree: URL? = nil) throws -> String {
