@@ -239,6 +239,8 @@ extension WebPages {
             var controls = ""
             let id = issue.id
             switch issue.status {
+            case .blocked:
+                break
             case .proposal:
                 controls = "<div class=\"choices\">\(choice("d_\(id)", "accept", "Accept"))\(choice("d_\(id)", "reject", "Reject"))\(choice("d_\(id)", "explain", "Explain Simpler"))</div><textarea name=\"t_\(id)\" placeholder=\"If rejecting, what should happen instead?\"></textarea>"
             case .humanInput:

@@ -102,7 +102,7 @@ enum GitHubClient {
       reviewRequests(first: 25) {
         nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } } }
       }
-      reviewThreads(first: 50) { nodes { isResolved comments(first: 1) { totalCount nodes { author { login __typename } } } latest: comments(last: 1) { nodes { body author { login __typename } } } } }
+      reviewThreads(first: 50) { nodes { isResolved comments(first: 1) { totalCount nodes { author { login __typename } } } latest: comments(last: 1) { nodes { id lastEditedAt body author { login __typename } } } } }
       reviews(last: 25) {
         nodes { state submittedAt body author { login __typename } }
       }
@@ -206,6 +206,7 @@ enum GitHubClient {
                     ),
                     lastFeedbackAt: lastFeedback(on: node, viewer: viewer),
                     humanThreads: (node.reviewThreads?.nodes ?? []).filter(\.awaitsAgent).count,
+                    reviewFeedback: Set((node.reviewThreads?.nodes ?? []).compactMap(\.feedbackVersion)),
                     mergeable: node.mergeable,
                     mergeStateStatus: complete ? node.mergeStateStatus : nil,
                     lanes: laneResults,
@@ -334,15 +335,13 @@ enum GitHubClient {
                 confirmedEmpty: requiredByID[partial.id]?.isEmpty == true,
                 excluding: lanes
             )
-            let plan = ChecksSummary.rerunPlan(
-                ChecksSummary.requiredFailures(
-                    contexts,
-                    required: required.isEmpty ? Set(contexts.map(\.name)) : required,
-                    excluding: lanes
-                )
-            )
             var item = partial.build(checks: verdict.state, deferred: verdict.deferred)
             if verdict.state == .failure || verdict.state == .error {
+                let failures = ChecksSummary.requiredFailures(
+                    contexts, required: required.isEmpty ? Set(contexts.map(\.name)) : required, excluding: lanes
+                )
+                item.failingChecks = Set(failures.map(\.name))
+                let plan = ChecksSummary.rerunPlan(failures)
                 item.rerunTargets = plan.targets
                 item.checksRetried = plan.retried
             }
@@ -426,6 +425,7 @@ enum GitHubClient {
         let copilot: CopilotReview
         let lastFeedbackAt: Date?
         let humanThreads: Int
+        let reviewFeedback: Set<String>
         let mergeable: String?
         let mergeStateStatus: String?
         let lanes: [String: LaneResult]
@@ -464,6 +464,7 @@ enum GitHubClient {
             item.isCrossRepository = isCrossRepository
             item.mergeStateStatus = mergeStateStatus
             item.humanThreads = humanThreads
+            item.reviewFeedback = reviewFeedback
             return item
         }
     }
@@ -1168,6 +1169,8 @@ enum GitHubClient {
             struct Entry: Decodable {
                 struct First: Decodable {
                     struct Comment: Decodable {
+                        let id: String?
+                        let lastEditedAt: String?
                         let author: Author?
                         let body: String?
                     }
@@ -1177,6 +1180,12 @@ enum GitHubClient {
                 let isResolved: Bool?
                 let comments: First?
                 let latest: First?
+
+                var feedbackVersion: String? {
+                    guard isResolved != true, let last = latest?.nodes.first, let id = last.id,
+                          awaitsAgent || CopilotReview.isCopilot(last.author?.login) else { return nil }
+                    return "\(id):\(last.lastEditedAt ?? "")"
+                }
 
                 var awaitsAgent: Bool {
                     func human(_ author: Author?) -> Bool {
