@@ -208,7 +208,9 @@ gh run watch "$run" --exit-status
 gh run view "$run" --log
 ```
 
-If both jobs stop at `Failed to clone repository` while fetching Swift packages, the tests didn't run. Check `gh run view "$run" --log-failed` for the package and error. Retry once with `gh run rerun "$run" --failed` if available. If the download is still blocked, report the run link and what you couldn't verify, not a failing test or a regression.
+If either job stops at `Failed to clone repository` while fetching Swift packages, tests didn't run on that side. Check `gh run view "$run" --log-failed` for the package and error. Retry the failed jobs once with `gh run rerun "$run" --failed` if available.
+
+If the download still prevents a comparison, report `blocked`, even if the other job passed. Include the run link, the download error and what ran on each side in `details`. Don't list a temporary download failure in `problems` unless the PR caused it.
 
 **For every change**, inspect the test names and results in both job logs. If `watch` lacks permission, check `gh run view "$run" --json status,conclusion,url` until completed. For a refresh change, for example, look for tests of pagination, limits and error handling. Report exactly which cases ran and what remains untested. The board fixtures never sign in or fetch live data, so they cannot prove a live refresh worked.
 
