@@ -1,12 +1,83 @@
 import Foundation
 
 struct RolloutNote: Codable, Equatable, Sendable {
+    var batchTitle: String?
     var issue: String?
     var fromBuild: Bool?
     var flags: [String]?
 }
 
-struct RolloutFlags: Equatable {
+struct RolloutRow: Identifiable, Sendable {
+    let id: String
+    let account: String
+    let title: String
+    let flags: RolloutFlags
+    let shared: Set<String>
+    let verified: Bool
+
+    var url: URL? {
+        guard let parts = id.wholeMatch(of: /([\w.-]+\/[\w.-]+)#([1-9][0-9]*)/),
+              RepositoryScope(repository: String(parts.1)) != nil else { return nil }
+        return URL(string: "https://github.com/\(parts.1)/issues/\(parts.2)")
+    }
+
+    var flagStatus: String? {
+        if flags.incomplete { return flags.names.isEmpty ? "Flags not reported" : "Some PRs haven't reported flags" }
+        return flags.names.isEmpty ? "No flags needed" : nil
+    }
+}
+
+extension AppState {
+    func isBatched(_ pr: WorkItem) -> Bool {
+        guard let account = rolloutAccount else { return false }
+        return annotations[pr.key]?.rollouts[account]?.batchTitle != nil
+    }
+
+    var rolloutRows: [RolloutRow]? {
+        guard signedIn, workflow.rolloutBatching, let account = rolloutAccount else { return nil }
+        let notes = annotations.compactMapValues { $0.rollouts[account] }
+        let reports = Dictionary(grouping: notes.values, by: \.issue)
+        let batch = notes.compactMap { key, note -> (key: String, title: String, flags: RolloutFlags)? in
+            guard let title = note.batchTitle else { return nil }
+            return (key, title, RolloutFlags(reports[key] ?? []))
+        }
+        let counts = Dictionary(grouping: batch.flatMap(\.flags.names), by: { $0 })
+        let shared = Set(counts.filter { $0.value.count > 1 }.keys)
+        return batch.sorted { $0.key < $1.key }.map { item in
+            RolloutRow(id: item.key, account: account, title: item.title, flags: item.flags,
+                       shared: shared, verified: verifiedBatch.contains(item.key))
+        }
+    }
+}
+
+extension GitHubClient {
+    enum BatchIssue: Equatable {
+        case open(String), closed
+    }
+
+    static func batchIssue(_ key: String) async throws -> BatchIssue {
+        guard let parts = key.wholeMatch(of: /([\w.-]+\/[\w.-]+)#([1-9][0-9]*)/),
+              RepositoryScope(repository: String(parts.1)) != nil else { throw GitHubError(message: "invalid issue key") }
+        let data = try await API.rest("GET", "repos/\(parts.1)/issues/\(parts.2)")
+        return try batchIssueResponse(data, key: key)
+    }
+
+    static func batchIssueResponse(_ data: Data, key: String) throws -> BatchIssue {
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["pull_request"] == nil, let url = json["html_url"] as? String,
+              let match = url.wholeMatch(of: /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)/),
+              "\(match.1)#\(match.2)".lowercased() == key.lowercased() else {
+            throw GitHubError(message: "couldn't verify \(key)")
+        }
+        if json["state"] as? String == "closed" { return .closed }
+        guard json["state"] as? String == "open", let title = json["title"] as? String else {
+            throw GitHubError(message: "missing issue details for \(key)")
+        }
+        return .open(title)
+    }
+}
+
+struct RolloutFlags: Equatable, Sendable {
     let names: [String]
     let incomplete: Bool
 

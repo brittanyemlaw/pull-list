@@ -39,14 +39,31 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
 
     try await captureWebBoard(state, in: directory)
     try await captureMacBoard(state, in: directory)
+
+    let batch = AppState(previewItems: [
+        item(40, "Make offline maps available on the trail", .none, .none, issue: true),
+        item(43, "Filter saved routes by difficulty", .none, .none, issue: true),
+        item(44, "Use metric distances in route summaries", .none, .none, issue: true),
+        item(45, "Add a keyboard shortcut to recenter the map", .none, .none, issue: true),
+    ])
+    batch.workflow.rolloutBatching = true
+    for issue in batch.pullRequests { batch.perform(.batchForRollout, on: issue) }
+    for (number, flags) in [(40, ["offline_maps", "saved_routes"]), (43, ["saved_routes"]), (44, [])] {
+        let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/\(number + 100)", "featureFlags": flags]))
+        batch.annotations.record([report], issue: "sample/atlas#\(number)", account: "preview")
+    }
+    batch.pullRequests.removeLast()
+    try await batch.refreshBatch { _ in throw URLError(.timedOut) }
+    try await captureWebBoard(batch, in: directory, rollout: true)
+    try await captureMacBoard(batch, in: directory, rollout: true)
 }
 
-@MainActor private func captureWebBoard(_ state: AppState, in directory: URL) async throws {
+@MainActor private func captureWebBoard(_ state: AppState, in directory: URL, rollout: Bool = false) async throws {
     // Serve the same assets from disk without starting a listener or pairing a device.
     let assets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: assets) }
-    let html = WebPages.list(state.webRows(), autoOnAllowed: false)
+    let html = WebPages.list(state.webRows(), autoOnAllowed: false, rollout: state.rolloutRows, showingRollout: rollout)
         .replacingOccurrences(of: "\"/logo.svg\"", with: "\"logo.svg\"")
         .replacingOccurrences(of: "\"/app.js\"", with: "\"app.js\"")
     let page = assets.appendingPathComponent("web.html")
@@ -64,22 +81,27 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
             try await Task.sleep(for: .milliseconds(20))
         }
         try #require(!web.isLoading)
-        let rows = try await web.evaluateJavaScript("document.querySelectorAll('.board > li').length")
-        try #require(rows as? Int == state.pullRequests.count)
+        let rows = try await web.evaluateJavaScript("document.querySelectorAll('.\(rollout ? "rollout" : "board") > li').length")
+        try #require(rows as? Int == (rollout ? 4 : state.pullRequests.count))
+        if rollout {
+            let fits = try await web.evaluateJavaScript("document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2")
+            try #require(fits as? Bool == true)
+        }
         let image = try await web.takeSnapshot(configuration: nil)
         let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
-        try png.write(to: directory.appendingPathComponent("web-\(width).png"))
+        try png.write(to: directory.appendingPathComponent("\(rollout ? "rollout-" : "")web-\(width).png"))
     }
 }
 
-@MainActor private func captureMacBoard(_ state: AppState, in directory: URL) async throws {
+@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, rollout: Bool = false) async throws {
+    let expected = rollout ? 4 : state.pullRequests.count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
-            let frame = NSRect(x: 0, y: 0, width: width, height: height)
+            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 565 : height)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = try #require(NSAppearance(named: appearance))
-            let host = NSHostingView(rootView: ContentView(state: state).background(Color(nsColor: .windowBackgroundColor)))
+            let host = NSHostingView(rootView: ContentView(state: state, showingRollout: rollout).background(Color(nsColor: .windowBackgroundColor)))
             window.contentView = host
             window.setContentSize(frame.size)
 
@@ -87,15 +109,15 @@ private func item(_ number: Int, _ title: String, _ checks: CheckState, _ review
             for _ in 0..<100 {
                 window.layoutIfNeeded()
                 try await Task.sleep(for: .milliseconds(20))
-                if table(in: host)?.numberOfRows == state.pullRequests.count { break }
+                if table(in: host)?.numberOfRows == expected { break }
             }
-            try #require(table(in: host)?.numberOfRows == state.pullRequests.count)
+            try #require(table(in: host)?.numberOfRows == expected)
             window.displayIfNeeded()
             host.layoutSubtreeIfNeeded()
             let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
             let png = try #require(bitmap.representation(using: .png, properties: [:]))
-            try png.write(to: directory.appendingPathComponent("board-\(size)-\(theme).png"))
+            try png.write(to: directory.appendingPathComponent("\(rollout ? "rollout" : "board")-\(size)-\(theme).png"))
         }
     }
 }

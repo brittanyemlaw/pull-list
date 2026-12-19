@@ -13,6 +13,9 @@ public final class AppState {
     var pullRequests: [WorkItem] = []
     var annotations: [String: Annotation] = [:]
     var rolloutAccount: String?
+    private(set) var verifiedBatch: Set<String> = []
+    private var signInGeneration = 0
+    private let preview: Bool
     var sortMode: SortMode = .custom {
         didSet { UserDefaults.standard.set(sortMode.rawValue, forKey: "sortMode") }
     }
@@ -20,7 +23,10 @@ public final class AppState {
         didSet { UserDefaults.standard.set(redacted, forKey: "redacted") }
     }
     var workflow: WorkflowPreferences {
-        didSet { workflow.save(to: .standard) }
+        didSet {
+            if !preview { workflow.save(to: .standard) }
+            if !workflow.rolloutBatching { verifiedBatch.removeAll() }
+        }
     }
     var autoMode = false {
         didSet {
@@ -69,6 +75,7 @@ public final class AppState {
     private let lanesURL: URL
 
     init(previewItems: [WorkItem]? = nil) {
+        preview = previewItems != nil
         let base = previewItems == nil ? Storage.directory
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         storeURL = base.appendingPathComponent("annotations.json")
@@ -237,14 +244,61 @@ public final class AppState {
         save()
     }
 
+    @discardableResult
+    func unbatch(_ key: String, account: String) -> Bool {
+        guard signedIn, workflow.rolloutBatching, rolloutAccount == account,
+              annotations[key]?.rollouts[account]?.batchTitle != nil else { return false }
+        annotations[key]?.rollouts[account]?.batchTitle = nil
+        verifiedBatch.remove(key)
+        save()
+        return true
+    }
+
+    func refreshBatch(lookup: (String) async throws -> GitHubClient.BatchIssue = GitHubClient.batchIssue) async throws {
+        guard signedIn, let account = rolloutAccount else { return }
+        let open = Dictionary(uniqueKeysWithValues: pullRequests.filter(\.isIssue).map { ($0.key, $0.title) })
+        // Older batch markers don't carry an account or an issue title.
+        for key in annotations.keys where annotations[key]?.batchedForRollout == true {
+            annotations[key]?.batchedForRollout = false
+            annotations[key]?.rollouts[account, default: RolloutNote()].batchTitle = open[key] ?? ""
+        }
+        guard workflow.rolloutBatching else { return }
+        let keys = annotations.keys.filter { annotations[$0]?.rollouts[account]?.batchTitle != nil }
+        verifiedBatch.formIntersection(keys)
+        for key in keys {
+            guard rolloutAccount == account, workflow.rolloutBatching else { return }
+            do {
+                let issue: GitHubClient.BatchIssue
+                if let title = open[key] { issue = .open(title) }
+                else { issue = try await lookup(key) }
+                guard rolloutAccount == account, workflow.rolloutBatching else { return }
+                guard annotations[key]?.rollouts[account]?.batchTitle != nil else { continue }
+                switch issue {
+                case .open(let title):
+                    annotations[key]?.rollouts[account]?.batchTitle = title
+                    verifiedBatch.insert(key)
+                case .closed:
+                    unbatch(key, account: account)
+                }
+            } catch let error as SignedOut {
+                throw error
+            } catch {
+                verifiedBatch.remove(key)
+            }
+        }
+    }
+
     public func refresh() async {
         guard signedIn, !isLoading else { return }
+        let generation = signInGeneration
         refreshCodespacePool()
         isLoading = true
+        defer { isLoading = false }
         errorMessage = nil
         do {
             let fetched = try await GitHubClient.fetch(lanes: lanes, hiddenIssueTypes: workflow.hiddenTypeNames)
-            guard signedIn, let account = fetched.account else { throw GitHubError(message: "couldn't verify the GitHub account") }
+            guard signedIn, generation == signInGeneration else { return }
+            guard let account = fetched.account else { throw GitHubError(message: "couldn't verify the GitHub account") }
             rolloutAccount = account
             if let warning = fetched.warnings.first {
                 errorMessage = "github hid some results: \(warning)"
@@ -254,19 +308,24 @@ public final class AppState {
             annotations.linkPulls(pullRequests, account: account)
             save()
             for plugin in plugins { await plugin.refreshed(pullRequests, details: fetched.details) }
+            guard generation == signInGeneration else { return }
             clearSettledReviewRequests(for: pullRequests)
             clearStaleWorking(for: pullRequests)
             lastRefreshed = Date()
             hasSyncedThisLaunch = true
             saveCache()
             retryQueuedReruns()
+            try await refreshBatch()
+            save()
+            guard generation == signInGeneration else { return }
             runAuto()
         } catch is SignedOut {
-            signOut()
+            if generation == signInGeneration { signOut() }
         } catch {
+            guard generation == signInGeneration else { return }
+            verifiedBatch.removeAll()
             errorMessage = GitHubClient.friendlyMessage(error)
         }
-        isLoading = false
     }
 
     func beginSignIn() {
@@ -313,6 +372,8 @@ public final class AppState {
 
     func signOut() {
         Auth.signOut()
+        signInGeneration += 1
+        verifiedBatch.removeAll()
         signedIn = false
         rolloutAccount = nil
         pullRequests = []
@@ -357,7 +418,7 @@ public final class AppState {
         input.working = pluginWork(pr) || Attention.isWorking(on: pr, annotation: note)
         input.elsewhere = note.workingElsewhere
         input.blocked = note.priority == .blocked
-        input.batchedForRollout = note.batchedForRollout
+        input.batchedForRollout = isBatched(pr)
         input.test = codespaceTests[pr.key]
         input.chat = chats[pr.key]
         input.testable = canTest(pr) || input.test?.status == .running
@@ -390,8 +451,13 @@ public final class AppState {
         case .openPR: open(pr)
         case .markReviewRequested: toggleReviewRequested(pr)
         case .batchForRollout, .unbatchForRollout:
-            guard !auto, pr.isIssue, workflow.rolloutBatching else { return }
-            update(pr) { $0.batchedForRollout = action == .batchForRollout }
+            guard !auto, signedIn, pr.isIssue, workflow.rolloutBatching, let account = rolloutAccount else { return }
+            if action == .batchForRollout {
+                update(pr) { $0.rollouts[account, default: RolloutNote()].batchTitle = pr.title }
+                if !isShowingCache, errorMessage == nil { verifiedBatch.insert(pr.key) }
+            } else {
+                unbatch(pr.key, account: account)
+            }
         case .plan: startAgent(pr, auto: auto)
         case .build: startBuild(pr)
         case .approveWorkflows: Task { await approveWorkflows(pr) }

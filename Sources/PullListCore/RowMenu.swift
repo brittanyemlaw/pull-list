@@ -33,8 +33,8 @@ extension AppState {
             items.append(RowMenuItem(command: .askCopilot, title: count.map { "\(title) (\($0))" } ?? title, opens: .chat))
         }
         items.append(RowMenuItem(command: .workingElsewhere, title: "Working Elsewhere", checked: note.workingElsewhere))
-        if pr.isIssue, workflow.rolloutBatching {
-            items.append(note.batchedForRollout
+        if pr.isIssue, workflow.rolloutBatching, rolloutAccount != nil {
+            items.append(isBatched(pr)
                 ? RowMenuItem(command: .unbatchForRollout, title: "Remove from Rollout Batch")
                 : RowMenuItem(command: .batchForRollout, title: "Batch for Rollout"))
         }
@@ -116,6 +116,10 @@ extension AppState {
 
     /// Runs a menu command posted from the web, only if the row still offers it. Sheets that need input are handled by their own forms.
     func runFromWeb(key: String, command: String, fields: [String: String]) -> String? {
+        if command == RowMenuItem.Command.unbatchForRollout.rawValue, let account = fields["batchAccount"] {
+            guard !Self.carriesText(fields), unbatch(key, account: account) else { return "/?rollout=1&stale=1" }
+            return "/?rollout=1"
+        }
         let done = "/#\(WebPages.anchor(key))"
         let text = fields["text"]
         guard let pr = pullRequests.first(where: { $0.key == key }) else { return nil }

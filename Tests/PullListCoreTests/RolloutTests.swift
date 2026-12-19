@@ -95,4 +95,85 @@ struct RolloutTests {
         #expect(state.agentRuns[issue]?.buildTaskID == nil)
         #expect(state.annotations["team/api#2"]?.rollouts["preview"]?.flags == ["gate"])
     }
+
+    @Test func rolloutBatchIsExplicitAndScoped() async throws {
+        var first = item(1)
+        first.hasMergedPullRequest = true
+        let state = AppState(previewItems: [first, item(3)])
+        state.workflow.rolloutBatching = true
+        #expect(state.rolloutRows?.isEmpty == true)
+        #expect(state.pill(for: first)?.perform == .batchForRollout)
+        #expect(state.performFromWeb(key: issue, action: "batchForRollout"))
+        state.perform(.batchForRollout, on: item(3))
+        state.annotations.record(AgentPrompt.buildPulls(report), issue: issue, account: "preview")
+        let other = #"{"pullRequests":[{"url":"https://github.com/team/app/pull/5","featureFlags":["gate","<other>"]}]}"#
+        state.annotations.record(AgentPrompt.buildPulls(other), issue: "team/app#3", account: "preview")
+        let rows = try #require(state.rolloutRows)
+        #expect(rows.map(\.id) == [issue, "team/app#3"])
+        #expect(rows.first?.shared == ["gate"])
+        let page = WebPages.list([], rollout: rows, showingRollout: true)
+        #expect(page.contains("&lt;other&gt;"))
+        #expect(page.components(separatedBy: "<strong>Shared</strong>").count == 3)
+        #expect(page.contains("https://github.com/team/app/issues/1"))
+        #expect(page.contains("unbatchForRollout"))
+        state.workflow.rolloutBatching = false
+        #expect(state.rolloutRows == nil)
+        #expect(!WebPages.list([], rollout: state.rolloutRows, showingRollout: true).contains(">Rollout</a>"))
+        #expect(!state.unbatch(issue, account: "preview"))
+        state.workflow.rolloutBatching = true
+        state.rolloutAccount = "other"
+        #expect(state.rolloutRows?.isEmpty == true)
+        #expect(!state.isBatched(first))
+        #expect(!state.unbatch(issue, account: "preview"))
+        state.perform(.batchForRollout, on: first)
+        #expect(state.rolloutRows?.first?.flagStatus == "Flags not reported")
+        state.rolloutAccount = "preview"
+        #expect(state.rolloutRows?.count == 2)
+        state.pullRequests = []
+        #expect(state.runFromWeb(key: issue, command: "unbatchForRollout", fields: ["batchAccount": "preview"]) == "/?rollout=1")
+        #expect(state.rolloutRows?.first?.shared.isEmpty == true)
+        state.perform(.batchForRollout, on: first)
+        #expect(state.rolloutRows?.first?.flags.names == ["Gate", "gate"])
+    }
+
+    @Test func missingRowsNeedPositiveClosureEvidence() async throws {
+        let state = AppState(previewItems: [item(1)])
+        state.workflow.rolloutBatching = true
+        state.annotations[issue] = try JSONDecoder().decode(Annotation.self, from: Data(#"{"batchedForRollout":true}"#.utf8))
+        state.perform(.batchForRollout, on: item(3))
+        state.perform(.batchForRollout, on: item(4))
+        state.perform(.batchForRollout, on: item(5))
+        let report = #"{"pullRequests":[{"url":"https://github.com/team/app/pull/9","featureFlags":[]}]}"#
+        state.annotations.record(AgentPrompt.buildPulls(report), issue: "team/app#3", account: "preview")
+        var checked = Set<String>()
+        try await state.refreshBatch { key in
+            checked.insert(key)
+            switch key {
+            case "team/app#3": return .open("Updated title")
+            case "team/app#4": return .closed
+            default: throw GitHubError(message: "not found")
+            }
+        }
+        #expect(checked == ["team/app#3", "team/app#4", "team/app#5"])
+        let rows = try #require(state.rolloutRows)
+        #expect(rows.map(\.title) == ["Issue 1", "Updated title", "Issue 5"])
+        #expect(rows.map(\.verified) == [true, true, false])
+        #expect(rows.map(\.flagStatus) == ["Flags not reported", "No flags needed", "Flags not reported"])
+        state.pullRequests = []
+        try await state.refreshBatch { _ in throw URLError(.timedOut) }
+        #expect(state.rolloutRows?.map(\.title) == rows.map(\.title))
+        #expect(state.verifiedBatch.isEmpty)
+        #expect(WebPages.list([], rollout: state.rolloutRows, showingRollout: true).contains("Couldn't verify issue"))
+        try await state.refreshBatch { _ in .closed }
+        #expect(WebPages.list([], rollout: state.rolloutRows, showingRollout: true).contains("No issues batched"))
+        #expect(state.annotations["team/app#9"]?.rollouts["preview"]?.flags == [])
+    }
+
+    @Test func onlyMatchingIssuesCanConfirmClosure() throws {
+        let data = Data(#"{"html_url":"https://github.com/team/app/issues/1","state":"closed"}"#.utf8)
+        #expect(try GitHubClient.batchIssueResponse(data, key: issue) == .closed)
+        #expect(throws: GitHubError.self) { try GitHubClient.batchIssueResponse(data, key: "team/api#1") }
+        let partial = Data(#"{"html_url":"https://github.com/team/app/issues/1"}"#.utf8)
+        #expect(throws: GitHubError.self) { try GitHubClient.batchIssueResponse(partial, key: issue) }
+    }
 }
