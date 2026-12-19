@@ -383,6 +383,7 @@ public final class AppState {
         let note = annotation(for: pr)
         var input = ProgressInput(pr: withPendingCopilot(pr), review: reviewDisplay(for: pr), workflow: workflow)
         input.run = agentRuns[pr.key]
+        input.pendingFeedback = pr.pendingFeedback(in: note)
         input.agentsAllowed = canRunAgent(pr)
         input.buildDisabled = buildDisabled.contains(pr.key)
         input.autofixCapped = (autoAutofixRuns[pr.key] ?? 0) >= Progression.autofixCap
@@ -439,7 +440,7 @@ public final class AppState {
         for pr in pullRequests {
             guard let step = step(for: pr), step.auto, let action = step.action else { continue }
             guard hasCodespaceRoute(for: action, on: pr) else { continue }
-            let stamp = "\(step.id)@\(pr.progressMarker)"
+            let stamp = step.autoStamp(for: pr)
             guard autoFired[pr.key] != stamp else { continue }
             autoFired[pr.key] = stamp
             lastAuto[pr.key] = "auto: \(step.reason)"
@@ -842,6 +843,7 @@ public final class AppState {
         )
         run.rolloutAccount = rolloutAccount ?? pendingAccount
         run.lastRoundInput = lastRound
+        run.captureFeedback(for: pr, note: annotation(for: pr))
         run.humanInput = humanInput
         run.round = round
         run.previous = previous
@@ -852,7 +854,7 @@ public final class AppState {
             run.model = job.model
             agentRuns[pr.key] = run
             agentStore.save(agentRuns)
-            launchCodespaceAutofix(pr, prompt: prompt, head: head, reviewOnly: kind == .fixhelp && lastRound == nil, job: job)
+            launchCodespaceAutofix(pr, prompt: prompt, head: head, reviewOnly: run.isFixhelpReview, job: job)
             return
         }
         if kind.isFix, job.environment == .cli, let head {
@@ -861,7 +863,7 @@ public final class AppState {
             run.model = job.model
             agentRuns[pr.key] = run
             agentStore.save(agentRuns)
-            launchCLIAutofix(pr, prompt: prompt, head: head, reviewOnly: kind == .fixhelp && lastRound == nil, job: job)
+            launchCLIAutofix(pr, prompt: prompt, head: head, reviewOnly: run.isFixhelpReview, job: job)
             return
         }
         if kind == .plan, job.environment == .codespace {
@@ -1468,7 +1470,7 @@ public final class AppState {
         }
     }
 
-    private func checkCLIPlan(key: String, base: String) {
+    func checkCLIPlan(key: String, base: String) {
         guard let outcome = CLIRunner.outcome(base) else {
             if !CLIRunner.isAlive(base), CLIRunner.outcome(base) == nil {
                 updateRun(key) { $0.cliBase = nil }
@@ -1738,7 +1740,7 @@ public final class AppState {
     }
 
     func finish(key: String, run: AgentRun, content: String) async {
-            guard agentRuns[key]?.startedAt == run.startedAt else { return }
+            guard let current = agentRuns[key], current.isActive, current.startedAt == run.startedAt else { return }
             let issues = AgentPrompt.parse(content)
             let plan = run.kind == .plan ? AgentPrompt.parsePlan(content) : nil
             updateRun(key) {
@@ -1763,11 +1765,16 @@ public final class AppState {
                 }
             }
             if run.kind != .plan, let issues {
-                if run.kind?.isFix == true, let flags = AgentPrompt.fixFlags(content) {
-                    let account = agentRuns[key]?.rolloutAccount ?? rolloutAccount ?? pendingAccount
-                    annotations[key, default: Annotation()].rollouts[account, default: RolloutNote()].flags = flags
-                    save()
+                let feedback = run.feedbackAtStart ?? []
+                let flags = run.kind?.isFix == true ? AgentPrompt.fixFlags(content) : nil
+                if !feedback.isEmpty {
+                    annotations[key, default: Annotation(order: Int.max / 2)].reviewedFeedback.formUnion(feedback)
                 }
+                if let flags {
+                    let account = current.rolloutAccount ?? rolloutAccount ?? pendingAccount
+                    annotations[key, default: Annotation()].rollouts[account, default: RolloutNote()].flags = flags
+                }
+                if !feedback.isEmpty || flags != nil { save() }
                 let refs = AgentPrompt.parseResolve(content)
                 let body = AgentPrompt.parseBody(content)
                 let summary = AgentPrompt.parseBodyChanges(content)

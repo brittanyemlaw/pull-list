@@ -42,13 +42,18 @@ struct RolloutTests {
         }
         #expect(flags().names == ["Gate", "gate"])
         let key = "team/app#2"
-        let fix = run(.fixhelp)
+        var fix = run(.fixhelp)
+        fix.phase = .running
+        fix.feedbackAtStart = ["first"]
         state.agentRuns[key] = fix
         await state.finish(key: key, run: fix, content: #"{"issues":[],"featureFlags":["renamed"]}"#)
+        #expect(state.annotations[key]?.reviewedFeedback.contains("first") == true)
         for reply in [#"{"issues":[]}"#, #"{"issues":[],"featureFlags":[1]}"#, #"{"featureFlags":[]}"#] {
+            state.agentRuns[key] = fix
             await state.finish(key: key, run: fix, content: reply)
             #expect(flags().names == ["gate", "renamed"])
         }
+        state.agentRuns[key] = fix
         await state.finish(key: key, run: fix, content: #"{"issues":[],"featureFlags":[]}"#)
         #expect(flags().names == ["gate"])
         #expect(!flags().incomplete)
@@ -83,6 +88,7 @@ struct RolloutTests {
         state.finishBuild(key: issue, message: report)
         let key = "team/app#2"
         var fix = run(.autofix)
+        fix.phase = .running
         fix.rolloutAccount = nil
         state.agentRuns[key] = fix
         await state.finish(key: key, run: fix, content: #"{"issues":[],"featureFlags":[]}"#)
@@ -101,6 +107,7 @@ struct RolloutTests {
         let state = AppState(previewItems: [])
         state.rolloutAccount = nil
         var fix = run(.fixhelp)
+        fix.phase = .running
         fix.rolloutAccount = nil
         let key = "team/app#2"
         state.agentRuns[key] = fix
