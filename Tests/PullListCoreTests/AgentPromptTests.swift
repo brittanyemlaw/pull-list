@@ -23,7 +23,7 @@ struct AgentPromptTests {
             AgentPrompt.render(for: pr, kind: .build, plan: "the agreed steps", defaults: defaults)
         }
 
-        let build = "Build team/tool from the agreed steps"
+        let build = "Build team/tool from the agreed steps\n\n" + AgentPrompt.buildContract
         let original = render()
         #expect(original == AgentPrompt.defaultGeneralPrompt + "\n\n" + build)
         #expect(defaults.object(forKey: AgentPrompt.generalKey) == nil)
@@ -34,6 +34,14 @@ struct AgentPromptTests {
         #expect(render() == build)
         defaults.removeObject(forKey: AgentPrompt.generalKey)
         #expect(render() == original)
+        #expect(!AgentPrompt.render(for: pr, kind: .adr, defaults: defaults).contains("featureFlags"))
+        for kind in [AgentKind.fixhelp, .autofix] {
+            defaults.set("Inspect {url}", forKey: AgentPrompt.key(kind))
+            let fix = AgentPrompt.render(for: pr, kind: kind, flags: ["current_gate"], defaults: defaults)
+            #expect(fix.contains("current_gate"))
+            #expect(fix.contains("featureFlags"))
+            #expect(fix.contains("Inspect \(pr.url)"))
+        }
     }
 
     @Test func defaultsUseRepositoryContextAndActualBase() throws {
@@ -129,6 +137,10 @@ struct AgentPromptTests {
         #expect(!next.contains(other.url))
         #expect(next.hasSuffix(AgentPrompt.testContract))
         #expect(prompt.hasSuffix(AgentPrompt.stackTestContract))
+
+        let started = AgentPrompt.renderTest(for: pr, codespace: "test-box", stack: [pr], startedByPullList: true, defaults: defaults)
+        #expect(started.contains("Pull List started this Codespace for this run. Stop it when this run is done."))
+        #expect(!started.contains("Stop it only if you started it"))
     }
 
     @Test func fixesIncludeAllTriggersAndRespectApprovalRounds() throws {
