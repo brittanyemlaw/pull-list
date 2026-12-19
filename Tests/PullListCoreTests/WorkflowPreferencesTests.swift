@@ -147,8 +147,17 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
     #expect(state.pill(for: issue)?.opens == .agent)
     state.agentRuns[issue.key]?.descriptionAccurate = false
     #expect(state.pill(for: issue)?.tint == .sustained)
-    state.agentRuns[issue.key]?.descriptionAccurate = true
     issue.baseRef = "main"
+    for path in [PlanPath.build, .adr] {
+        state.agentRuns[issue.key]?.pathOverride = path
+        #expect(state.pill(for: issue)?.perform == .build)
+        #expect(state.pill(for: issue)?.tint == .sustained)
+        state.boardColorScheme = .classic
+        #expect(state.pill(for: issue)?.tint == .green)
+        state.boardColorScheme = .interactionBased
+    }
+    state.agentRuns[issue.key]?.pathOverride = nil
+    state.agentRuns[issue.key]?.descriptionAccurate = true
     #expect(state.pill(for: issue)?.perform == .build)
     #expect(state.pill(for: issue)?.tint == .positive)
     state.agentRuns[issue.key]?.buildStartedAt = .now
@@ -157,14 +166,18 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
 }
 
 @Test @MainActor func queuedAgentsWaitUntilExecutionStarts() {
-    for item in [workflowItem(.issue), workflowItem(.pullRequest)] {
+    for kind in [AgentKind.plan, .autofix, .fixhelp] {
+        let item = workflowItem(kind == .plan ? .issue : .pullRequest)
         let state = AppState(previewItems: [item])
-        let kind: AgentKind = item.isIssue ? .plan : .autofix
         state.agentRuns[item.key] = AgentRun(phase: .running, kind: kind, repo: item.repo, headRef: "", baseRef: "main",
                                              prompt: "", startedAt: .now, updatedAt: .now)
         state.agentRuns[item.key]?.progress = "\(kind.label) queued"
         #expect(state.pill(for: item)?.tint == .waiting)
         #expect(state.workingPills(for: item).first?.tint == .waiting)
+        #expect(state.pill(for: item)?.text == "\(kind.label) queued")
+        #expect(state.workingPills(for: item).first?.text == "\(kind.label) queued")
+        state.agentRuns[item.key]?.progress = "queued"
+        #expect(state.pill(for: item)?.text == "\(kind.label) queued")
         state.boardColorScheme = .classic
         #expect(state.pill(for: item)?.tint == .indigo)
         state.boardColorScheme = .interactionBased

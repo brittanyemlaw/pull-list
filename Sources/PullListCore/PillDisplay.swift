@@ -25,9 +25,13 @@ enum BoardColorScheme: String, Codable, Sendable {
     var failed: Tint { self == .classic ? .red : .failure }
     var unavailable: Tint { self == .classic ? .gray : .inactive }
 
+    func queuedLabel(_ run: AgentRun) -> String? {
+        let label = "\((run.kind ?? .autofix).label) queued"
+        return self == .interactionBased && (run.progress == "queued" || run.progress == label) ? label : nil
+    }
+
     func agent(_ run: AgentRun) -> Tint {
-        let queued = run.progress == "queued" || run.progress == "\((run.kind ?? .autofix).label) queued"
-        return self == .interactionBased && queued ? .waiting : running
+        queuedLabel(run) != nil ? .waiting : running
     }
 
     func plan(_ run: AgentRun) -> Tint {
@@ -169,7 +173,7 @@ extension AppState {
         }
         if let run = agentRuns[pr.key], run.isActive {
             let text = run.progress == AppState.preparingCodespace ? "initializing" : run.kind == .plan ? "planning" : (run.kind ?? .autofix).label
-            pills.append(PillDisplay(symbol: PillDisplay.progress, text: text, tint: boardColorScheme.agent(run), opens: .agent, work: .agent))
+            pills.append(PillDisplay(symbol: PillDisplay.progress, text: boardColorScheme.queuedLabel(run) ?? text, tint: boardColorScheme.agent(run), opens: .agent, work: .agent))
         }
         if let run = agentRuns[pr.key], run.buildStartedAt != nil, run.buildError == nil, run.buildTaskURL?.contains("/pull/") != true {
             pills.append(PillDisplay(symbol: run.path.runningSymbol, text: run.path.running, tint: boardColorScheme.running, work: .build))
@@ -217,7 +221,7 @@ extension AppState {
         switch run.phase {
         case .starting, .running:
             let text = run.progress == AppState.preparingCodespace ? AppState.preparingCodespace : run.kind == .plan ? "planning" : "\(name) running"
-            return PillDisplay(symbol: PillDisplay.progress, text: text, tint: boardColorScheme.agent(run), opens: .agent, work: .agent)
+            return PillDisplay(symbol: PillDisplay.progress, text: boardColorScheme.queuedLabel(run) ?? text, tint: boardColorScheme.agent(run), opens: .agent, work: .agent)
         case .failed:
             return PillDisplay(symbol: "exclamationmark.octagon.fill", text: "\(name) failed", tint: boardColorScheme.failed, dashed: true, opens: .agent)
         case .done where run.kind != .plan && run.needsYou:
@@ -293,7 +297,8 @@ extension AppState {
         }
         switch run.phase {
         case .starting, .running:
-            return PillDisplay(symbol: PillDisplay.progress, text: run.progress == AppState.preparingCodespace ? AppState.preparingCodespace : "planning", tint: boardColorScheme.agent(run), opens: .agent, work: .agent)
+            let text = run.progress == AppState.preparingCodespace ? AppState.preparingCodespace : "planning"
+            return PillDisplay(symbol: PillDisplay.progress, text: boardColorScheme.queuedLabel(run) ?? text, tint: boardColorScheme.agent(run), opens: .agent, work: .agent)
         case .failed: return PillDisplay(symbol: "exclamationmark.octagon.fill", text: "plan failed", tint: boardColorScheme.failed, dashed: true, opens: .agent)
         case .done:
             let path = run.path
@@ -303,7 +308,7 @@ extension AppState {
                 return PillDisplay(symbol: "checkmark.circle.fill", text: "ADR opened", tint: boardColorScheme.ready, trailing: "arrow.up.forward.app")
             }
             if run.buildStartedAt != nil, run.buildError == nil { return PillDisplay(symbol: path.runningSymbol, text: path.running, tint: boardColorScheme.running, work: .build) }
-            if canBuild(pr) { return PillDisplay(symbol: path.symbol, text: path.start, tint: boardColorScheme.ready, dashed: true, trailing: "play.fill", perform: .build) }
+            if canBuild(pr) { return PillDisplay(symbol: path.symbol, text: path.start, tint: boardColorScheme.plan(run), dashed: true, trailing: "play.fill", perform: .build) }
             let status = run.planStatus ?? .needsWork
             let tint = boardColorScheme.plan(run)
             return PillDisplay(symbol: status.symbol, text: status.label, tint: tint, dashed: run.needsYou, trailing: run.descriptionAccurate == false ? "doc.badge.ellipsis" : nil, opens: .agent)

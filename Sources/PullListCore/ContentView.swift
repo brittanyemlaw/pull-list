@@ -1142,7 +1142,7 @@ struct WorkItemRow: View {
                 StatusChip(symbol: path.symbol, text: path.starting, tint: scheme.running.color, width: ChipMetrics.plan)
             } else {
                 Button { state.startBuild(pr) } label: {
-                    StatusChip(symbol: path.symbol, text: path.start, tint: scheme.ready.color, width: ChipMetrics.plan, trailing: "play.fill", dashed: true)
+                    StatusChip(symbol: path.symbol, text: path.start, tint: scheme.plan(run).color, width: ChipMetrics.plan, trailing: "play.fill", dashed: true)
                 }
             }
         }
