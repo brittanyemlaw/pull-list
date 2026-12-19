@@ -115,14 +115,23 @@ private func pull(
     let result = try await GitHubClient.search(filter: "author:@me", limit: 5) { _, variables in
         if variables["q"] != nil {
             let json = """
-            {"data":{"results":{"pageInfo":{"hasNextPage":false},"nodes":[{"reviewThreads":{"nodes":[
+            {"data":{"results":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"pr","reviewThreads":{
+              "pageInfo":{"hasNextPage":true,"endCursor":"more-threads"},"nodes":[{"id":"first","isResolved":true}]
+            }}]}}}
+            """
+            return (Data(json.utf8), [])
+        }
+        if variables["id"] as? String == "pr" {
+            #expect(variables["after"] as? String == "more-threads")
+            let json = """
+            {"data":{"node":{"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[
               {"id":"thread","isResolved":false,"comments":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[
                 {"id":"root","author":{"login":"copilot-pull-request-reviewer","__typename":"Bot"}},
                 {"id":"older","lastEditedAt":"2026-12-19T12:00:00Z","author":{"login":"reviewer","__typename":"User"}}
               ]}}
-            ]}}]}}}
+            ]}}}}
             """
-            return (Data(json.utf8), [])
+            return (Data(json.utf8), ["thread warning"])
         }
         #expect(variables["id"] as? String == "thread")
         #expect(variables["after"] as? String == "next")
@@ -135,7 +144,10 @@ private func pull(
         return (Data(json.utf8), [])
     }
     let page = try #require(result.pages.first)
-    let thread = try #require(page.data.results.nodes[0]?.reviewThreads?.nodes.first)
+    #expect(result.warnings == ["thread warning"])
+    let threads = try #require(page.data.results.nodes[0]?.reviewThreads?.nodes)
+    #expect(threads.map(\.id) == ["first", "thread"])
+    let thread = try #require(threads.last)
     #expect(thread.feedbackVersions == ["root:", "older:2026-12-19T12:00:00Z", "reply:"])
     #expect(!thread.awaitsAgent)
 }

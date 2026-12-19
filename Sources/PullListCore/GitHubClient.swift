@@ -102,13 +102,7 @@ enum GitHubClient {
       reviewRequests(first: 25) {
         nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } } }
       }
-      reviewThreads(first: 50) { nodes {
-        id isResolved
-        comments(first: 10) {
-          pageInfo { hasNextPage endCursor }
-          nodes { id lastEditedAt body author { login __typename } }
-        }
-      } }
+      reviewThreads(first: 50) { ...reviewThreadPage }
       reviews(last: 25) {
         nodes { state submittedAt body author { login __typename } }
       }
@@ -134,6 +128,27 @@ enum GitHubClient {
               ... on StatusContext { context state }
             } }
           } } }
+      }
+    }
+    """ + reviewThreadFragment
+
+    private static let reviewThreadsQuery = """
+    query($id: ID!, $after: String!) {
+      node(id: $id) { ... on PullRequest {
+        reviewThreads(first: 50, after: $after) { ...reviewThreadPage }
+      } }
+    }
+    """ + reviewThreadFragment
+
+    private static let reviewThreadFragment = """
+    fragment reviewThreadPage on PullRequestReviewThreadConnection {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id isResolved
+        comments(first: 10) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id lastEditedAt body author { login __typename } }
+        }
       }
     }
     """
@@ -497,7 +512,19 @@ enum GitHubClient {
             var page = try decoder.decode(Response.self, from: result.data)
             warnings += result.warnings
             for index in page.data.results.nodes.indices {
-                guard var threads = page.data.results.nodes[index]?.reviewThreads else { continue }
+                guard let node = page.data.results.nodes[index], var threads = node.reviewThreads else { continue }
+                var seen = Set<String>()
+                while threads.pageInfo.hasNextPage {
+                    guard let id = node.id, let cursor = threads.pageInfo.endCursor,
+                          !cursor.isEmpty, seen.insert(cursor).inserted else {
+                        throw GitHubError(message: "github couldn't load the next page of review threads")
+                    }
+                    let next = try await request(reviewThreadsQuery, ["id": id, "after": cursor])
+                    warnings += next.warnings
+                    let more = try decoder.decode(ReviewThreadsPage.self, from: next.data).data.node.reviewThreads
+                    threads.nodes += more.nodes
+                    threads.pageInfo = more.pageInfo
+                }
                 for i in threads.nodes.indices {
                     warnings += try await threads.nodes[i].loadReplies(request: request)
                 }
@@ -529,6 +556,14 @@ enum GitHubClient {
       } }
     }
     """
+
+    private struct ReviewThreadsPage: Decodable {
+        struct Payload: Decodable {
+            struct Pull: Decodable { let reviewThreads: Response.ReviewThreads }
+            let node: Pull
+        }
+        let data: Payload
+    }
 
     private struct ReviewCommentsPage: Decodable {
         struct Payload: Decodable {
@@ -1256,6 +1291,7 @@ enum GitHubClient {
                     return last.human && (nodes.count == 1 || !last.agentTagged)
                 }
             }
+            var pageInfo: Search.PageInfo
             var nodes: [Entry]
         }
 
