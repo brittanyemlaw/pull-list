@@ -1146,7 +1146,7 @@ public final class AppState {
                 testStore.save(codespaceTests)
                 dispatchTests()
             }
-            func isCurrent(_ member: WorkItem) -> Bool {
+            @MainActor func isCurrent(_ member: WorkItem) -> Bool {
                 codespaceTests[member.key]?.status == .running && codespaceTests[member.key]?.runningSince == runningSince
             }
             var started = false
