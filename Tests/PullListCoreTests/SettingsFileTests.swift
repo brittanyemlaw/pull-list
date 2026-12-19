@@ -44,32 +44,6 @@ import Testing
         #expect(!json.contains("\"\(excluded)\""))
     }
 
-    @Test @MainActor func settingsBeforeFocusResetItsPreferencesButStillRequireAllOlderAgents() throws {
-        let suite = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: url)
-        }
-        let data = try SettingsFile(defaults: defaults, workflow: .init(), pools: [], lanes: []).encoded()
-        var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let agents = try #require(json["agents"] as? [[String: Any]])
-        let old = agents.filter { $0["kind"] as? String != "focus" }
-        json["agents"] = old
-        json["focusScope"] = nil
-        json["focusEnabled"] = nil
-        defaults.set("codespace", forKey: AgentDispatch.environmentKey(.focus))
-        defaults.set("team", forKey: FocusRequest.scopeKey)
-        defaults.set(true, forKey: FocusRequest.enabledKey)
-        let settings = try SettingsFile.read(JSONSerialization.data(withJSONObject: json))
-        _ = try settings.restore(defaults: defaults, codespaces: CodespacePools(defaults: defaults), lanesURL: url)
-        #expect(!defaults.bool(forKey: FocusRequest.enabledKey))
-        #expect(defaults.string(forKey: FocusRequest.scopeKey) == "*")
-        #expect(AgentDispatch.environment(for: .focus, defaults: defaults) == .cli)
-        json["agents"] = Array(old.dropLast())
-        #expect(throws: SettingsFile.Failure.self) { try SettingsFile.read(JSONSerialization.data(withJSONObject: json)) }
-    }
     defaults.removePersistentDomain(forName: suite)
     defaults.set(true, forKey: "autoMode")
     defaults.set(true, forKey: WebServer.enabledKey)
@@ -91,6 +65,33 @@ import Testing
                                 pools: CodespacePools(defaults: defaults).pools,
                                 lanes: try JSONDecoder().decode([LaneSpec].self, from: Data(contentsOf: url)))
     #expect(try restored.encoded() == data)
+}
+
+@Test @MainActor func legacySettingsResetFocusButStillRequireAllOlderAgents() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer {
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: url)
+    }
+    let data = try SettingsFile(defaults: defaults, workflow: .init(), pools: [], lanes: []).encoded()
+    var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let agents = try #require(json["agents"] as? [[String: Any]])
+    let old = agents.filter { $0["kind"] as? String != "focus" }
+    json["agents"] = old
+    json["focusScope"] = nil
+    json["focusEnabled"] = nil
+    defaults.set("codespace", forKey: AgentDispatch.environmentKey(.focus))
+    defaults.set("team", forKey: FocusRequest.scopeKey)
+    defaults.set(true, forKey: FocusRequest.enabledKey)
+    let settings = try SettingsFile.read(JSONSerialization.data(withJSONObject: json))
+    _ = try settings.restore(defaults: defaults, codespaces: CodespacePools(defaults: defaults), lanesURL: url)
+    #expect(!defaults.bool(forKey: FocusRequest.enabledKey))
+    #expect(defaults.string(forKey: FocusRequest.scopeKey) == "*")
+    #expect(AgentDispatch.environment(for: .focus, defaults: defaults) == .cli)
+    json["agents"] = Array(old.dropLast())
+    #expect(throws: SettingsFile.Failure.self) { try SettingsFile.read(JSONSerialization.data(withJSONObject: json)) }
 }
 
 @Test @MainActor func emptySettingsClearOverridesAndIgnoreInjectedPreferences() throws {
