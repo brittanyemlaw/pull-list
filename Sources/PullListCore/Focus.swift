@@ -179,7 +179,9 @@ private extension FocusRequest {
             if codespace != nil { CodespaceRunner.sync(base) }
             if let result = CLIRunner.outcome(base) {
                 guard result.exitCode == 0 else {
-                    throw CLIRunner.Failure(message: "Copilot CLI exited with status \(result.exitCode). Check its installation and sign-in.")
+                    let diagnostic = result.error.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let detail = diagnostic.isEmpty ? "Check its installation and sign-in." : diagnostic
+                    throw CLIRunner.Failure(message: "Copilot CLI exited with status \(result.exitCode). \(detail)")
                 }
                 return result.message
             }
