@@ -132,6 +132,16 @@ struct MacInterfaceTests {
         })()
         """)
         #expect(cancelled as? Bool == true)
+        let dialogs = ["a-b/c#42", "a/b-c#42"].enumerated().map { index, key in
+            WebPages.mergeButton(MergeOffer(id: "\(index)", key: key, head: "abc", base: "main", actions: [.squash]))
+        }.joined()
+        let labelled = try await web.callAsyncJavaScript("""
+        document.body.innerHTML = html;
+        const dialogs = [...document.querySelectorAll('dialog')];
+        return dialogs.length === 2 && dialogs.every(dialog =>
+          dialog.contains(document.getElementById(dialog.getAttribute('aria-labelledby'))));
+        """, arguments: ["html": dialogs], in: nil, contentWorld: .page)
+        #expect(labelled as? Bool == true)
     }
 }
 

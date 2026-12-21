@@ -684,7 +684,7 @@ enum WebPages {
         let buttons = offer.actions.map {
             "<button class=\"pill merge\" type=\"submit\" name=\"method\" value=\"\($0.rawValue)\">\($0.label)</button>"
         }.joined()
-        let title = "merge-\(anchor(offer.key))"
+        let title = "merge-\(query(offer.key))"
         return """
         <button class="pill merge" type="button" aria-label="Merge \(escape(offer.key))" aria-haspopup="dialog">Merge</button>\
         <dialog class="merge-confirm" aria-labelledby="\(title)"><strong id="\(title)">\(escape(offer.prompt))</strong>
@@ -718,6 +718,7 @@ enum WebPages {
       if (onList) updateGroups();
 
       const swap = html => {
+        if (document.querySelector('dialog[open]')) return;
         const next = new DOMParser().parseFromString(html, 'text/html');
         const y = scrollY;
         document.body.replaceChildren(...next.body.childNodes);
