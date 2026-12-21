@@ -31,6 +31,7 @@ jobs:
           test "$(lipo -archs "$app/Contents/MacOS/PullList")" = arm64
           test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$PULL_LIST_BUILD_NUMBER"
       - name: Sign with Developer ID when configured, otherwise sign ad hoc
+        id: signing
         env:
           DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
           DEVELOPER_ID_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
@@ -41,34 +42,24 @@ jobs:
           if [[ -n "$DEVELOPER_ID_P12_BASE64" && -n "$DEVELOPER_ID_PASSWORD" &&
                 -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_PASSWORD" ]]; then
             bash .github/scripts/sign-release.sh
+            echo "notarized=true" >> "$GITHUB_OUTPUT"
             echo "Apple silicon, macOS 14 or later. Signed with Developer ID and notarized by Apple." > "$RUNNER_TEMP/notes"
           else
             echo "::warning::Apple signing is not configured. Publishing an ad-hoc signed build."
-            codesign --force --sign - "build/Pull List.app"
-            echo "Apple silicon, macOS 14 or later. This build is ad-hoc signed and not notarized. Gatekeeper may block it on first launch." > "$RUNNER_TEMP/notes"
+            echo "Apple silicon, macOS 14 or later. This build is ad-hoc signed and not notarized. Gatekeeper may block it on first launch. Manual updates only." > "$RUNNER_TEMP/notes"
           fi
       - name: Verify and package
         working-directory: build
         run: |
-          codesign --verify --strict --verbose "Pull List.app"
+          codesign --verify --deep --strict --verbose "Pull List.app"
           ditto -c -k --keepParent "Pull List.app" Pull-List-arm64.zip
           shasum -a 256 Pull-List-arm64.zip > Pull-List-arm64.zip.sha256
+      - name: Sign update and feed
+        if: steps.signing.outputs.notarized == 'true'
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: bash .github/scripts/sign-update.sh
       - name: Publish numbered release
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          tags=$(git ls-remote --refs --tags origin)
-          if grep -q "refs/tags/$PULL_LIST_BUILD_NUMBER$" <<< "$tags"; then
-            echo "::error::Tag $PULL_LIST_BUILD_NUMBER already exists. Refusing to replace an existing build."
-            exit 1
-          fi
-          # A delayed run or a rerun must not move Latest back to an older build.
-          newest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' |
-            awk '/^[0-9]+$/ && $1+0 > n { n=$1+0 } END { print n+0 }')
-          latest=true
-          if (( newest > PULL_LIST_BUILD_NUMBER )); then latest=false; fi
-          gh release create "$PULL_LIST_BUILD_NUMBER" --target "$GITHUB_SHA" \
-            --title "Pull List $PULL_LIST_BUILD_NUMBER" --generate-notes --notes-file "$RUNNER_TEMP/notes" --latest="$latest" \
-            build/Pull-List-arm64.zip build/Pull-List-arm64.zip.sha256
+        run: bash .github/scripts/publish-release.sh

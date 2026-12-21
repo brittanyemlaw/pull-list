@@ -57,8 +57,16 @@ jobs:
             test -s "$file" || { echo "::error::Missing $file"; exit 1; }
           done
           echo "available=true" >> "$GITHUB_OUTPUT"
+      - name: Test packaged updates and the app menu with a temporary signing key
+        if: matrix.side == 'head' && hashFiles('.github/scripts/test-updates.sh') != ''
+        env:
+          PULL_LIST_SCREENSHOTS: ${{ runner.temp }}/board
+        run: |
+          ./make-app.sh
+          bash .github/scripts/test-updates.sh --menu
+          test -s "$PULL_LIST_SCREENSHOTS/updater-menu.png"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.screenshots.outputs.available == 'true'
+        if: ${{ !cancelled() && steps.screenshots.outputs.available == 'true' }}
         with:
           name: ${{ matrix.side }}-${{ matrix.sha }}
           path: ${{ runner.temp }}/board/*.png
