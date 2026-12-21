@@ -190,6 +190,18 @@ public final class AppState {
         lastRefreshed != nil && !pullRequests.isEmpty && !hasSyncedThisLaunch
     }
 
+    var issueRepositorySuggestions: [String] {
+        var counts: [String: Int] = [:]
+        var seen = Set<String>()
+        for item in pullRequests {
+            guard let scope = RepositoryScope(repository: item.repo), seen.insert(item.id).inserted else { continue }
+            counts[scope.rawValue, default: 0] += 1
+        }
+        return counts.sorted {
+            $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value
+        }.prefix(10).map(\.key)
+    }
+
     func rememberEmoji(_ emoji: String) {
         guard !emoji.isEmpty else { return }
         var updated = recentEmoji.filter { $0 != emoji }
