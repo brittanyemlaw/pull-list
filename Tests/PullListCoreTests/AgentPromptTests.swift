@@ -143,6 +143,35 @@ struct AgentPromptTests {
         #expect(!started.contains("Stop it only if you started it"))
     }
 
+    @Test func autofixRequestsResolutionForVerifiedFixesInEveryRound() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pr = pullRequest("team/tool", base: "main", head: "fix/output")
+        for template in [nil, "Inspect {url}"] {
+            defaults.set(template, forKey: AgentPrompt.key)
+            for round in [nil, "Prior findings"] {
+                let prompt = AgentPrompt.render(for: pr, kind: .autofix, lastRound: round, defaults: defaults)
+                #expect(prompt.contains("current PR head already addresses a bot's finding"))
+                #expect(prompt.contains(#"verify the fix against the code, mark the finding "complete" and include the thread in "resolve""#))
+                #expect(prompt.contains("regardless of who fixed it or in which round"))
+                #expect(prompt.contains("Don't make another commit"))
+            }
+        }
+    }
+
+    @Test func alreadyFixedFindingKeepsItsThreadWithoutANewCommit() throws {
+        let url = "https://github.com/team/tool/pull/7#discussion_r123"
+        let reply = """
+        ```json
+        {"issues":[{"title":"Check exit code","description":"Already fixed on this branch.","status":"complete"}],"resolve":["\(url)"],"featureFlags":[]}
+        ```
+        """
+        let issues = try #require(AgentPrompt.parse(reply))
+        #expect(issues.map(\.status) == [.complete])
+        #expect(AgentPrompt.parseResolve(reply) == [url])
+    }
+
     @Test func fixesIncludeAllTriggersAndRespectApprovalRounds() throws {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let pr = pullRequest("team/tool", base: "release/2", head: "fix/output")
@@ -152,12 +181,14 @@ struct AgentPromptTests {
                 #expect(prompt.contains(item))
             }
             #expect(prompt.contains(AgentPrompt.fixhelpReview) == (kind == .fixhelp))
+            #expect(prompt.contains(AgentPrompt.autofixResolution) == (kind == .autofix))
             #expect(prompt.hasSuffix(AgentPrompt.contract))
         }
         let followUp = AgentPrompt.render(for: pr, kind: .fixhelp, lastRound: "Prior proposals", humanInput: "Accept the first", defaults: defaults)
         #expect(followUp.contains("Prior proposals"))
         #expect(followUp.contains("Accept the first"))
         #expect(followUp.contains(AgentPrompt.fixhelpApply))
+        #expect(!followUp.contains(AgentPrompt.autofixResolution))
         #expect(!followUp.contains(AgentPrompt.fixhelpReview))
         #expect(followUp.hasSuffix(AgentPrompt.contract))
     }
