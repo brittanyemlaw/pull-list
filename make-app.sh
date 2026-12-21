@@ -126,6 +126,11 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp "$BIN" "$APP/Contents/MacOS/PullList"
+if [[ "$PRODUCT" == PullList ]]; then
+  mkdir -p "$APP/Contents/Frameworks"
+  ditto "$(dirname "$BIN")/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+  cp .build/artifacts/sparkle/Sparkle/LICENSE "$APP/Contents/Resources/Sparkle-LICENSE"
+fi
 
 ICONSET="build/PullList.iconset"
 rm -rf "$ICONSET"
@@ -162,11 +167,10 @@ if [[ -n "${PULL_LIST_BUILD_NUMBER:-}" ]]; then
 fi
 
 SIGN_IDENTITY="${PULL_LIST_SIGN_IDENTITY:-Pull List Local Signing}"
-if security find-certificate -c "$SIGN_IDENTITY" >/dev/null 2>&1; then
-  codesign --force --sign "$SIGN_IDENTITY" "$APP" >/dev/null 2>&1
-else
-  codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+if ! security find-certificate -c "$SIGN_IDENTITY" >/dev/null 2>&1; then
+  SIGN_IDENTITY=-
 fi
+bash .github/scripts/sign-app.sh "$APP" --sign "$SIGN_IDENTITY"
 
 echo "built $(pwd)/$APP"
 

@@ -30,9 +30,13 @@ struct GitHubError: LocalizedError {
 
 enum GitHubClient {
     private static let issueQuery = """
-    query($q: String!) {
+    query($q: String!, $first: Int!, $after: String) {
       viewer { id login }
-      results: search(query: $q, type: ISSUE, first: 30) { nodes { ...issueFields } }
+      results: search(query: $q, type: ISSUE, first: $first, after: $after) {
+        issueCount
+        pageInfo { hasNextPage endCursor }
+        nodes { ...issueFields }
+      }
     }
     """ + issueFragment
 
@@ -75,6 +79,7 @@ enum GitHubClient {
     query($q: String!, $first: Int!, $after: String) {
       viewer { id login }
       results: search(query: $q, type: ISSUE, first: $first, after: $after) {
+        issueCount
         pageInfo { hasNextPage endCursor }
         nodes { ...prFields }
       }
@@ -160,16 +165,26 @@ enum GitHubClient {
         let warnings: [String]
     }
 
-    static func fetch(lanes: [LaneSpec] = [], hiddenIssueTypes: Set<String> = []) async throws -> Fetched {
-        async let authoredTask = search(filter: "is:open is:pr archived:false author:@me", limit: 30)
-        async let assignedTask = search(filter: "is:open is:pr archived:false assignee:@me", limit: 15)
-        async let issueTask = issueSearch(filter: "is:open is:issue archived:false assignee:@me")
+    typealias SearchRequest = (String, [String: Any]) async throws -> (data: Data, warnings: [String])
+
+    static func fetch(
+        lanes: [LaneSpec] = [], hiddenIssueTypes: Set<String> = [],
+        request: @Sendable (String, [String: Any]) async throws -> (data: Data, warnings: [String]) = {
+            try await graphqlWithRetry($0, variables: $1)
+        }
+    ) async throws -> Fetched {
+        async let authoredTask = search(filter: "is:open is:pr archived:false author:@me", request: request)
+        async let assignedTask = search(filter: "is:open is:pr archived:false assignee:@me", request: request)
+        async let issueTask = search(
+            filter: "is:open is:issue archived:false assignee:@me", query: issueQuery,
+            pageSize: 30, results: \IssueResponse.data.results, request: request
+        )
 
         let authored = try await authoredTask
         let assigned = try await assignedTask
         let issueResponse = try await issueTask
 
-        let viewer = authored.pages.first?.data.viewer?.login ?? issueResponse.data.data.viewer?.login
+        let viewer = authored.pages.first?.data.viewer?.login ?? issueResponse.pages.first?.data.viewer?.login
         var byID: [String: Partial] = [:]
 
         func absorb(_ response: Response, as relation: Relation) {
@@ -256,8 +271,12 @@ enum GitHubClient {
         let gaps = Set(byID.values.compactMap(\.rulesetKey))
         let ruleset = await rulesetChecks(for: gaps)
 
-        let assignedNodes = (issueResponse.data.data.results?.nodes ?? []).filter(\.isOpen)
-        let childNodes = try await childIssues(ids: childIDs(assignedNodes, viewer: viewer))
+        var seenIssues = Set<String>()
+        let assignedNodes = issueResponse.pages.flatMap(\.data.results.nodes).compactMap { node -> Response.IssueNode? in
+            guard let node, node.isOpen, let id = node.id, seenIssues.insert(id).inserted else { return nil }
+            return node
+        }
+        let childNodes = try await childIssues(ids: childIDs(assignedNodes, viewer: viewer), request: request)
         // Expand assigned issues before filtering so their eligible children stay on the board.
         let issueRows = (assignedNodes.map { ($0, Relation.assigned) } + childNodes.map { ($0, Relation.subIssue) })
             .filter { $0.0.isOpen && !hiddenIssueTypes.contains($0.0.issueType?.name.lowercased() ?? "") }
@@ -378,14 +397,14 @@ enum GitHubClient {
         for message in authored.warnings + assigned.warnings + issueResponse.warnings where !warnings.contains(message) {
             warnings.append(message)
         }
-        let waiting = await workflowsAwaitingApproval(repos: Set(pulls.map(\.repo)))
+        let waiting = await workflowsAwaitingApproval(repos: Set(pulls.map(\.repo)).subtracting([""]))
         let gated = pulls.map { pull -> WorkItem in
             var item = pull
             item.parentID = issueForPull[item.id]
             if let sha = item.headOid, let ids = waiting["\(item.repo)#\(sha)"] { item.pendingWorkflowRuns = ids }
             return item
         }
-        let account = authored.pages.first?.data.viewer?.id ?? issueResponse.data.data.viewer?.id
+        let account = authored.pages.first?.data.viewer?.id ?? issueResponse.pages.first?.data.viewer?.id
         return Fetched(account: account, items: gated + issues, details: details, warnings: warnings)
     }
 
@@ -490,29 +509,13 @@ enum GitHubClient {
         }
     }
 
-    typealias SearchRequest = (String, [String: Any]) async throws -> (data: Data, warnings: [String])
-
-    static func search(
-        filter: String, limit: Int,
-        request: SearchRequest = {
-            try await graphqlWithRetry($0, variables: $1)
-        }
-    ) async throws -> (pages: [Response], warnings: [String]) {
+    static func search(filter: String, request: SearchRequest) async throws -> (pages: [Response], warnings: [String]) {
+        // Fetching checks and review threads for a full board can exceed GitHub's query timeout.
+        var (pages, warnings) = try await search(filter: filter, query: query, pageSize: 5, results: \Response.data.results, request: request)
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        var pages: [Response] = []
-        var warnings: [String] = []
-        var remaining = limit
-        var after: String?
-        while remaining > 0 {
-            // Fetching checks and review threads for a full board can exceed GitHub's query timeout.
-            var variables: [String: Any] = ["q": filter, "first": min(5, remaining)]
-            variables["after"] = after
-            let result = try await request(query, variables)
-            var page = try decoder.decode(Response.self, from: result.data)
-            warnings += result.warnings
-            for index in page.data.results.nodes.indices {
-                guard let node = page.data.results.nodes[index], var threads = node.reviewThreads else { continue }
+        for page in pages.indices {
+            for index in pages[page].data.results.nodes.indices {
+                guard let node = pages[page].data.results.nodes[index], var threads = node.reviewThreads else { continue }
                 var seen = Set<String>()
                 while threads.pageInfo.hasNextPage {
                     guard let id = node.id, let cursor = threads.pageInfo.endCursor,
@@ -528,18 +531,42 @@ enum GitHubClient {
                 for i in threads.nodes.indices {
                     warnings += try await threads.nodes[i].loadReplies(request: request)
                 }
-                page.data.results.nodes[index]?.reviewThreads = threads
+                pages[page].data.results.nodes[index]?.reviewThreads = threads
             }
+        }
+        return (pages, warnings)
+    }
+
+    private static func search<Page: Decodable, Item: Decodable>(
+        filter: String, query: String, pageSize: Int, results: KeyPath<Page, Response.Search<Item>>,
+        request: SearchRequest
+    ) async throws -> (pages: [Page], warnings: [String]) {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var pages: [Page] = []
+        var warnings: [String] = []
+        var remaining = 1_000
+        var cursors = Set<String>()
+        var after: String?
+        while remaining > 0 {
+            var variables: [String: Any] = ["q": filter, "first": min(pageSize, remaining)]
+            variables["after"] = after
+            let result = try await request(query, variables)
+            let page = try decoder.decode(Page.self, from: result.data)
             pages.append(page)
-            let results = page.data.results
-            remaining -= results.nodes.count
-            guard results.pageInfo.hasNextPage else { break }
+            warnings += result.warnings
+            let connection = page[keyPath: results]
+            remaining -= connection.nodes.count
             if remaining <= 0 {
-                warnings.append("only the first \(limit) results for \(filter) are shown")
+                if connection.issueCount > 1_000 || connection.pageInfo.hasNextPage {
+                    warnings.append("GitHub limits searches to the first 1,000 results for \(filter)")
+                }
                 break
             }
-            guard !results.nodes.isEmpty, let cursor = results.pageInfo.endCursor, !cursor.isEmpty, cursor != after else {
-                throw GitHubError(message: "github couldn't load the next page of pull requests")
+            guard connection.pageInfo.hasNextPage else { break }
+            guard !connection.nodes.isEmpty, let cursor = connection.pageInfo.endCursor,
+                  !cursor.isEmpty, cursors.insert(cursor).inserted else {
+                throw GitHubError(message: "github couldn't load the next page for \(filter)")
             }
             after = cursor
         }
@@ -587,19 +614,18 @@ enum GitHubClient {
         return childIDs
     }
 
-    private static func childIssues(ids: [String]) async throws -> [Response.IssueNode] {
-        guard !ids.isEmpty else { return [] }
-        let result = try await graphqlWithRetry(childIssueQuery, variables: ["ids": Array(ids.prefix(100))])
+    private static func childIssues(ids: [String], request: SearchRequest) async throws -> [Response.IssueNode] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(ChildIssueResponse.self, from: result.data).data.results.compactMap { $0 }
-    }
-
-    private static func issueSearch(filter: String) async throws -> (data: IssueResponse, warnings: [String]) {
-        let result = try await graphqlWithRetry(issueQuery, variables: ["q": filter])
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return (try decoder.decode(IssueResponse.self, from: result.data), result.warnings)
+        let batchSize = 100
+        var children: [Response.IssueNode] = []
+        for start in stride(from: 0, to: ids.count, by: batchSize) {
+            let batch = Array(ids[start...].prefix(batchSize))
+            let result = try await request(childIssueQuery, ["ids": batch])
+            let response = try decoder.decode(ChildIssueResponse.self, from: result.data)
+            children += response.data.results.compactMap { $0 }
+        }
+        return children
     }
 
     private static func workflowsAwaitingApproval(repos: Set<String>) async -> [String: [Int]] {
@@ -931,7 +957,7 @@ enum GitHubClient {
     private struct IssueResponse: Decodable {
         struct Payload: Decodable {
             let viewer: Response.Viewer?
-            let results: Response.IssueSearch?
+            let results: Response.Search<Response.IssueNode>
         }
         let data: Payload
     }
@@ -953,16 +979,7 @@ enum GitHubClient {
 
         struct Payload: Decodable {
             let viewer: Viewer?
-            var results: Search
-        }
-
-        struct IssueSearch: Decodable {
-            let nodes: [IssueNode]
-            enum CodingKeys: CodingKey { case nodes }
-            init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                nodes = try container.decode([IssueNode?].self, forKey: .nodes).compactMap { $0 }
-            }
+            var results: Search<Node>
         }
 
         struct IssueNode: Decodable {
@@ -1078,13 +1095,14 @@ enum GitHubClient {
             }
         }
         struct Viewer: Decodable { let id: String?; let login: String? }
-        struct Search: Decodable {
+        struct Search<Item: Decodable>: Decodable {
             struct PageInfo: Decodable {
                 let hasNextPage: Bool
                 let endCursor: String?
             }
+            let issueCount: Int
             let pageInfo: PageInfo
-            var nodes: [Node?]
+            var nodes: [Item?]
         }
         struct Node: Decodable {
             struct Repo: Decodable { let nameWithOwner: String }
@@ -1252,7 +1270,7 @@ enum GitHubClient {
                         }
                     }
                     var nodes: [Comment]
-                    var pageInfo: Search.PageInfo
+                    var pageInfo: Search<Node>.PageInfo
                 }
                 let id: String
                 let isResolved: Bool?
@@ -1291,7 +1309,7 @@ enum GitHubClient {
                     return last.human && (nodes.count == 1 || !last.agentTagged)
                 }
             }
-            var pageInfo: Search.PageInfo
+            var pageInfo: Search<Node>.PageInfo
             var nodes: [Entry]
         }
 
