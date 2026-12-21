@@ -208,6 +208,19 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
     #expect(state.agentRuns[issue.key]?.buildTaskState == "completed")
     #expect(state.pill(for: issue)?.text == "fetching report")
     #expect(state.workingPills(for: issue).first?.tint == .waiting)
+
+    state.agentRuns[issue.key] = queued
+    await state.checkBuild(key: issue.key, run: queued, task: { _, id in
+        .init(id: id, html_url: reportURL, state: "completed",
+              sessions: [.init(id: "session", state: "completed", created_at: nil)])
+    }, reply: { _ in
+        #expect(state.pill(for: issue)?.text == "fetching report")
+        #expect(state.workingPills(for: issue).first?.text == "fetching report")
+        #expect(state.agentRuns[issue.key] == queued)
+        return "https://github.com/team/api/pull/2"
+    })
+    #expect(state.agentRuns[issue.key]?.buildTaskID == nil)
+    #expect(state.buildInProgress(queued).text == "build queued")
 }
 
 @Test @MainActor func queuedAgentsWaitUntilExecutionStarts() async throws {

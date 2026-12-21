@@ -1121,7 +1121,7 @@ struct WorkItemRow: View {
     @ViewBuilder
     private func buildChip(_ run: AgentRun) -> some View {
         let path = run.path
-        let progress = scheme.buildInProgress(run)
+        let progress = state.buildInProgress(run)
         let tint: Color = scheme == .classic && overdue(run.buildStartedAt) ? .gray : progress.tint.color
         Group {
             if run.buildError != nil {

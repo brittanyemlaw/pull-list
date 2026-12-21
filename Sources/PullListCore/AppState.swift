@@ -49,11 +49,13 @@ public final class AppState {
         didSet {
             isLoading = false
             rolloutAccount = nil
+            pendingBuildReports.removeAll()
             pendingAccount = "pending:\(UUID())"
             rolloutDefaults?.set(pendingAccount, forKey: "pendingRolloutAccount")
         }
     }
     var agentRuns: [String: AgentRun] = [:]
+    private(set) var pendingBuildReports: [String: String] = [:]
     var codespaceTests: [String: CodespaceTest] = [:]
     var chats: [String: ChatThread] = [:]
     var sheet: SheetRequest?
@@ -1612,6 +1614,8 @@ public final class AppState {
                 return
             }
             pendingReport = result
+            pendingBuildReports[id] = result.state
+            defer { if session == pendingAccount { pendingBuildReports[id] = nil } }
             let message = try await reply(buildSession.id)
             guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
             finishBuild(key: key, message: message ?? "", taskURL: result.html_url)

@@ -34,15 +34,6 @@ enum BoardColorScheme: String, Codable, Sendable {
         queuedLabel(run) != nil ? .waiting : running
     }
 
-    func buildInProgress(_ run: AgentRun) -> PillDisplay {
-        if self == .interactionBased, run.buildTaskID != nil, let state = run.buildTaskState,
-           state == "queued" || AgentClient.terminal.contains(state) {
-            return PillDisplay(symbol: run.path.runningSymbol, text: state == "queued" ? "build queued" : "fetching report",
-                               tint: .waiting, work: .build)
-        }
-        return PillDisplay(symbol: run.path.runningSymbol, text: run.path.running, tint: running, work: .build)
-    }
-
     func plan(_ run: AgentRun) -> Tint {
         switch run.planStatus ?? .needsWork {
         case .complete:
@@ -163,6 +154,16 @@ struct PillDisplay: Sendable, Equatable {
 }
 
 extension AppState {
+    func buildInProgress(_ run: AgentRun) -> PillDisplay {
+        if boardColorScheme == .interactionBased, let id = run.buildTaskID,
+           let state = pendingBuildReports[id] ?? run.buildTaskState,
+           state == "queued" || AgentClient.terminal.contains(state) {
+            return PillDisplay(symbol: run.path.runningSymbol, text: state == "queued" ? "build queued" : "fetching report",
+                               tint: .waiting, work: .build)
+        }
+        return PillDisplay(symbol: run.path.runningSymbol, text: run.path.running, tint: boardColorScheme.running, work: .build)
+    }
+
     func pill(for item: WorkItem) -> PillDisplay? {
         guard var main = mainPill(for: item) else { return nil }
         let note = annotation(for: item)
@@ -185,7 +186,7 @@ extension AppState {
             pills.append(PillDisplay(symbol: PillDisplay.progress, text: boardColorScheme.queuedLabel(run) ?? text, tint: boardColorScheme.agent(run), opens: .agent, work: .agent))
         }
         if let run = agentRuns[pr.key], run.buildStartedAt != nil, run.buildError == nil, run.buildTaskURL?.contains("/pull/") != true {
-            pills.append(boardColorScheme.buildInProgress(run))
+            pills.append(buildInProgress(run))
         }
         if chats[pr.key]?.isRunning == true {
             pills.append(PillDisplay(symbol: PillDisplay.progress, text: "answering", tint: boardColorScheme.runningSession, opens: .chat, work: .chat))
@@ -316,7 +317,7 @@ extension AppState {
             if path == .adr, run.buildTaskURL?.contains("/pull/") == true {
                 return PillDisplay(symbol: "checkmark.circle.fill", text: "ADR opened", tint: boardColorScheme.ready, trailing: "arrow.up.forward.app")
             }
-            if run.buildStartedAt != nil, run.buildError == nil { return boardColorScheme.buildInProgress(run) }
+            if run.buildStartedAt != nil, run.buildError == nil { return buildInProgress(run) }
             if canBuild(pr) { return PillDisplay(symbol: path.symbol, text: path.start, tint: boardColorScheme.plan(run), dashed: true, trailing: "play.fill", perform: .build) }
             let status = run.planStatus ?? .needsWork
             let tint = boardColorScheme.plan(run)
