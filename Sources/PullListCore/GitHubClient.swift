@@ -104,8 +104,12 @@ enum GitHubClient {
       mergeQueueEntry { state position }
       baseRef {
         name
-        branchProtectionRule { requiresApprovingReviews requiresStatusChecks requiredStatusCheckContexts }
-        refUpdateRule { requiredApprovingReviewCount requiresCodeOwnerReviews requiredStatusCheckContexts }
+        branchProtectionRule { requiresApprovingReviews requiresStatusChecks requiredStatusCheckContexts requiresLinearHistory }
+        refUpdateRule { requiredApprovingReviewCount requiresCodeOwnerReviews requiredStatusCheckContexts requiresLinearHistory }
+        rules(first: 100) {
+          pageInfo { hasNextPage }
+          nodes { type parameters { ... on PullRequestParameters { allowedMergeMethods } } }
+        }
       }
       reviewRequests(first: 25) {
         nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } } }
@@ -1137,8 +1141,20 @@ enum GitHubClient {
                       hasCompleteChecks, reviews != nil, reviewRequests != nil, reviewThreads != nil else { return nil }
                 if isMergeQueueEnabled { return [.queue] }
                 guard let merge = repository.mergeCommitAllowed, let squash = repository.squashMergeAllowed,
-                      let rebase = repository.rebaseMergeAllowed else { return nil }
-                let allowed: [MergeAction] = [merge ? .merge : nil, squash ? .squash : nil, rebase ? .rebase : nil].compactMap { $0 }
+                      let rebase = repository.rebaseMergeAllowed, let baseRef,
+                      let rules = baseRef.rules, !rules.pageInfo.hasNextPage else { return nil }
+                var allowed: [MergeAction] = [merge ? .merge : nil, squash ? .squash : nil, rebase ? .rebase : nil].compactMap { $0 }
+                if baseRef.branchProtectionRule?.requiresLinearHistory == true ||
+                    baseRef.refUpdateRule?.requiresLinearHistory == true ||
+                    rules.nodes.contains(where: { $0.type == "REQUIRED_LINEAR_HISTORY" }) {
+                    allowed.removeAll { $0 == .merge }
+                }
+                for rule in rules.nodes where rule.type == "PULL_REQUEST" {
+                    guard let parameters = rule.parameters else { return nil }
+                    if let methods = parameters.allowedMergeMethods {
+                        allowed.removeAll { !methods.contains($0.rawValue) }
+                    }
+                }
                 if let preferred = allowed.first(where: { $0.rawValue == repository.viewerDefaultMergeMethod }) {
                     return [preferred]
                 }
@@ -1251,7 +1267,17 @@ enum GitHubClient {
         }
 
         struct BaseRef: Decodable {
+            struct Rules: Decodable {
+                struct Rule: Decodable {
+                    struct Parameters: Decodable { let allowedMergeMethods: [String]? }
+                    let type: String
+                    let parameters: Parameters?
+                }
+                let pageInfo: Search.PageInfo
+                let nodes: [Rule]
+            }
             struct Protection: Decodable {
+                let requiresLinearHistory: Bool?
                 let requiresApprovingReviews: Bool?
                 let requiresStatusChecks: Bool?
                 @Reported var requiredApprovingReviewCount: Int?
@@ -1259,6 +1285,7 @@ enum GitHubClient {
                 @Reported var requiredStatusCheckContexts: [String]?
             }
             let name: String?
+            let rules: Rules?
             @Reported var branchProtectionRule: Protection?
             @Reported var refUpdateRule: Protection?
 

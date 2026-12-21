@@ -34,15 +34,25 @@ private func eligible(_ actions: [MergeAction] = [.squash], head: String? = "abc
      "repository":{"nameWithOwner":"sample/atlas","viewerPermission":"WRITE","viewerDefaultMergeMethod":"SQUASH",
        "mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":false},
      "reviews":{"nodes":[]},"reviewThreads":{"nodes":[]},"reviewRequests":{"nodes":[]},
-     "baseRef":{"name":"main","branchProtectionRule":null,"refUpdateRule":null},
+     "baseRef":{"name":"main","branchProtectionRule":null,"refUpdateRule":null,
+       "rules":{"pageInfo":{"hasNextPage":false},"nodes":[RULES]}},
      "commits":{"nodes":[{"commit":{"status":null,"statusCheckRollup":null}}]}}
     """
-    func options(_ from: String, _ to: String) throws -> [MergeAction]? {
-        let data = Data(json.replacingOccurrences(of: from, with: to).utf8)
+    func options(_ from: String, _ to: String, rules: String = "") throws -> [MergeAction]? {
+        let data = Data(json.replacingOccurrences(of: from, with: to).replacingOccurrences(of: "RULES", with: rules).utf8)
         return try JSONDecoder().decode(GitHubClient.Response.Node.self, from: data).mergeOptions
     }
     #expect(try options("WRITE", "MAINTAIN") == [.squash])
     #expect(try options("SQUASH", "REBASE") == [.merge, .squash])
+    #expect(try options("hasNextPage\":false", "hasNextPage\":true") == nil)
+    #expect(try options(#""branchProtectionRule":null"#, """
+        "branchProtectionRule":{"requiresLinearHistory":true,"requiresApprovingReviews":false,
+        "requiresStatusChecks":false,"requiredStatusCheckContexts":[]}
+        """, rules: #"{"type":"PULL_REQUEST","parameters":{"allowedMergeMethods":["MERGE"]}}"#) == [])
+    #expect(try options("SQUASH", "MERGE", rules: #"{"type":"REQUIRED_LINEAR_HISTORY"}"#) == [.squash])
+    #expect(try options("WRITE", "ADMIN", rules: """
+        {"type":"PULL_REQUEST","parameters":{"allowedMergeMethods":["MERGE","REBASE"]}}
+        """) == [.merge])
     #expect(try options("WRITE", "READ") == nil)
     #expect(try options("viewerPermission", "missing") == nil)
     #expect(try options("mergeCommitAllowed", "missing") == nil)
