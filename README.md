@@ -78,7 +78,7 @@ On a draft PR, **Autofix** can address review comments, CI failures, merge confl
 
 Once a PR is ready for review, **Fixhelp** proposes changes first. The next round applies only what you accepted. **Ask Autofix…** is different: your explicit request authorizes a fix even on a ready PR. Use **Autofix Notes…** for instructions that should apply every round on that PR.
 
-**Autofix: blocked** or **Fixhelp: blocked** means the agent is waiting on something external, like another PR merging. Click the gray pill to see why. If you also have decisions to make, **for you** appears first. Auto waits until a push, a change in failing checks, new feedback, or you clear or replace the result. Pull List doesn't poll the other PR. If the dependency clears without a visible change here, tell the agent what changed and click **Next Round**, or choose **Start Over** for a fresh run.
+**Autofix: blocked** or **Fixhelp: blocked** means the agent is waiting on something external, like another PR merging. Click the gray pill to see why. If you also have decisions to make, **for you** appears first. Auto waits until a push, a change in failing checks, new feedback, or you clear or replace the result. A commit the agent reports pushing in the blocked round doesn't count as a new push. Pull List doesn't poll the other PR. If the dependency clears without a visible change here, tell the agent what changed and click **Next Round**, or choose **Start Over** for a fresh run.
 
 This doesn't set **Blocked** priority, which parks the whole PR. **Test blocked** means the Codespace tester couldn't finish its run.
 

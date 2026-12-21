@@ -67,6 +67,28 @@ struct BlockedFindingTests {
         #expect(restored.step(for: pr)?.auto == true)
     }
 
+    @Test(arguments: [AgentKind.autofix, .fixhelp])
+    func ownPushKeepsBlockerButIndependentChangesResumeWork(_ kind: AgentKind) async throws {
+        let original = pull()
+        let pushed = String(repeating: "a", count: 40)
+        let independent = pull(head: String(repeating: "b", count: 40))
+        let state = AppState(previewItems: [independent])
+        var run = blockedRun(original, kind: kind)
+        run.phase = .running
+        state.agentRuns[original.key] = run
+        await state.finish(key: original.key, run: run, content: """
+        {"issues":[{"title":"Typo","status":"complete"},{"title":"Waiting","status":"blocked"}],"pushedHead":"\(pushed)"}
+        """)
+        let saved = try #require(state.agentRuns[original.key])
+        #expect(saved.blocked(on: original))
+        #expect(saved.blocked(on: pull(head: pushed)))
+        #expect(!saved.blocked(on: independent))
+        var reply = pull(head: pushed)
+        reply.reviewFeedback = ["first", "reply"]
+        #expect(!saved.blocked(on: reply))
+        #expect(!saved.blocked(on: pull(.success, head: pushed)))
+    }
+
     @Test func changesSinceLaunchResumeProgression() async throws {
         let pr = pull()
         var changed = pull()

@@ -1771,6 +1771,7 @@ public final class AppState {
                 } else if let issues {
                     $0.issues = issues
                     $0.phase = .done
+                    if $0.hasBlocker { $0.pushedHead = AgentPrompt.parsePushedHead(content) }
                 } else {
                     $0.phase = .failed
                     $0.error = content.isEmpty ? "the agent finished without a reply" : "the agent's reply wasn't in the expected format"

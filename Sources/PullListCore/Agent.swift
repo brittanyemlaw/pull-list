@@ -203,6 +203,7 @@ struct AgentRun: Codable, Hashable, Sendable {
     var progress: String?
     var issues: [AgentIssue]?
     var workAtStart: FixWork?
+    var pushedHead: String?
     var finalMessage: String?
     var model: String?
     var planStatus: PlanStatus?
@@ -290,7 +291,9 @@ struct AgentRun: Codable, Hashable, Sendable {
     }
 
     func blocked(on pr: WorkItem) -> Bool {
-        hasBlocker && headOid == pr.headOid && workAtStart?.matches(pr) == true
+        // The board can still show the launch commit until the next refresh.
+        hasBlocker && (headOid == pr.headOid || (pushedHead != nil && pushedHead == pr.headOid))
+            && workAtStart?.matches(pr) == true
     }
 
     var needsYou: Bool {
@@ -551,6 +554,8 @@ enum AgentPrompt {
 
     Report external blockers even without a review comment or decision. Explain what's blocking progress and what needs to happen next. Link the blocking PR or name the check when known. Don't use "blocked" for a fixable failure, an agent execution error or a question for me. Reassess earlier blockers and drop any that cleared. Never list a still-blocked thread in "resolve".
 
+    If you report a blocker and also pushed to this PR this round, add "pushedHead" with the full 40-character SHA of the last commit you successfully pushed. Don't use the current remote head or a commit from an earlier round. Otherwise omit "pushedHead".
+
     Otherwise only include entries for review comments that give actual feedback on the change, and for anything that needs a decision from me, such as a merge conflict you couldn't resolve safely. Don't include entries for CI failures you fixed, merges or conflicts you resolved cleanly, or review comments that only summarize the change or note that a human should review it; just handle those. Use an empty issues list if nothing qualifies.
 
     resolve lists the review threads started by bots, such as Copilot code review, that are finished: you fixed and pushed the change, or you replied explaining why you won't act on it. Identify each by its first comment's URL or its thread node ID. Pull List resolves these for me when you finish, so don't tell me to resolve them. Leave out threads started by people and threads that are waiting on a decision from me. Use an empty list if there are none.
@@ -691,6 +696,14 @@ enum AgentPrompt {
                 return AgentIssue(id: index, title: title, description: (entry["description"] as? String) ?? "", status: status)
             }
             return issues
+        }
+        return nil
+    }
+
+    static func parsePushedHead(_ message: String) -> String? {
+        for case let object? in jsonObjects(in: message).reversed() where object["issues"] is [[String: Any]] {
+            guard let sha = object["pushedHead"] as? String, sha.count == 40, sha.allSatisfy(\.isHexDigit) else { return nil }
+            return sha.lowercased()
         }
         return nil
     }
