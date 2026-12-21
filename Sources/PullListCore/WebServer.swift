@@ -538,6 +538,7 @@ enum WebPages {
     .pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow: hidden; font-size: 13px; font-weight: 500; padding: 4px 10px; border-radius: 999px; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) 13%, transparent); border: 1px solid color-mix(in srgb, var(--c) 25%, transparent); }
     form.act { display: inline; margin: 0; }
     .pill.merge { background: #1a7f37; color: white; }
+    .pill.queue { --c: CanvasText; }
     .merge-confirm .pill { white-space: normal; }
     dialog.merge-confirm { max-width: min(90vw, 28rem); border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
     dialog.merge-confirm::backdrop { background: rgba(0,0,0,.4); }
@@ -965,6 +966,8 @@ enum WebPages {
             }
             let classes = [row.needsYou ? "you" : nil, row.priority == "low" || row.priority == "blocked" ? "dim" : nil].compactMap { $0 }.joined(separator: " ")
             let lanes = row.lanes.map { " · \(escape($0))" }.joined()
+            let shipping = row.mergeOffer.map(mergeButton)
+                ?? row.queueLabel.map { "<span class=\"pill queue\">\(escape($0))</span>" } ?? ""
             let disclosure = childCount == 0 ? "" : """
             <button type="button" class="disclosure" data-group="collapsed:\(escape(row.key))" aria-expanded="true" aria-label="\(childCount) items under #\(row.number)"></button>
             """
@@ -972,7 +975,7 @@ enum WebPages {
             <li id="\(anchor(row.key))" class="\(classes)" \(depth)><div class="emoji">\(escape(row.emoji))\(disclosure)</div><div class="main">\
             <a class="title\(row.priority == "high" ? " high" : "")" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num \(row.isIssue ? "issue" : "pr")">#\(row.number)</span>\(escape(row.title))</a>\
             <div class="meta">\(escape(row.repo))\(row.isIssue ? " · issue" : "")\(row.priority == "normal" ? "" : " · \(escape(row.priority))")\(lanes)</div></div>\
-            <div class="pillcell">\(row.mergeOffer.map(mergeButton) ?? "")\(row.queueLabel.map { "<span class=\"pill t-green\">\(escape($0))</span>" } ?? "")\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>\
+            <div class="pillcell">\(shipping)\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>\
             <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></li>
             """
         }.joined(separator: "\n")

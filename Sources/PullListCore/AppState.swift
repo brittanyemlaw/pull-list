@@ -495,26 +495,23 @@ public final class AppState {
         defer { merging.remove(offer.id) }
         let session = pendingAccount
         var failure: String?
+        var submitted = false
         do {
             let latest = try await recheck(offer.id, lanes)
             guard session == pendingAccount else { return Self.mergeChanged }
             if latest == offer, pullRequests.first(where: { $0.id == offer.id })?.mergeOffer == offer {
-                do {
-                    try await submit(offer, action)
-                } catch {
-                    guard session == pendingAccount else { return Self.mergeChanged }
-                    let original = error
-                    do {
-                        if try await !recorded(offer, action) { failure = original.localizedDescription }
-                    } catch {
-                        failure = "\(original.localizedDescription) \(error.localizedDescription)"
-                    }
-                    if let detail = failure {
-                        failure = "Couldn't confirm \(offer.key). Check GitHub before trying again. \(detail)"
-                    }
-                }
+                submitted = true
+                try await submit(offer, action)
             } else {
                 failure = Self.mergeChanged
+            }
+        } catch where submitted {
+            guard session == pendingAccount else { return Self.mergeChanged }
+            let message = "Couldn't confirm \(offer.key). Check GitHub before trying again. \(error.localizedDescription)"
+            do {
+                if try await !recorded(offer, action) { failure = message }
+            } catch {
+                failure = "\(message) \(error.localizedDescription)"
             }
         } catch {
             failure = "Couldn't recheck \(offer.key). Nothing submitted. \(error.localizedDescription)"
@@ -1931,7 +1928,7 @@ public final class AppState {
             pill: pill(for: pr), needsYou: current?.engage == true,
             lanes: pr.isIssue ? [] : visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } },
             mergeOffer: merging.contains(pr.id) ? nil : pr.mergeOffer,
-            queueLabel: pr.inMergeQueue ? pr.shipState.label : nil
+            queueLabel: pr.inMergeQueue ? (pr.shipState == .none || pr.shipState == .ready ? "queued" : pr.shipState.label) : nil
         )
     }
 

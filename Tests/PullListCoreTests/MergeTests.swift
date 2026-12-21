@@ -44,6 +44,8 @@ private func eligible(_ actions: [MergeAction] = [.squash], head: String? = "abc
     #expect(try options("WRITE", "MAINTAIN") == [.squash])
     #expect(try options("SQUASH", "REBASE") == [.merge, .squash])
     #expect(try options("WRITE", "READ") == nil)
+    #expect(try options("viewerPermission", "missing") == nil)
+    #expect(try options("mergeCommitAllowed", "missing") == nil)
     #expect(try options("OPEN", "CLOSED") == nil)
     #expect(try options("isMergeQueueEnabled", "missing") == nil)
     #expect(try options("mergeQueueEntry", "missing") == nil)
@@ -110,6 +112,13 @@ private func eligible(_ actions: [MergeAction] = [.squash], head: String? = "abc
     var retargeted = pr
     retargeted.baseRef = "main"
     var writes = 0
+    let failedRead = await state.merge(offer, action: .squash, recheck: { _, _ in
+        throw URLError(.timedOut)
+    }, submit: { _, _ in writes += 1 }, recorded: { _, _ in
+        Issue.record("No write to reconcile after a failed preflight")
+        return false
+    })
+    #expect(failedRead != nil)
     for latest in [nil, eligible(head: "new").mergeOffer, retargeted.mergeOffer,
                    eligible([.queue]).mergeOffer, eligible([.rebase]).mergeOffer] {
         let error = await state.merge(offer, action: .squash, recheck: { _, _ in latest },
