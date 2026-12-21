@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import PullListCore
 
@@ -23,15 +24,112 @@ import Testing
     #expect(try GitHubClient.CreatedIssue(data: assigned, repository: "team/project", login: "me").assignedToMe)
 }
 
+@MainActor
+func checkNewIssueSheet(state: AppState, repository: String, search: String? = nil,
+                        collapsed: Set<String> = []) async throws {
+    let board = NSHostingView(rootView: ContentView(state: state, collapsed: collapsed))
+    let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 420),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    parent.contentView = board
+    let host = NSHostingView(rootView: NewIssueSheet(state: state))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 400),
+                          styleMask: .borderless, backing: .buffered, defer: false)
+
+    func controls<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        if let control = view as? T { return [control] }
+        return view.subviews.flatMap { controls(type, in: $0) }
+    }
+    @MainActor func waitForLayout(_ ready: @MainActor () -> Bool) async throws {
+        for _ in 0..<100 {
+            parent.layoutIfNeeded()
+            window.layoutIfNeeded()
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(ready())
+    }
+
+    func replaceText(in field: NSTextField, with text: String, window: NSWindow) throws {
+        try #require(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        window.makeFirstResponder(nil)
+    }
+
+    if let search {
+        try await waitForLayout { controls(NSTableView.self, in: board).first?.numberOfRows == 2 }
+        let field = try #require(controls(NSTextField.self, in: board).first {
+            $0.placeholderString == "Search title or number"
+        })
+        try replaceText(in: field, with: search, window: parent)
+    }
+    try await waitForLayout { controls(NSTableView.self, in: board).first?.numberOfRows == 1 }
+
+    window.contentView = host
+    try await waitForLayout { !controls(NSPopUpButton.self, in: host).isEmpty }
+    let popup = try #require(controls(NSPopUpButton.self, in: host).first)
+    // SwiftUI populates the menu on click. End tracking without waiting for user input.
+    RunLoop.main.add(Timer(timeInterval: 0.2, repeats: false) { _ in
+        MainActor.assumeIsolated { popup.menu?.cancelTracking() }
+    }, forMode: .common)
+    popup.performClick(nil)
+    let menu = try #require(popup.menu)
+    let index = try #require(menu.items.firstIndex { $0.title == repository })
+    menu.performActionForItem(at: index)
+
+    let field = try #require(controls(NSTextField.self, in: host).first {
+        $0.placeholderString == "Repository (owner/repo)"
+    })
+    try await waitForLayout { field.stringValue == repository }
+    #expect(controls(NSTableView.self, in: board).first?.numberOfRows == 1)
+    try replaceText(in: field, with: "other/unlisted", window: window)
+
+    state.pullRequests = []
+    try await waitForLayout { controls(NSPopUpButton.self, in: host).isEmpty }
+    #expect(field.isDescendant(of: host))
+    #expect(field.stringValue == "other/unlisted")
+}
+
+@MainActor
+@Test func issueRepositorySuggestionsCountEachBoardItemOnce() {
+    let other = pull(repo: "team/alpha")
+    let state = AppState(previewItems: [
+        other, other,
+        pull(repo: "team/beta", number: 2),
+        pull(repo: "team/beta", number: 3),
+        pull(repo: "Team/Zebra", number: 4),
+        pull(repo: "team/zebra", number: 5, kind: .issue),
+        pull(repo: "TEAM/Zebra", number: 6, kind: .issue, relation: .subIssue),
+    ])
+    #expect(state.issueRepositorySuggestions == ["team/zebra", "team/beta", "team/alpha"])
+}
+
+@MainActor
+@Test func issueRepositorySuggestionsBreakTiesAlphabeticallyBeforeLimiting() {
+    let repos = (0...10).map { "team/repo-\($0)" }
+    let state = AppState(previewItems: repos.reversed().map { pull(repo: $0) })
+    #expect(state.issueRepositorySuggestions == Array(repos.sorted().prefix(10)))
+}
+
+@MainActor
+@Test func issueRepositorySuggestionsSkipInvalidRepositories() {
+    let state = AppState(previewItems: [])
+    #expect(state.issueRepositorySuggestions.isEmpty)
+    state.pullRequests = ["", "*", "owner", "owner/..", "owner/repo/issues"].map { pull(repo: $0) }
+    #expect(state.issueRepositorySuggestions.isEmpty)
+}
+
 private func pull(
+    repo: String = "team/project", number: Int = 7, kind: ItemKind = .pullRequest, relation: Relation = .assigned,
     checks: CheckState = .none, review: ReviewState = .none, mergeable: String? = "MERGEABLE",
     oid: String? = nil, fork: Bool? = false
 ) -> WorkItem {
     var item = WorkItem(
-        id: "pull", kind: .pullRequest, number: 7, title: "", repo: "team/project", url: "",
+        id: "\(repo)#\(number)", kind: kind, number: number, title: "", repo: repo, url: "",
         isDraft: false, updatedAt: .distantPast, checks: checks, review: review, copilot: .absent,
         lastFeedbackAt: nil, mergeable: mergeable, lanes: [:], queueState: nil, queuePosition: nil,
-        headOid: oid, checksDeferred: false, headCommittedAt: nil, copilotReviewedAt: nil, relations: [.assigned]
+        headOid: oid, checksDeferred: false, headCommittedAt: nil, copilotReviewedAt: nil, relations: [relation]
     )
     item.baseRef = "release/next"
     item.headRef = "topic"
