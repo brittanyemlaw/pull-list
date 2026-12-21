@@ -26,8 +26,9 @@ if [[ ! "$identity" =~ ^[0-9A-Fa-f]{40}$ ]]; then
   exit 1
 fi
 
-codesign --force --keychain "$keychain" --sign "$identity" --options runtime --timestamp "$app"
-codesign --verify --strict --verbose "$app"
+bash ../.github/scripts/enable-updates.sh "$app"
+bash ../.github/scripts/sign-app.sh "$app" --keychain "$keychain" --sign "$identity" --options runtime --timestamp
+codesign --verify --deep --strict --verbose "$app"
 ditto -c -k --keepParent "$app" "$RUNNER_TEMP/submission.zip"
 xcrun notarytool submit "$RUNNER_TEMP/submission.zip" --wait --timeout 20m \
   --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" \
