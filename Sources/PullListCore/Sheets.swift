@@ -30,7 +30,20 @@ struct NewIssueSheet: View {
                 }
             } else {
                 Text("New Issue").font(.title2.weight(.semibold))
-                TextField("Repository (owner/repo)", text: $repository)
+                HStack {
+                    TextField("Repository (owner/repo)", text: $repository)
+                    let suggestions = state.issueRepositorySuggestions
+                    if !suggestions.isEmpty {
+                        Menu("Suggestions") {
+                            ForEach(suggestions, id: \.self) { repo in
+                                Button(repo) { repository = repo }
+                            }
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help("Repositories with the most work on your board")
+                    }
+                }
                 TextField("Title", text: $title)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Description (optional)").foregroundStyle(.secondary)
