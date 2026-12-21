@@ -38,7 +38,9 @@ An accent bar marks rows that need you. The badge beside the PR number shows con
 | `approve workflows` | Review the pending workflow runs. This always requires a person. |
 | `draft` | Open the PR on GitHub and decide whether to mark it ready. |
 | `review required` | After asking someone for review, click to record that locally. This doesn't send a review request. New feedback clears the marker. |
-| `ready to ship` | Open the PR for a final check. Pull List doesn't merge it. |
+| `ready to ship` | Open the title on GitHub for a final check. If Pull List can confirm you have permission and the PR is eligible, the badge becomes **Merge**. |
+
+**Merge** asks you to confirm the PR and target branch. Choose **Add to merge queue** if the branch uses a queue. Otherwise, **Merge now** shows your GitHub merge method or lets you choose if that method isn't allowed. Pull List rechecks the PR before submitting. If it changed, check the refreshed board and confirm again. A failed queue request never falls back to a direct merge.
 
 Pull List checks branch protection and repository rules to identify required CI. If it can't identify required checks, it counts all checks except those in [check lanes](#check-lanes). `passing all required` means an optional check failed. When a repo doesn't require reviews or CI, Pull List looks for a clean merge state from GitHub before showing the PR as ready.
 
@@ -163,7 +165,7 @@ To use the board on another device, leave Pull List running on your Mac. In **Se
 
 The certificate is self-signed. Compare its SHA-256 fingerprint with the one in Settings before proceeding. Click **Pair a Device** on the Mac and enter the six-digit code in the browser. The code expires after five minutes or five attempts. Use **Revoke** in Settings to remove a device.
 
-Paired devices can take actions, including approving proposals and retrying jobs. The web view blocks free-text instructions to agents that run on the Mac or could fall back to it. It also blocks turning on Auto when an agent could run locally.
+Paired devices can merge PRs and add them to merge queues using your Mac's GitHub account, with the same confirmation as on the Mac. They can also approve proposals and retry jobs. The web view blocks free-text instructions to agents that run on the Mac or could fall back to it. It also blocks turning on Auto when an agent could run locally.
 
 ## Local data and privacy
 

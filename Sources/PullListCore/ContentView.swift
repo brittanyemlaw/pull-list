@@ -411,6 +411,7 @@ struct WorkItemRow: View {
     var childCount = 0
 
     @State private var showingPicker = false
+    @State private var pendingMerge: MergeOffer?
     @State private var hoveringTitle = false
     @State private var hoveringLane: String?
 
@@ -444,12 +445,33 @@ struct WorkItemRow: View {
                 .layoutPriority(1)
             }
             .buttonStyle(.plain)
+        } else if let offer = pr.mergeOffer {
+            Button { pendingMerge = offer } label: {
+                readyBadge(label: "Merge")
+            }
+            .buttonStyle(.plain)
+            .disabled(state.merging.contains(pr.id))
+            .confirmationDialog(pendingMerge?.prompt ?? "", isPresented: Binding(
+                get: { pendingMerge != nil },
+                set: { if !$0 { pendingMerge = nil } }
+            ), titleVisibility: .visible, presenting: pendingMerge) { confirmed in
+                ForEach(confirmed.actions, id: \.self) { action in
+                    Button(action.label) {
+                        Task {
+                            if let failure = await state.merge(confirmed, action: action) {
+                                state.errorMessage = failure
+                            }
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
         } else {
             readyBadge()
         }
     }
 
-    private func readyBadge() -> some View {
+    private func readyBadge(label: String? = nil) -> some View {
         let ship = pr.shipState
         let tint: Color = {
             switch ship {
@@ -464,7 +486,7 @@ struct WorkItemRow: View {
 
         return HStack(spacing: 4) {
             PillIcon(symbol: ship.symbol, size: 11)
-            Text(ship.label)
+            Text(label ?? ship.label)
         }
         .font(.system(size: 11, weight: .bold))
         .foregroundStyle(dark ? Color.black : Color.primary)
