@@ -63,7 +63,9 @@ struct ContentView: View {
             .fixedSize()
             .help("Sort By")
 
-            TextField("Search title or number", text: $search)
+            repositoryMenu
+
+            TextField("Search title or number", text: $search, prompt: Text("Title or number"))
                 .textFieldStyle(.roundedBorder)
                 .frame(minWidth: 120, maxWidth: 220)
                 .focused($searchFocused)
@@ -142,12 +144,35 @@ struct ContentView: View {
         .padding(12)
     }
 
+    private var repositoryMenu: some View {
+        let repositories = state.boardRepositories
+        let filtered = repositories.contains { !$0.visible }
+        return Menu {
+            Button("Show All") { state.showAllRepositories() }
+            Divider()
+            ForEach(repositories, id: \.name) { repo in
+                Toggle(isOn: Binding(get: { repo.visible }, set: { state.setRepository(repo.name, visible: $0) })) {
+                    Text(verbatim: Redactor.text(repo.name, state.redacted))
+                }
+            }
+            Divider()
+            Text("Hiding repositories doesn’t pause Auto.")
+        } label: {
+            Label(filtered ? "Repositories (filtered)" : "Repositories",
+                  systemImage: filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                .labelStyle(.iconOnly)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Filter repositories. Hiding repositories doesn’t pause Auto.")
+    }
+
     @ViewBuilder
     private var content: some View {
         if !state.signedIn {
             SignInView(state: state)
         } else if !state.pullRequests.isEmpty {
-            let rows = BoardRow.rows(state.sorted, collapsed: collapsed, search: searchTerm, annotations: state.annotations)
+            let rows = state.boardRows(collapsed: collapsed, search: searchTerm)
             let companionColumn = rows.contains { row in
                 guard case .item(let item, _) = row.content else { return false }
                 return state.pill(for: item)?.companion != nil
@@ -190,8 +215,16 @@ struct ContentView: View {
                     .onMove(perform: searchTerm.isEmpty ? { state.move(rows, from: $0, to: $1) } : nil)
                 }
                 .overlay {
-                    if rows.isEmpty, !searchTerm.isEmpty {
-                        ContentUnavailableView.search(text: searchTerm)
+                    if rows.isEmpty {
+                        if state.boardRepositories.allSatisfy({ !$0.visible }) {
+                            ContentUnavailableView {
+                                Label("All repositories hidden", systemImage: "line.3.horizontal.decrease.circle")
+                            } actions: {
+                                Button("Show All") { state.showAllRepositories() }
+                            }
+                        } else if !searchTerm.isEmpty {
+                            ContentUnavailableView.search(text: searchTerm)
+                        }
                     }
                 }
                 .listStyle(.inset)
