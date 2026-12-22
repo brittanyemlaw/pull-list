@@ -131,7 +131,7 @@ struct MacInterfaceTests {
     let assets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: assets) }
-    let html = WebPages.list(state.webRows(), autoOnAllowed: false)
+    let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false)
         .replacingOccurrences(of: "\"/logo.svg\"", with: "\"logo.svg\"")
         .replacingOccurrences(of: "\"/app.js\"", with: "\"app.js\"")
     let page = assets.appendingPathComponent("web.html")
@@ -155,6 +155,16 @@ struct MacInterfaceTests {
         let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         try png.write(to: directory.appendingPathComponent("web-\(width).png"))
+        let submission = try await web.evaluateJavaScript("""
+        (() => {
+          document.querySelector('.repos summary').click();
+          const button = document.querySelector('.repos[open] button[aria-pressed=true]');
+          if (!button || button.getBoundingClientRect().right > innerWidth) return null;
+          return new URLSearchParams(new FormData(button.form)).toString();
+        })()
+        """)
+        let fields = WebPages.form(try #require(submission as? String))
+        #expect(fields == ["repo": "sample/atlas", "visible": "0"])
     }
 }
 

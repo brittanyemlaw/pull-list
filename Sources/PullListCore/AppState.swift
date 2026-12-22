@@ -16,6 +16,10 @@ public final class AppState {
     // Keep unverified reports across relaunches, but never carry them into another sign-in.
     private var pendingAccount = "pending:\(UUID())"
     private let rolloutDefaults: UserDefaults?
+    private let boardDefaults: UserDefaults?
+    private var hiddenRepositories: Set<String> {
+        didSet { boardDefaults?.set(hiddenRepositories.sorted(), forKey: "hiddenRepositories") }
+    }
     var sortMode: SortMode = .custom {
         didSet { UserDefaults.standard.set(sortMode.rawValue, forKey: "sortMode") }
     }
@@ -43,6 +47,7 @@ public final class AppState {
     var rerunningChecks: Set<String> = []
     var signedIn: Bool {
         didSet {
+            if !signedIn { showAllRepositories() }
             isLoading = false
             rolloutAccount = nil
             pendingAccount = "pending:\(UUID())"
@@ -79,7 +84,7 @@ public final class AppState {
     private let cacheURL: URL
     private let lanesURL: URL
 
-    init(previewItems: [WorkItem]? = nil, previewDefaults: UserDefaults = .standard) {
+    init(previewItems: [WorkItem]? = nil, previewDefaults: UserDefaults? = nil) {
         let base = previewItems == nil ? Storage.directory
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         isPreview = previewItems != nil
@@ -89,12 +94,15 @@ public final class AppState {
         cacheURL = base.appendingPathComponent("pull-requests.json")
         lanesURL = base.appendingPathComponent("lanes.json")
         rolloutDefaults = previewItems == nil ? .standard : nil
+        let defaults = previewItems == nil ? UserDefaults.standard : previewDefaults
+        boardDefaults = defaults
+        hiddenRepositories = Set(defaults?.stringArray(forKey: "hiddenRepositories") ?? [])
 
         if let previewItems {
             rolloutAccount = "preview"
             signedIn = true
             workflow = WorkflowPreferences()
-            codespaces = CodespacePools(defaults: previewDefaults, loadSaved: false)
+            codespaces = CodespacePools(defaults: previewDefaults ?? .standard, loadSaved: false)
             pullRequests = previewItems
             return
         }
@@ -200,6 +208,32 @@ public final class AppState {
         updated.insert(emoji, at: 0)
         recentEmoji = Array(updated.prefix(20))
         UserDefaults.standard.set(recentEmoji, forKey: "recentEmoji")
+    }
+
+    var boardRepositories: [BoardRepository] {
+        var seen = Set<String>()
+        return pullRequests.compactMap { item -> BoardRepository? in
+            let key = item.repo.lowercased()
+            guard seen.insert(key).inserted else { return nil }
+            return BoardRepository(name: item.repo, visible: !hiddenRepositories.contains(key))
+        }.sorted { $0.name.caseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    @discardableResult
+    func setRepository(_ name: String, visible: Bool) -> Bool {
+        let key = name.lowercased()
+        guard pullRequests.contains(where: { $0.repo.lowercased() == key }) else { return false }
+        if visible { hiddenRepositories.remove(key) } else { hiddenRepositories.insert(key) }
+        return true
+    }
+
+    func showAllRepositories() {
+        hiddenRepositories.removeAll()
+    }
+
+    func boardRows(collapsed: Set<String> = [], search: String = "") -> [BoardRow] {
+        let visible = sorted.filter { !hiddenRepositories.contains($0.repo.lowercased()) }
+        return BoardRow.rows(visible, collapsed: collapsed, search: search, annotations: annotations)
     }
 
     var sorted: [WorkItem] {
@@ -1870,7 +1904,17 @@ public final class AppState {
     }
 
     func webRows() -> [BoardEntry<WebRow>] {
-        BoardRow.rows(sorted, annotations: annotations).map { $0.map(webRow) }
+        boardRows().map { $0.map(webRow) }
+    }
+
+    func filterFromWeb(_ fields: [String: String]) -> Bool {
+        if fields == ["show": "all"] {
+            showAllRepositories()
+            return true
+        }
+        guard fields.count == 2, let repo = fields["repo"], let visible = fields["visible"],
+              visible == "0" || visible == "1" else { return false }
+        return setRepository(repo, visible: visible == "1")
     }
 
     func webRow(_ pr: WorkItem) -> WebRow {
