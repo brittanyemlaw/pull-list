@@ -41,6 +41,7 @@ struct AgentPromptTests {
             #expect(fix.contains("current_gate"))
             #expect(fix.contains("featureFlags"))
             #expect(fix.contains("Inspect \(pr.url)"))
+            #expect(!fix.contains("GitHub's stack metadata"))
         }
     }
 
@@ -170,6 +171,26 @@ struct AgentPromptTests {
         let issues = try #require(AgentPrompt.parse(reply))
         #expect(issues.map(\.status) == [.complete])
         #expect(AgentPrompt.parseResolve(reply) == [url])
+    }
+
+    @Test func fixesInvestigateStackConflictsBeforeReportingSuccess() throws {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let pr = pullRequest("team/tool", base: "release/2", head: "fix/output")
+        for kind in [AgentKind.autofix, .fixhelp] {
+            let prompt = AgentPrompt.render(for: pr, kind: kind, defaults: defaults)
+            #expect(prompt.contains("don't stop at a clean local merge against release/2"))
+            #expect(prompt.contains("GitHub's stack metadata"))
+            #expect(prompt.contains("parent's head branch and repository"))
+            #expect(prompt.contains("bottom up"))
+            #expect(prompt.contains("replay each PR's own commits onto the result of the previous replay"))
+            #expect(prompt.contains("normal push to fix/output"))
+            #expect(prompt.contains("Never force-push, even with --force-with-lease"))
+            #expect(prompt.contains("Don't push to another PR's branch"))
+            #expect(prompt.contains("add merge commits to a native stack"))
+            #expect(prompt.contains("server-side stack rewrite"))
+            #expect(prompt.contains("confirm the original conflict cleared"))
+            #expect(prompt.contains("return a \"human input\" finding naming the affected PR"))
+        }
     }
 
     @Test func fixesIncludeAllTriggersAndRespectApprovalRounds() throws {
