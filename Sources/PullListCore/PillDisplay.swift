@@ -17,8 +17,6 @@ struct PillDisplay: Sendable, Equatable {
     var perform: Step.Action? = nil
     var opensPR = false
     var opens: DetailSheet? = nil
-    /// Secondary one-tap actions shown beside the pill.
-    var extras: [PillDisplay] = []
     /// What kind of running work this pill shows, if any.
     var work: Work? = nil
     /// Running work shown as a second, compact pill alongside this one.
@@ -30,6 +28,10 @@ struct PillDisplay: Sendable, Equatable {
     static func blockedAgent(_ run: AgentRun) -> PillDisplay {
         PillDisplay(symbol: "pause.circle", text: "\(run.kind == .fixhelp ? "Fixhelp" : "Autofix"): blocked",
                     tint: .gray, trailing: "arrow.up.forward.app", opens: .agent)
+    }
+
+    func webAction(_ value: String) -> Step.Action? {
+        perform?.rawValue == value ? perform : nil
     }
 
     static func rollout(batched: Bool) -> PillDisplay {
@@ -173,7 +175,7 @@ extension AppState {
         }
     }
 
-    private func reviewPill(_ pr: WorkItem, step: Step?) -> PillDisplay {
+    func reviewPill(_ pr: WorkItem, step: Step?) -> PillDisplay {
         switch step?.id {
         case "test-codespace"?: return PillDisplay(symbol: "shippingbox", text: "test in codespace", tint: .teal, dashed: true, trailing: "play.fill", perform: .testCodespace)
         case "test-queued"?: return PillDisplay(symbol: "hourglass", text: "test queued", tint: .teal, opens: .test, work: .test)
@@ -185,11 +187,7 @@ extension AppState {
             let text = test?.status == .failed ? "test failed" : "test: \(test?.problems?.count ?? 0) problems"
             return PillDisplay(symbol: "xmark.octagon", text: text, tint: .red, dashed: true, trailing: step?.action == .fixTest ? "play.fill" : nil, perform: step?.action == .fixTest ? .fixTest : nil, opens: .test)
         case "test-blocked"?, "test-interrupted"?:
-            var extras = [PillDisplay(symbol: "minus.circle", text: "skip", tint: .gray, dashed: true, perform: .skipTest)]
-            if agentRuns[pr.key]?.isActive != true, canRunAgent(pr) {
-                extras.insert(PillDisplay(symbol: "wand.and.stars", text: "autofix", tint: .purple, dashed: true, trailing: "play.fill", perform: .fixTest), at: 0)
-            }
-            return PillDisplay(symbol: "exclamationmark.triangle", text: "test blocked", tint: .purple, dashed: true, trailing: "arrow.clockwise", perform: .testCodespace, opens: .test, extras: extras)
+            return PillDisplay(symbol: "exclamationmark.triangle", text: "test blocked", tint: .purple, dashed: true, trailing: "arrow.clockwise", opens: .test)
         default: break
         }
         if step?.action == .autofix {

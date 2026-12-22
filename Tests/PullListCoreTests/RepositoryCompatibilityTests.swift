@@ -60,7 +60,7 @@ func checkNewIssueSheet(state: AppState, repository: String, search: String? = n
     if let search {
         try await waitForLayout { controls(NSTableView.self, in: board).first?.numberOfRows == 2 }
         let field = try #require(controls(NSTextField.self, in: board).first {
-            $0.placeholderString == "Search title or number"
+            $0.placeholderString == "Title or number"
         })
         try replaceText(in: field, with: search, window: parent)
     }
