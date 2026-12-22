@@ -635,7 +635,7 @@ enum WebPages {
     }
 
     static func pillCell(_ pill: PillDisplay, key: String, url: String) -> String {
-        ([pill] + pill.extras).map { pillHTML($0, key: key, url: url) }.joined()
+        pillHTML(pill, key: key, url: url)
             + (pill.companion.map { pillHTML($0, key: key, url: url).replacingOccurrences(of: "class=\"pill ", with: "class=\"pill companion ") } ?? "")
     }
 
