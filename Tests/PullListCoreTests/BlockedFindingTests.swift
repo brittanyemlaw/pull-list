@@ -48,7 +48,7 @@ struct BlockedFindingTests {
         let sheet = try #require(pill.opens)
         restored.present(sheet, for: pr)
         #expect(restored.sheet?.kind == .agent)
-        let list = WebPages.list(restored.webRows(), autoOnAllowed: false)
+        let list = WebPages.list(restored.webRows(), repositories: restored.boardRepositories, autoOnAllowed: false)
         #expect(list.contains("&amp;pane=agent"))
         let detail = WebPages.detail(try #require(restored.webItem(key: pr.key, pane: sheet)))
         #expect(detail.contains("Wait for the API."))
