@@ -205,14 +205,16 @@ struct RolloutTests {
         let rows = try #require(state.rolloutRows)
         #expect(rows.map(\.id) == [issue, "team/app#3"])
         #expect(rows.first?.shared == ["gate"])
-        let page = WebPages.list([], rollout: rows, showingRollout: true)
+        let page = WebPages.list([], repositories: state.boardRepositories, rollout: rows, showingRollout: true)
+        #expect(!page.contains("/repositories"))
+        #expect(!page.contains("All repositories hidden"))
         #expect(page.contains("&lt;other&gt;"))
         #expect(page.components(separatedBy: "<strong>Shared</strong>").count == 3)
         #expect(page.contains("https://github.com/team/app/issues/1"))
         #expect(page.contains("unbatchForRollout"))
         state.workflow.rolloutBatching = false
         #expect(state.rolloutRows == nil)
-        #expect(!WebPages.list([], rollout: state.rolloutRows, showingRollout: true).contains(">Rollout</a>"))
+        #expect(!WebPages.list([], repositories: [], rollout: state.rolloutRows, showingRollout: true).contains(">Rollout</a>"))
         #expect(!state.unbatch(issue, account: "preview"))
         state.workflow.rolloutBatching = true
         state.rolloutAccount = "other"
@@ -288,9 +290,9 @@ struct RolloutTests {
         await state.refreshBatch { _ in throw URLError(.timedOut) }?.value
         #expect(state.rolloutRows?.map(\.title) == rows.map(\.title))
         #expect(state.verifiedBatch.isEmpty)
-        #expect(WebPages.list([], rollout: state.rolloutRows, showingRollout: true).contains("Couldn't verify issue"))
+        #expect(WebPages.list([], repositories: [], rollout: state.rolloutRows, showingRollout: true).contains("Couldn't verify issue"))
         await state.refreshBatch { _ in .closed }?.value
-        #expect(WebPages.list([], rollout: state.rolloutRows, showingRollout: true).contains("No issues batched"))
+        #expect(WebPages.list([], repositories: [], rollout: state.rolloutRows, showingRollout: true).contains("No issues batched"))
         #expect(state.annotations["team/app#9"]?.rollouts["preview"]?.flags == [])
     }
 
