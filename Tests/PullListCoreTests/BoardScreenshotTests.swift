@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import Vision
 import WebKit
 @testable import PullListCore
 
@@ -112,6 +113,9 @@ struct MacInterfaceTests {
     let directory = URL(fileURLWithPath: path, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     _ = NSApplication.shared
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
     let state = AppState(previewItems: [
         item(40, "Make offline maps available on the trail", .none, .none, issue: true),
         item(41, "Keep downloaded regions when the cache fills up", .failure, .none, parent: "40", draft: true),
@@ -119,11 +123,124 @@ struct MacInterfaceTests {
         item(43, "Filter saved routes by difficulty", .pending, .reviewRequired),
         item(44, "Use metric distances in route summaries", .success, .reviewRequired),
         item(45, "Add a keyboard shortcut to recenter the map", .success, .none, draft: true),
-    ])
+    ], previewDefaults: defaults)
 
     try await captureWebBoard(state, in: directory)
     try await captureMacBoard(state, in: directory)
     try captureCodespaceSettings(in: directory)
+    let pool = CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: "*")),
+                             source: .repository("sample/dev"), tests: true, agents: true, reservation: .automatic)
+    state.codespaces.save([pool])
+    await state.codespaces.refresh(for: state, force: true, inventory: { _ in
+        [.init(name: "agents", displayName: "Agents", repository: "sample/dev", state: "Available", lastUsedAt: nil),
+         .init(name: "tests", displayName: "Tests", repository: "sample/dev", state: "Shutdown", lastUsedAt: nil)]
+    }, disk: { _ in 8 * 1024 * 1024 })
+    try await captureMacBoard(state, in: directory, prefix: "board-low")
+}
+
+@MainActor private func tooltipText(in view: NSView) throws -> [String] {
+    // AppKit draws the tooltip directly rather than exposing text fields.
+    let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 3,
+                                              pixelsHigh: Int(view.bounds.height) * 3, bitsPerSample: 8,
+                                              samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                              colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    bitmap.size = view.bounds.size
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    let request = VNRecognizeTextRequest()
+    request.usesLanguageCorrection = false
+    try VNImageRequestHandler(cgImage: #require(bitmap.cgImage)).perform([request])
+    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ||
+               ProcessInfo.processInfo.environment["PULL_LIST_HOVER"] == "1"))
+func agentDiskTooltip() async {
+    // AppKit owns the event loop. A normal exit before the tooltip appears isn't a pass.
+    await #expect(processExitsWith: .exitCode(42)) {
+        try await showDiskTooltip()
+    }
+}
+
+@MainActor private func showDiskTooltip() async throws {
+    _ = NSApplication.shared
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let state = AppState(previewItems: [item(1, "Test board", .none, .none)], previewDefaults: defaults)
+    let names = ["alpha", "beta", "offline", "failed"]
+    let pools = try names.map { name in
+        CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: name)),
+                      source: .repository("sample/dev"), tests: false, agents: true, reservation: .dedicated(name))
+    }
+    state.codespaces.save(pools)
+    await state.codespaces.refresh(for: state, force: true, inventory: { _ in
+        names.map { name in
+            .init(name: name, displayName: name, repository: "sample/dev",
+                  state: name == "offline" ? "Shutdown" : "Available", lastUsedAt: nil)
+        }
+    }, disk: { name in
+        name == "failed" ? nil : (name == "alpha" ? 8 : 18) * 1024 * 1024
+    })
+
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 610, height: 565),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    defer { window.orderOut(nil) }
+    let host = NSHostingView(rootView: ContentView(state: state))
+    window.contentView = host
+    window.setContentSize(NSSize(width: 610, height: 565))
+    window.center()
+    window.acceptsMouseMovedEvents = true
+    NSApp.setActivationPolicy(.accessory)
+    window.orderFrontRegardless()
+    window.layoutIfNeeded()
+    for _ in 0..<100 {
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(20))
+        if table(in: host)?.numberOfRows == 1 { break }
+    }
+    try #require(table(in: host)?.numberOfRows == 1)
+    try runHover(window: window, host: host)
+}
+
+@MainActor private func runHover(window: NSWindow, host: NSView) throws {
+    let original = try #require(CGEvent(source: nil)?.location)
+    let screenHeight = try #require(NSScreen.screens.first).frame.maxY
+    // With no test pool the warning is centered on the narrow board's second row.
+    let point = NSPoint(x: host.bounds.midX, y: host.bounds.height - 56)
+    let target = window.convertPoint(toScreen: point)
+    Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { _ in
+        MainActor.assumeIsolated {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+    Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { _ in
+        MainActor.assumeIsolated {
+            CGWarpMouseCursorPosition(CGPoint(x: target.x, y: screenHeight - target.y))
+            if let move = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                                             timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: window.windowNumber, context: nil,
+                                             eventNumber: 0, clickCount: 0, pressure: 0) {
+                NSApp.postEvent(move, atStart: false)
+            }
+        }
+    }
+    Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { _ in
+        MainActor.assumeIsolated {
+            CGWarpMouseCursorPosition(original)
+            do {
+                let panel = try #require(NSApp.windows.first { $0 !== window && $0.isVisible }?.contentView)
+                let lines = try tooltipText(in: panel)
+                let expected = ["alpha: 8 GiB free", "beta: 18 GiB free", "failed: Check failed", "offline: Stopped"]
+                if expected.allSatisfy(lines.contains) { exit(42) }
+                Issue.record("Unexpected disk tooltip: \(lines)")
+            } catch {
+                Issue.record(error)
+            }
+            exit(1)
+        }
+    }
+    NSApp.run()
 }
 
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL) async throws {
@@ -158,7 +275,7 @@ struct MacInterfaceTests {
     }
 }
 
-@MainActor private func captureMacBoard(_ state: AppState, in directory: URL) async throws {
+@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, prefix: String = "board") async throws {
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
             let frame = NSRect(x: 0, y: 0, width: width, height: height)
@@ -169,7 +286,7 @@ struct MacInterfaceTests {
             window.setContentSize(frame.size)
 
             try await waitForRows(state.pullRequests.count, in: host, window: window)
-            try capture(host, in: window, to: directory.appendingPathComponent("board-\(size)-\(theme).png"))
+            try capture(host, in: window, to: directory.appendingPathComponent("\(prefix)-\(size)-\(theme).png"))
         }
     }
 }

@@ -124,6 +124,10 @@ struct CodespaceRouting {
 
     var busy: Set<String> { busyTests.union(busyAgents) }
 
+    var runningReservations: Set<String> {
+        Set(reservations.values).intersection(list.filter(\.available).map(\.name))
+    }
+
     func agent(in pool: CodespacePool, pinned: String?) throws -> CLIRunner.Codespace {
         guard pool.enabled, pool.agents else { throw CLIRunner.Failure(message: "Enable agents in Settings > Codespaces.") }
         guard let reserved = reservations[pool.id], let selected = list.first(where: { $0.name == reserved }) else {
