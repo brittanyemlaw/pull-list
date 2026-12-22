@@ -352,13 +352,16 @@ final class WebServer {
             guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
                 return redirect("/pair")
             }
-            let (rows, auto, pool, autoOnAllowed) = await MainActor.run { (AppState.shared.webRows(), AppState.shared.autoMode, AppState.shared.codespaceUsage, AppState.shared.webCanTurnAutoOn) }
+            let (rows, repositories, auto, pool, autoOnAllowed) = await MainActor.run {
+                let state = AppState.shared
+                return (state.webRows(), state.boardRepositories, state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn)
+            }
             let error = await MainActor.run { AppState.shared.errorMessage }
             let refused = request.uri.queryParameters["refused"].map(String.init)
             let notice: String? = refused == "auto" ? AppState.autoOnRefusal
                 : refused != nil ? AppState.macTextRefusal
                 : request.uri.queryParameters["stale"] != nil ? "That had already changed, so nothing was done. Here's the current list." : error
-            return html(WebPages.list(rows, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice))
+            return html(WebPages.list(rows, repositories: repositories, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice))
         }
         router.get("/pair") { _, _ -> Response in
             html(WebPages.pair(error: nil))
@@ -435,6 +438,13 @@ final class WebServer {
             WebServer.log("menu \(command) on \(key): \(next.map { $0.hasPrefix("/?refused") ? "refused" : "done" } ?? "stale")")
             return redirect(next ?? "/?stale=1")
         }
+        router.post("/repositories") { request, _ -> Response in
+            if let refusal = await refuse(request) { return refusal }
+            let body = try await request.body.collect(upTo: 1024)
+            let fields = WebPages.form(String(buffer: body))
+            let applied = await MainActor.run { AppState.shared.filterFromWeb(fields) }
+            return redirect(applied ? "/" : "/?stale=1")
+        }
         router.post("/auto") { request, _ -> Response in
             if let refusal = await refuse(request) { return refusal }
             let body = try await request.body.collect(upTo: 256)
@@ -505,6 +515,16 @@ enum WebPages {
     h1 { display: flex; align-items: center; margin: 0; font-size: 17px; font-weight: 600; white-space: nowrap; }
     h1 .logo { width: 20px; height: 20px; margin-right: 7px; }
     header form { margin: 0; }
+    header.board-header { flex-wrap: wrap; gap: 6px 10px; }
+    .repos { margin-left: auto; font-size: 14px; }
+    .repos summary { cursor: pointer; padding: 12px 4px; font-weight: 600; }
+    .repos.filtered summary { text-decoration: underline; text-underline-offset: 4px; }
+    .repos > div { position: absolute; top: 100%; right: 8px; width: min(340px, 95%); max-height: 65dvh; overflow: auto; overscroll-behavior: contain; background: Canvas; border: 1px solid var(--line); border-radius: 10px; padding: 8px; box-shadow: 0 4px 16px #0002; }
+    .repos button { display: block; width: 100%; text-align: left; min-height: 44px; overflow-wrap: anywhere; background: transparent; color: inherit; border: 0; }
+    .repos button[aria-pressed]::before { content: ""; display: inline-block; width: 20px; }
+    .repos button[aria-pressed=true]::before { content: "✓"; }
+    .repos p { margin: 6px 12px; }
+    .board-empty { text-align: center; }
     header span.auto { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line); font-size: 14px; font-weight: 600; opacity: .6; }
     .item p.note { font-size: 14px; opacity: .7; font-style: italic; }
     header .pool { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; opacity: .7; white-space: nowrap; }
@@ -659,7 +679,7 @@ enum WebPages {
     }
 
     static func pillCell(_ pill: PillDisplay, key: String, url: String) -> String {
-        ([pill] + pill.extras).map { pillHTML($0, key: key, url: url) }.joined()
+        pillHTML(pill, key: key, url: url)
             + (pill.companion.map { pillHTML($0, key: key, url: url).replacingOccurrences(of: "class=\"pill ", with: "class=\"pill companion ") } ?? "")
     }
 
@@ -778,7 +798,7 @@ enum WebPages {
         let start = null, pull = 0;
         const limit = 70;
         const bar = () => document.getElementById('ptr');
-        addEventListener('touchstart', e => { if (scrollY <= 0 && !top()) start = e.touches[0].clientY; }, { passive: true });
+        addEventListener('touchstart', e => { if (scrollY <= 0 && !top() && !e.target.closest('.repos')) start = e.touches[0].clientY; }, { passive: true });
         addEventListener('touchmove', e => {
           if (start === null) return;
           pull = Math.max(0, e.touches[0].clientY - start);
@@ -950,7 +970,28 @@ enum WebPages {
         return "<span class=\"pool\(pool.inUse == pool.total ? " full" : "")\" aria-label=\"\(label)\">\(Octicons.svg(for: "shippingbox"))\(pool.inUse)/\(pool.total)\(queued)</span>"
     }
 
-    static func list(_ rows: [BoardEntry<WebRow>], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil) -> String {
+    private static let showAll = """
+    <form class="act" method="post" action="/repositories"><input type="hidden" name="show" value="all"><button>Show All</button></form>
+    """
+
+    private static func repositoryMenu(_ repositories: [BoardRepository]) -> String {
+        let filtered = repositories.contains { !$0.visible }
+        let options = repositories.map { repo in
+            """
+            <form method="post" action="/repositories">
+            <input type="hidden" name="repo" value="\(escape(repo.name))">
+            <input type="hidden" name="visible" value="\(repo.visible ? "0" : "1")">
+            <button aria-pressed="\(repo.visible)">\(escape(repo.name))</button></form>
+            """
+        }.joined()
+        return """
+        <details class="repos\(filtered ? " filtered" : "")"><summary>\(filtered ? "Repos (filtered)" : "Repos")</summary>
+        <div><p>Hiding repositories doesn’t pause Auto.</p>\(showAll)\(options)</div></details>
+        """
+    }
+
+    static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil) -> String {
+        let empty = repositories.isEmpty ? "<p>Nothing open</p>" : "<p>All repositories hidden</p>\(showAll)"
         let items = rows.map { entry -> String in
             let depth = "data-depth=\"\(entry.depth)\" style=\"--depth:\(entry.depth)\""
             let row: WebRow
@@ -982,9 +1023,11 @@ enum WebPages {
         }.joined(separator: "\n")
         return """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="\(AppState.boardRefreshSeconds)"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title>\(style)</head><body>
-        <header><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(autoControl(auto: auto, onAllowed: autoOnAllowed))\(poolHTML(pool))</header>
+        <header class="board-header"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(autoControl(auto: auto, onAllowed: autoOnAllowed))\(poolHTML(pool))\(repositoryMenu(repositories))</header>
         <div id="ptr" aria-live="polite"></div>
-        \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main><ul class="board">\(items)</ul></main><script src="/app.js"></script></body></html>
+        \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main>
+        \(rows.isEmpty ? "<div class=\"board-empty\">\(empty)</div>" : "")
+        <ul class="board">\(items)</ul></main><script src="/app.js"></script></body></html>
         """
     }
 }
