@@ -552,6 +552,9 @@ enum WebPages {
     .t-red { --c: #e5534b; } .t-orange { --c: #e0823d; } .t-yellow { --c: #c69026; } .t-green { --c: #3fb950; }
     .t-mint { --c: #2fbf9a; } .t-cyan { --c: #39c5cf; } .t-teal { --c: #20a7a0; } .t-blue { --c: #4493f8; }
     .t-indigo { --c: #6e6ee8; } .t-purple { --c: #a371f7; } .t-gray { --c: #8b949e; }
+    @media (prefers-color-scheme: light) {
+      a.pill.t-gray { color: #57606a; }
+    }
     @container (min-width: 560px) {
       li { grid-template-columns: 34px minmax(0, 1fr) auto 36px; grid-template-areas: "emoji main pill more"; align-items: center; }
       .title { -webkit-line-clamp: 1; }
