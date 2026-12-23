@@ -247,11 +247,13 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
     }, reply: { _ in
         #expect(state.pill(for: issue)?.text == "fetching report")
         #expect(state.workingPills(for: issue).first?.text == "fetching report")
+        #expect(state.buildTaskURL(for: queued)?.absoluteString == reportURL)
         #expect(state.agentRuns[issue.key] == queued)
         return "https://github.com/team/api/pull/2"
     })
     #expect(state.agentRuns[issue.key]?.buildTaskID == nil)
     #expect(state.buildInProgress(queued).text == "build queued")
+    #expect(state.buildTaskURL(for: queued)?.absoluteString == url)
 }
 
 @Test @MainActor func queuedAgentsWaitUntilExecutionStarts() async throws {

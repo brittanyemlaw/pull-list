@@ -156,7 +156,7 @@ struct PillDisplay: Sendable, Equatable {
 extension AppState {
     func buildInProgress(_ run: AgentRun) -> PillDisplay {
         if boardColorScheme == .interactionBased, let id = run.buildTaskID,
-           let state = pendingBuildReports[id] ?? run.buildTaskState,
+           let state = pendingBuildReports[id]?.state ?? run.buildTaskState,
            state == "queued" || (run.path == .build && AgentClient.terminal.contains(state)) {
             let queued = run.path == .adr ? "ADR queued" : "build queued"
             return PillDisplay(symbol: run.path.runningSymbol, text: state == "queued" ? queued : "fetching report",

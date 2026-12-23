@@ -55,7 +55,7 @@ public final class AppState {
         }
     }
     var agentRuns: [String: AgentRun] = [:]
-    private(set) var pendingBuildReports: [String: String] = [:]
+    private(set) var pendingBuildReports: [String: AgentClient.AgentTask] = [:]
     var codespaceTests: [String: CodespaceTest] = [:]
     var chats: [String: ChatThread] = [:]
     var sheet: SheetRequest?
@@ -786,8 +786,13 @@ public final class AppState {
         }
     }
 
+    func buildTaskURL(for run: AgentRun) -> URL? {
+        let link = run.buildTaskID.flatMap { pendingBuildReports[$0]?.html_url } ?? run.buildTaskURL
+        return link.flatMap { URL(string: $0) }
+    }
+
     func openBuildTask(_ pr: WorkItem) {
-        guard let link = agentRuns[pr.key]?.buildTaskURL, let url = URL(string: link) else { return }
+        guard let run = agentRuns[pr.key], let url = buildTaskURL(for: run) else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -797,7 +802,7 @@ public final class AppState {
             forgetBuild(pr)
             return
         }
-        if let link = run.buildTaskURL, let url = URL(string: link) {
+        if let url = buildTaskURL(for: run) {
             NSWorkspace.shared.open(url)
         } else if run.buildInApp == true, let url = URL(string: "ghapp://") {
             NSWorkspace.shared.open(url)
@@ -1621,7 +1626,7 @@ public final class AppState {
                 return
             }
             pendingReport = result
-            pendingBuildReports[id] = result.state
+            pendingBuildReports[id] = result
             defer { if session == pendingAccount { pendingBuildReports[id] = nil } }
             let message = try await reply(buildSession.id)
             guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }

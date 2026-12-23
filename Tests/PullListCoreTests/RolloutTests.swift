@@ -144,8 +144,10 @@ struct RolloutTests {
             .init(id: id, html_url: "https://github.com/task", state: "completed",
                   sessions: [.init(id: "session", state: "completed", created_at: nil)])
         }, reply: { _ in
+            #expect(state.buildTaskURL(for: replacement)?.absoluteString == "https://github.com/task")
             state.signedIn = false
             state.signedIn = true
+            #expect(state.buildTaskURL(for: replacement) == nil)
             throw URLError(.notConnectedToInternet)
         })
         #expect(state.signedIn)

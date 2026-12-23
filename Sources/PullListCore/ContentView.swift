@@ -1122,6 +1122,7 @@ struct WorkItemRow: View {
     private func buildChip(_ run: AgentRun) -> some View {
         let path = run.path
         let progress = state.buildInProgress(run)
+        let hasTaskURL = state.buildTaskURL(for: run) != nil
         let tint: Color = scheme == .classic && overdue(run.buildStartedAt) ? .gray : progress.tint.color
         Group {
             if run.buildError != nil {
@@ -1132,7 +1133,7 @@ struct WorkItemRow: View {
                 Button { state.openBuildTask(pr) } label: {
                     StatusChip(symbol: "checkmark.circle.fill", text: "ADR opened", tint: scheme.ready.color, width: ChipMetrics.plan, trailing: "arrow.up.forward.app")
                 }
-            } else if run.buildTaskURL != nil {
+            } else if hasTaskURL {
                 Button { state.openBuildTask(pr) } label: {
                     StatusChip(symbol: progress.symbol, text: progress.text + staleSuffix(since: run.buildStartedAt), tint: tint, width: ChipMetrics.plan, trailing: "arrow.up.forward.app")
                 }
@@ -1148,7 +1149,7 @@ struct WorkItemRow: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            if run.buildTaskURL != nil {
+            if hasTaskURL {
                 Button("Open Build Task") { state.openBuildTask(pr) }
             }
             if run.buildStartedAt != nil, run.buildError == nil {
