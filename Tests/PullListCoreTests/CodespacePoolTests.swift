@@ -12,7 +12,21 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
     CLIRunner.Codespace(name: name, displayName: name, repository: repo, state: state, lastUsedAt: nil)
 }
 
-@Test func readinessTimeoutStopsOnlyCodespacesStartedForTests() {
+@Test func cancelledStartupDoesNotStartAStoppedCodespace() async {
+    let startup = Task {
+        try await CodespaceRunner.ensureStarted(space("dev", state: "Shutdown")) { command, _ in
+            if command.contains("/start") {
+                Issue.record("Started a Codespace after cancellation")
+                return nil
+            }
+            withUnsafeCurrentTask { $0?.cancel() }
+            return Data("Shutdown".utf8)
+        }
+    }
+    await #expect(throws: CancellationError.self) { try await startup.value }
+}
+
+@Test func readinessTimeoutStopsOnlyCodespacesStartedForTests() async {
     let post = "gh api -X POST user/codespaces/dev"
     for (state, forTests, expected) in [
         ("Shutdown", true, ["\(post)/start", "\(post)/stop"]),
@@ -20,8 +34,8 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
         ("Shutdown", false, ["\(post)/start"])
     ] {
         var requests: [String] = []
-        #expect(throws: CLIRunner.Failure.self) {
-            try CodespaceRunner.ensureStarted(space("dev", state: state), forTests: forTests, readinessTimeout: 0) { command, _ in
+        await #expect(throws: CLIRunner.Failure.self) {
+            try await CodespaceRunner.ensureStarted(space("dev", state: state), forTests: forTests, readinessTimeout: 0) { command, _ in
                 if command.hasSuffix("--jq .state") { return Data(state.utf8) }
                 requests.append(command)
                 return Data()
@@ -40,6 +54,22 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
     let listed = try CLIRunner.codespaces(for: [disabled]) { fetched = true; return nil }
     #expect(!fetched)
     #expect(listed.isEmpty)
+}
+
+@Test func focusPoolMustCoverTheWholeConfiguredScope() throws {
+    let all = try pool("*")
+    let owner = try pool("team")
+    let repo = try pool("team/api")
+    let tests = try pool("*", agents: false)
+    var disabled = all
+    disabled.enabled = false
+    let pools = [all, owner, repo]
+    #expect(FocusRequest.pool(for: repo.scope, in: pools) == repo)
+    #expect(FocusRequest.pool(for: owner.scope, in: pools) == owner)
+    #expect(FocusRequest.pool(for: all.scope, in: pools) == all)
+    #expect(FocusRequest.pool(for: repo.scope, in: [all, owner]) == owner)
+    #expect(FocusRequest.pool(for: owner.scope, in: [all, repo]) == all)
+    #expect(FocusRequest.pool(for: all.scope, in: [owner, repo, tests, disabled]) == nil)
 }
 
 @Test func poolsMatchPerRoleAndRejectAmbiguousScopes() throws {

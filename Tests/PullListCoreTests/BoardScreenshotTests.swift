@@ -121,6 +121,7 @@ struct MacInterfaceTests {
         item(45, "Add a keyboard shortcut to recenter the map", .success, .none, draft: true),
     ])
 
+    state.focus.key = "sample/atlas#40"
     try await captureWebBoard(state, in: directory)
     try await captureMacBoard(state, in: directory)
     try captureCodespaceSettings(in: directory)

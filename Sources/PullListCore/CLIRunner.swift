@@ -196,7 +196,11 @@ enum CLIRunner {
         "shell(gh issue comment)", "shell(gh issue edit)", "shell(gh pr edit)", "shell(gh api)",
     ]
 
-    static func permissions(readOnly: Bool) -> [String] {
+    static func permissions(readOnly: Bool, toolFree: Bool = false) -> [String] {
+        if toolFree {
+            return ["--no-custom-instructions", "--disable-builtin-mcps", "--available-tools=",
+                    "--deny-tool=shell", "--deny-tool=write", "--deny-tool=read"]
+        }
         if readOnly {
             return ["--no-custom-instructions", "--available-tools=view,glob,grep,github-mcp-server-pull_request_read",
                     "--allow-tool=read", "--allow-tool=github-mcp-server(pull_request_read)", "--deny-tool=shell", "--deny-tool=write"]
@@ -204,10 +208,10 @@ enum CLIRunner {
         return ["--allow-all-tools", "--allow-all-paths"]
     }
 
-    static func start(prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false) throws -> String {
+    static func start(prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false, toolFree: Bool = false) throws -> String {
         guard let executable else { throw Failure(message: "the copilot cli isn't installed") }
         let base = folder.appendingPathComponent(UUID().uuidString).path
-        var args = [executable, "-p", prompt, "--no-ask-user", "--output-format", "json"] + permissions(readOnly: readOnly)
+        var args = [executable, "-p", prompt, "--no-ask-user", "--output-format", "json"] + permissions(readOnly: readOnly, toolFree: toolFree)
         if let model { args += ["--model", model] }
         if let resume { args += ["--resume", resume] }
         for dir in extraDirs { args += ["--add-dir", dir] }

@@ -36,7 +36,7 @@ extension AppState {
 
     /// Auto may start any agent, so it can be turned on from the web only when none of them could run on this Mac.
     var webCanTurnAutoOn: Bool {
-        AgentKind.allCases.allSatisfy { kind in
+        AgentKind.allCases.filter { $0 != .focus }.allSatisfy { kind in
             switch AgentDispatch.environment(for: kind) {
             case .cli, .app: return false
             case .cloud: return true

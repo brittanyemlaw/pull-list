@@ -21,7 +21,8 @@ enum CodespaceRunner {
     @discardableResult
     static func ensureStarted(_ codespace: CLIRunner.Codespace, forTests: Bool = false,
                               readinessTimeout: TimeInterval = 300,
-                              shell: (String, TimeInterval) -> Data? = CLIRunner.shell) throws -> Bool {
+                              shell: (String, TimeInterval) -> Data? = CLIRunner.shell) async throws -> Bool {
+        try Task.checkCancellation()
         if codespace.available { return false }
         let label = codespace.displayName.isEmpty ? codespace.name : codespace.displayName
         let endpoint = "user/codespaces/\(codespace.name)"
@@ -31,6 +32,7 @@ enum CodespaceRunner {
             }
         }
         let state = currentState() ?? codespace.state
+        try Task.checkCancellation()
         if state == "Available" { return false }
         let started = state != "Starting"
         if started, shell("gh api -X POST \(endpoint)/start", 60) == nil {
@@ -38,7 +40,7 @@ enum CodespaceRunner {
         }
         let deadline = Date().addingTimeInterval(readinessTimeout)
         while Date() < deadline {
-            Thread.sleep(forTimeInterval: 10)
+            try await Task.sleep(for: .seconds(10))
             if currentState() == "Available" { return started }
         }
         let timeout = "\(label) didn't start within 5 minutes."
@@ -224,11 +226,11 @@ enum CodespaceRunner {
     }
 
     /// Starts the copilot cli in the background in the codespace and returns a local base path for it.
-    static func start(codespace: String, prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false) throws -> String {
+    static func start(codespace: String, prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false, toolFree: Bool = false) throws -> String {
         let id = UUID().uuidString
         let remoteBase = "\(root)/runs/\(id)"
         var args = ["copilot", "-p", "\"$(cat \(remoteBase).prompt)\"", "--no-ask-user", "--output-format", "json"]
-        args += CLIRunner.permissions(readOnly: readOnly).map(quoted)
+        args += CLIRunner.permissions(readOnly: readOnly, toolFree: toolFree).map(quoted)
         if let model { args += ["--model", quoted(model)] }
         if let resume { args += ["--resume", quoted(resume)] }
         for dir in extraDirs { args += ["--add-dir", quoted(dir)] }
