@@ -162,9 +162,9 @@ struct RolloutTests {
         state.agentRuns[issue] = replacement
 
         let old = AgentClient.AgentTask(id: "old", html_url: "https://github.com/old", state: "queued", sessions: [])
-        state.finishCloudLaunch(key: issue, startedAt: original, kind: .build, result: .success(old))
+        state.finishCloudLaunch(key: issue, startedAt: original, result: .success(old))
         #expect(state.agentRuns[issue] == replacement)
-        state.finishCloudLaunch(key: issue, startedAt: original, kind: .build, result: .failure(URLError(.timedOut)))
+        state.finishCloudLaunch(key: issue, startedAt: original, result: .failure(URLError(.timedOut)))
         #expect(state.agentRuns[issue] == replacement)
     }
 

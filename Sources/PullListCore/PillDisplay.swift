@@ -157,8 +157,9 @@ extension AppState {
     func buildInProgress(_ run: AgentRun) -> PillDisplay {
         if boardColorScheme == .interactionBased, let id = run.buildTaskID,
            let state = pendingBuildReports[id] ?? run.buildTaskState,
-           state == "queued" || AgentClient.terminal.contains(state) {
-            return PillDisplay(symbol: run.path.runningSymbol, text: state == "queued" ? "build queued" : "fetching report",
+           state == "queued" || (run.path == .build && AgentClient.terminal.contains(state)) {
+            let queued = run.path == .adr ? "ADR queued" : "build queued"
+            return PillDisplay(symbol: run.path.runningSymbol, text: state == "queued" ? queued : "fetching report",
                                tint: .waiting, work: .build)
         }
         return PillDisplay(symbol: run.path.runningSymbol, text: run.path.running, tint: boardColorScheme.running, work: .build)

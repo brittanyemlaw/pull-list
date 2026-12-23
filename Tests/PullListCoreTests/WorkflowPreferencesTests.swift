@@ -165,6 +165,37 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
     #expect(state.workingPills(for: issue).first?.tint == .active)
 }
 
+@Test @MainActor func cloudADRTracksQueueWithoutABuildReport() async throws {
+    let issue = workflowItem(.issue)
+    let state = AppState(previewItems: [issue])
+    let start = Date()
+    state.agentRuns[issue.key] = AgentRun(phase: .done, kind: .plan, repo: issue.repo, headRef: "", baseRef: "main",
+                                          prompt: "", startedAt: start, updatedAt: start, planStatus: .complete,
+                                          buildStartedAt: start, planApproved: true, pathOverride: .adr)
+    let task = AgentClient.AgentTask(id: "adr", html_url: "https://github.com/task", state: "queued", sessions: [])
+    state.finishCloudLaunch(key: issue.key, startedAt: start, result: .success(task))
+    let queued = try #require(state.agentRuns[issue.key])
+    #expect(queued.needsPolling)
+    #expect(state.pill(for: issue)?.text == "ADR queued")
+    #expect(state.workingPills(for: issue).first?.tint == .waiting)
+    state.boardColorScheme = .classic
+    #expect(state.pill(for: issue)?.text == "drafting ADR")
+    #expect(state.pill(for: issue)?.tint == .indigo)
+    state.boardColorScheme = .interactionBased
+    await state.checkBuild(key: issue.key, run: queued, task: { _, id in
+        .init(id: id, html_url: nil, state: "running", sessions: [])
+    })
+    #expect(state.pill(for: issue)?.tint == .active)
+    #expect(state.workingPills(for: issue).first?.text == "drafting ADR")
+    let running = try #require(state.agentRuns[issue.key])
+    await state.checkBuild(key: issue.key, run: running, task: { _, id in
+        .init(id: id, html_url: "https://github.com/team/docs/pull/7", state: "completed", sessions: [])
+    })
+    #expect(state.agentRuns[issue.key]?.needsPolling == false)
+    #expect(state.agentRuns[issue.key]?.buildError == nil)
+    #expect(state.pill(for: issue)?.text == "ADR opened")
+}
+
 @Test @MainActor func cloudBuildFollowsQueueStateWithoutAURLChange() async throws {
     let issue = workflowItem(.issue)
     let state = AppState(previewItems: [issue])

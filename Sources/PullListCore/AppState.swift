@@ -741,22 +741,20 @@ public final class AppState {
             } catch {
                 result = .failure(error)
             }
-            finishCloudLaunch(key: key, startedAt: startedAt, kind: kind, result: result)
+            finishCloudLaunch(key: key, startedAt: startedAt, result: result)
+            pollAgents()
         }
     }
 
-    func finishCloudLaunch(key: String, startedAt: Date, kind: AgentKind, result: Result<AgentClient.AgentTask, Error>) {
+    func finishCloudLaunch(key: String, startedAt: Date, result: Result<AgentClient.AgentTask, Error>) {
         guard agentRuns[key]?.buildStartedAt == startedAt else { return }
         switch result {
         case .success(let task):
             updateRun(key) {
                 $0.buildTaskURL = task.html_url
-                if kind == .build {
-                    $0.buildTaskID = task.id
-                    $0.buildTaskState = task.state
-                }
+                $0.buildTaskID = task.id
+                $0.buildTaskState = task.state
             }
-            pollAgents()
         case .failure(let error):
             updateRun(key) { $0.buildError = GitHubClient.friendlyMessage(error) }
         }
@@ -1607,6 +1605,15 @@ public final class AppState {
             }
             if ["failed", "timed_out", "cancelled"].contains(result.state) {
                 finishBuild(key: key, message: "", failure: "the build \(result.state)", taskURL: result.html_url)
+                return
+            }
+            if run.path == .adr {
+                updateRun(key) {
+                    $0.buildTaskID = nil
+                    $0.buildTaskState = nil
+                    $0.buildProgress = nil
+                    if let url = result.html_url { $0.buildTaskURL = url }
+                }
                 return
             }
             guard let buildSession = result.sessions?.max(by: { ($0.created_at ?? "") < ($1.created_at ?? "") }) else {
