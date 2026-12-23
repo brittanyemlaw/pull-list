@@ -235,6 +235,8 @@ struct AgentRun: Codable, Hashable, Sendable {
     var resolvedThreads: Int?
     var resolveNote: String?
 
+    var queuedLabel: String { "\((kind ?? .autofix).label) queued" }
+
     mutating func updateCloudTask(_ task: AgentClient.AgentTask) {
         taskID = task.id
         taskURL = task.html_url ?? taskURL
@@ -1184,7 +1186,11 @@ final class AgentStore {
         guard let data = try? Data(contentsOf: url) else { return [:] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([String: AgentRun].self, from: data)) ?? [:]
+        guard var runs = try? decoder.decode([String: AgentRun].self, from: data) else { return [:] }
+        for (key, run) in runs where run.isActive && run.taskID != nil && run.taskState == nil && run.progress == run.queuedLabel {
+            runs[key]?.taskState = "queued"
+        }
+        return runs
     }
 
     func save(_ runs: [String: AgentRun]) {

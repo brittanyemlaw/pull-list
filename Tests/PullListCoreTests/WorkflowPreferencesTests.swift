@@ -256,6 +256,33 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
     #expect(state.buildTaskURL(for: queued)?.absoluteString == url)
 }
 
+@Test @MainActor func restoredCloudQueueSurvivesFirstPollFailure() async throws {
+    let issue = workflowItem(.issue)
+    let state = AppState(previewItems: [issue])
+    try withWorkflowStorage { _, directory in
+        let store = AgentStore(directory: directory)
+        let legacy = AgentRun(phase: .running, kind: .plan, taskID: "agent", repo: issue.repo, headRef: "", baseRef: "main",
+                              prompt: "", startedAt: .now, updatedAt: .now, progress: "plan queued")
+        var running = legacy
+        running.taskState = "running"
+        var local = legacy
+        local.taskID = nil
+        var other = legacy
+        other.progress = "plan queued elsewhere"
+        store.save([issue.key: legacy, "running": running, "local": local, "other": other])
+        let restored = store.load()
+        #expect(restored["running"]?.taskState == "running")
+        #expect(restored["local"]?.taskState == nil)
+        #expect(restored["other"]?.taskState == nil)
+        state.agentRuns[issue.key] = restored[issue.key]
+    }
+    let queued = try #require(state.agentRuns[issue.key])
+    #expect(state.pill(for: issue)?.text == "plan queued")
+    await state.checkAgent(key: issue.key, run: queued, task: { _, _ in throw URLError(.timedOut) })
+    #expect(state.agentRuns[issue.key]?.progress?.hasPrefix("couldn't check progress:") == true)
+    #expect(state.workingPills(for: issue).first?.text == "plan queued")
+}
+
 @Test @MainActor func queuedAgentsWaitUntilExecutionStarts() async throws {
     for kind in [AgentKind.plan, .autofix, .fixhelp] {
         let item = workflowItem(kind == .plan ? .issue : .pullRequest)

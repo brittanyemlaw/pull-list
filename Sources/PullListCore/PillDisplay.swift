@@ -26,8 +26,7 @@ enum BoardColorScheme: String, Codable, Sendable {
     var unavailable: Tint { self == .classic ? .gray : .inactive }
 
     func queuedLabel(_ run: AgentRun) -> String? {
-        let label = "\((run.kind ?? .autofix).label) queued"
-        return self == .interactionBased && run.taskState == "queued" ? label : nil
+        self == .interactionBased && run.taskState == "queued" ? run.queuedLabel : nil
     }
 
     func agent(_ run: AgentRun) -> Tint {
