@@ -44,7 +44,7 @@ struct FocusTests {
         state.focus.update(snapshot()) { _ in Issue.record("Duplicate request"); return "NONE" }
         await state.focus.task?.value
         #expect(state.focus.key == issue.key)
-        let html = WebPages.list(state.webRows())
+        let html = WebPages.list(state.webRows(), repositories: state.boardRepositories)
         #expect(html.contains("class=\"focus\""))
         #expect(html.contains("class=\"you\""))
         state.annotations[issue.key]?.priority = .blocked
@@ -129,9 +129,9 @@ struct FocusTests {
         state.annotations[child.key] = Annotation(priority: .blocked)
         state.annotations[other.key] = Annotation(priority: .blocked)
         state.focus.key = child.key
-        let rows = BoardRow.rows(state.sorted, annotations: state.annotations)
+        let rows = state.boardRows()
         #expect(BoardRow.ancestors(of: child.id, in: rows) == [parent.id, "blocked:1"])
-        let html = WebPages.list(state.webRows())
+        let html = WebPages.list(state.webRows(), repositories: state.boardRepositories)
         #expect(html.components(separatedBy: "contains Copilot Focus").count == 3)
     }
 }

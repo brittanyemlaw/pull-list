@@ -440,10 +440,16 @@ enum AgentPrompt {
     {humanInput}
     """
 
-    private static let outstandingItems = "outstanding items on pull request {url} ({repo}#{number}, branch {head}): open review feedback from people and bots including Copilot, failing required CI checks, merge conflicts with the PR base ({base}), and any test findings or specific requests supplied below."
+    private static let outstandingItems = "outstanding items on pull request {url} ({repo}#{number}, branch {head}): open review feedback from people and bots including Copilot, failing required CI checks, merge conflicts with the PR base ({base}) or elsewhere in its stack, and any test findings or specific requests supplied below."
 
     private static let reviewGuidance = """
     Check each item against the code, project conventions, linked work and available logs. Separate defects from style preferences and unrelated CI or environment failures. For each finding you report, summarize the concern, its impact and the fix or reason to leave it alone. Keep replies brief and specific. Describe the resulting behavior, not the history of review rounds.
+
+    Check GitHub for merge conflicts. If GitHub reports one, don't stop at a clean local merge against {base}. Use GitHub's stack metadata for native stacks. For ordinary dependent PRs, verify that each PR's base matches its parent's head branch and repository. Fetch current tips and check from the bottom up for the first conflict. Even if each merge succeeds, simulate replaying commits in an isolated checkout: start at the latest trunk and replay each PR's own commits onto the result of the previous replay, not its published tip. Being behind, failing checks and missing approvals aren't conflicts.
+
+    Only fix small, clear conflicts when you can preserve both sides' intent and use a normal push to {head} under the repository's history rules. In a review round, propose the fix and wait for acceptance. When applying a fix, run relevant tests before pushing. Never force-push, even with --force-with-lease. Don't push to another PR's branch, add merge commits to a native stack or trigger a server-side stack rewrite.
+
+    After pushing a conflict fix, refresh GitHub for the pushed head and confirm the original conflict cleared. Retry pending mergeability for up to a minute. If you can't safely fix the conflict here (for example, it requires rewriting published history or changing another branch), or can't confirm it's gone, return a "human input" finding naming the affected PR, what you found and the next manual step instead of an empty list.
     """
 
     static let defaultPrompt = """
@@ -451,7 +457,7 @@ enum AgentPrompt {
 
     \(reviewGuidance)
 
-    Fix only small, clear, safe problems on this branch. Propose larger or riskier changes instead. Preserve both sides' intent when resolving conflicts. Don't change code to work around unrelated failures. Run relevant tests and commit the fixes.
+    Fix only small, clear, safe problems on this branch. Propose larger or riskier changes instead. Don't change code to work around unrelated failures. Run relevant tests and commit the fixes.
 
     If a finding is wrong, explain why rather than changing the code. Before pushing back on a human reviewer or dismissing a serious concern, draft the reply for my approval instead of posting it. If you're unsure, report what needs human input.
     """
