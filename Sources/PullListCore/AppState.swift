@@ -1157,6 +1157,12 @@ public final class AppState {
 
     private var dispatching = false
     private var preparingTestCodespaces: Set<String> = []
+    private var fullTestCodespaces: [String: (checkedAt: Date, message: String)] = [:]
+
+    // Share failed checks across the current queue, but let a newly requested test check again.
+    func testCandidates(_ candidates: [CLIRunner.Codespace], since start: Date) -> [CLIRunner.Codespace] {
+        candidates.filter { (fullTestCodespaces[$0.name]?.checkedAt ?? .distantPast) < start }
+    }
 
     /// The open pull requests whose head commit a codespace has checked out.
     func prsCheckedOut(in codespace: String) -> [WorkItem] {
@@ -1213,9 +1219,14 @@ public final class AppState {
                     codespaceTests[member]?.status == .queued ? eligible.first { $0.key == member } : nil
                 }
                 codespaceTests[key]?.stack = members.count > 1 ? members.map(\.key) : nil
-                let candidates = routing.tests(in: pool)
-                guard !candidates.isEmpty else {
+                let testers = routing.tests(in: pool)
+                guard !testers.isEmpty else {
                     blockTest(key, message: pool.missing(in: routing.list) ?? "All matching Codespaces are reserved for agents. Add another Codespace for tests in Settings > Codespaces.")
+                    continue
+                }
+                let candidates = testCandidates(testers, since: test.startedAt)
+                guard !candidates.isEmpty else {
+                    blockTest(key, message: testers.compactMap { fullTestCodespaces[$0.name]?.message }.joined(separator: "\n"))
                     continue
                 }
                 let score = { (item: CLIRunner.Codespace) in members.reduce(0) { $0 + self.codespaceScore(item.name, for: $1) } }
@@ -1231,7 +1242,7 @@ public final class AppState {
                     continue
                 }
                 busy.insert(free.name)
-                launchTest(members.isEmpty ? [pr] : members, codespace: free)
+                launchTest(members.isEmpty ? [pr] : members, codespace: free, hasAlternative: candidates.count > 1)
             }
         }
     }
@@ -1244,7 +1255,7 @@ public final class AppState {
     }
 
     @discardableResult
-    func launchTest(_ members: [WorkItem], codespace item: CLIRunner.Codespace,
+    func launchTest(_ members: [WorkItem], codespace item: CLIRunner.Codespace, hasAlternative: Bool = false,
                     ssh: @escaping @Sendable (String, String, TimeInterval) throws -> Data? = CodespaceRunner.ssh,
                     start: @escaping @MainActor (String, String) throws -> String = { prompt, repo in
                         try CLIRunner.start(prompt: prompt, directory: CLIRunner.testDirectory(for: repo), extraDirs: [], model: AgentDispatch.model(for: .test), denied: CLIRunner.testDenied)
@@ -1265,7 +1276,7 @@ public final class AppState {
             defer {
                 preparingTestCodespaces.remove(codespace)
                 testStore.save(codespaceTests)
-                dispatchTests()
+                if !isPreview { dispatchTests() }
             }
             @MainActor func isCurrent(_ member: WorkItem) -> Bool {
                 codespaceTests[member.key]?.status == .running && codespaceTests[member.key]?.runningSince == runningSince
@@ -1289,14 +1300,28 @@ public final class AppState {
                 }
             } catch {
                 var message = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
+                let lowDisk = error is CodespaceRunner.LowDiskSpace
+                if lowDisk { fullTestCodespaces[codespace] = (Date(), message) }
+                var retry = lowDisk && hasAlternative
                 if started {
                     do {
                         try await Task.detached { try CodespaceRunner.stopAfterFailedTestSetup(codespace) }.value
                     } catch {
+                        retry = false
                         let stopFailure = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
                         message += " " + stopFailure
                         NSLog("%@", stopFailure)
                     }
+                }
+                if retry, members.allSatisfy({ isCurrent($0) }) {
+                    for member in members {
+                        codespaceTests[member.key]?.status = .queued
+                        codespaceTests[member.key]?.runningSince = nil
+                        codespaceTests[member.key]?.codespace = nil
+                        codespaceTests[member.key]?.progress = "\(codespace) is low on disk space; waiting for another codespace"
+                    }
+                    if !isPreview { pollAgents() }
+                    return
                 }
                 for member in members where isCurrent(member) {
                     blockTest(member.key, message: message)
