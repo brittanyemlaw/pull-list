@@ -113,6 +113,52 @@ import Testing
 private let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test", repository: "sample/atlas",
                                          state: "Available", lastUsedAt: nil)
 
+@Test @MainActor func lowDiskRetriesTheWholeStackOnAnotherTester() async throws {
+    let state = queuedStack()
+    let spare = CLIRunner.Codespace(name: "spare", displayName: "Spare", repository: testBox.repository,
+                                  state: "Available", lastUsedAt: nil)
+    let members = state.pullRequests
+    let first = state.launchTest(members, codespace: testBox, hasAlternative: true, ssh: { _, _, _ in
+        Data("low 63488".utf8)
+    }) { _, _ in
+        Issue.record("Launched on the full tester")
+        return "unexpected"
+    }
+    await first?.value
+    #expect(state.testCodespacesInUse.isEmpty)
+    for member in members {
+        let test = try #require(state.codespaceTests[member.key])
+        #expect(test.status == .queued)
+        #expect(test.stack == members.map(\.key))
+        #expect(test.codespace == nil)
+        #expect(test.runningSince == nil)
+        #expect(state.testCandidates([testBox, spare], since: test.startedAt).map(\.name) == [spare.name])
+    }
+
+    let second = state.launchTest(members, codespace: spare, ssh: { _, _, _ in Data("ready".utf8) }) { _, _ in
+        "spare-run"
+    }
+    await second?.value
+    #expect(state.testCodespacesInUse == [spare.name])
+    #expect(members.allSatisfy { state.codespaceTests[$0.key]?.base == "spare-run" })
+    #expect(state.testCandidates([testBox], since: Date().addingTimeInterval(1)).map(\.name) == [testBox.name])
+}
+
+@Test @MainActor func failedDiskProbeDoesNotRetryOrExcludeTheTester() async throws {
+    let state = queuedStack()
+    let task = state.launchTest(state.pullRequests, codespace: testBox, hasAlternative: true, ssh: { _, _, _ in nil }) { _, _ in
+        Issue.record("Launched without checking disk space")
+        return "unexpected"
+    }
+    await task?.value
+    for member in state.pullRequests {
+        let test = try #require(state.codespaceTests[member.key])
+        #expect(test.status == .blocked)
+        #expect(test.summary?.contains("Verify SSH") == true)
+        #expect(state.testCandidates([testBox], since: test.startedAt).map(\.name) == [testBox.name])
+    }
+}
+
 @Test @MainActor func testerPreflightBlocksTheStackWhenCleanupIsNotEnough() async throws {
     let fixture = try DiskFixture()
     defer { fixture.cleanUp() }

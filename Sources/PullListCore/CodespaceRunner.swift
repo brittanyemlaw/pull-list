@@ -17,10 +17,10 @@ enum CodespaceRunner {
         return try? JSONDecoder().decode(Remote.self, from: data)
     }
 
-    /// Starts a stopped codespace and waits up to 5 minutes for it to be ready.
+    /// Waits for an in-progress shutdown before starting the Codespace.
     @discardableResult
     static func ensureStarted(_ codespace: CLIRunner.Codespace, forTests: Bool = false,
-                              readinessTimeout: TimeInterval = 300,
+                              readinessTimeout: TimeInterval = 300, pollInterval: TimeInterval = 10,
                               shell: (String, TimeInterval) -> Data? = CLIRunner.shell) throws -> Bool {
         if codespace.available { return false }
         let label = codespace.displayName.isEmpty ? codespace.name : codespace.displayName
@@ -30,7 +30,17 @@ enum CodespaceRunner {
                 String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
-        let state = currentState() ?? codespace.state
+        var state = currentState() ?? codespace.state
+        if state == "ShuttingDown" {
+            let deadline = Date().addingTimeInterval(readinessTimeout)
+            while state == "ShuttingDown" {
+                guard Date() < deadline else {
+                    throw CLIRunner.Failure(message: "\(label) didn't finish shutting down within 5 minutes. Retry once it's stopped.")
+                }
+                Thread.sleep(forTimeInterval: pollInterval)
+                state = currentState() ?? state
+            }
+        }
         if state == "Available" { return false }
         let started = state != "Starting"
         if started, shell("gh api -X POST \(endpoint)/start", 60) == nil {
@@ -38,7 +48,7 @@ enum CodespaceRunner {
         }
         let deadline = Date().addingTimeInterval(readinessTimeout)
         while Date() < deadline {
-            Thread.sleep(forTimeInterval: 10)
+            Thread.sleep(forTimeInterval: pollInterval)
             if currentState() == "Available" { return started }
         }
         let timeout = "\(label) didn't start within 5 minutes."

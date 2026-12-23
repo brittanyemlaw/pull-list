@@ -3,6 +3,17 @@ import Foundation
 extension CodespaceRunner {
     private static let minimumFreeGiB = 10
 
+    struct LowDiskSpace: LocalizedError {
+        let codespace: String
+        let freeKiB: Int
+        let forTests: Bool
+
+        var errorDescription: String? {
+            let worktrees = forTests ? "Pull List test worktrees" : "Pull List agent worktrees"
+            return "\(codespace) has only \(freeKiB / 1024) MiB free in /workspaces (needs \(minimumFreeGiB) GiB) after cleanup of idle \(worktrees). Free space or use another Codespace."
+        }
+    }
+
     static func ensureDiskSpace(in codespace: String, forTests: Bool = false,
                                 ssh: (String, String, TimeInterval) throws -> Data? = CodespaceRunner.ssh) throws {
         let minimumFreeKiB = minimumFreeGiB * 1024 * 1024
@@ -15,8 +26,7 @@ extension CodespaceRunner {
               let free = Int(fields[1]), free >= 0 else {
             throw CLIRunner.Failure(message: "Couldn't check free disk space in \(codespace). Verify SSH in Settings > Codespaces.")
         }
-        let worktrees = forTests ? "Pull List test worktrees" : "Pull List agent worktrees"
-        throw CLIRunner.Failure(message: "\(codespace) has only \(free / 1024) MiB free in /workspaces (needs \(minimumFreeGiB) GiB) after cleanup of idle \(worktrees). Free space or use another Codespace.")
+        throw LowDiskSpace(codespace: codespace, freeKiB: free, forTests: forTests)
     }
 
     /// Below the minimum, reclaims idle worktrees for the launching role, including local changes. Branches stay in their clones.
