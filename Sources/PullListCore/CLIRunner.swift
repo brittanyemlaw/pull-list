@@ -383,6 +383,7 @@ enum CLIRunner {
         let lastUsedAt: Date?
 
         var available: Bool { state == "Available" }
+        var shuttingDown: Bool { state == "ShuttingDown" }
     }
 
     struct CodespaceCheckout: Codable, Hashable, Sendable {

@@ -125,6 +125,8 @@ Before launching an agent or test, Pull List checks for 10 GiB of free space in 
 
 If cleanup falls short, queued tests skip that Codespace and wait for another tester in the same pool. A stack stays together. If all eligible testers are full, the test is blocked. A new test or manual retry checks space again. Agents stay on their reserved Codespace and report the failure. If the test folders are empty, check `docker system df` for unused images sharing the disk. Pull List doesn't delete Docker images, containers or volumes.
 
+Tests prefer a free Codespace that isn't shutting down. If the selected Codespace is shutting down, Pull List waits up to five minutes for shutdown to finish before requesting a start.
+
 The **Codespace test** agent runs on your Mac and connects over SSH. Its default prompt compares the PR's base and head in isolated worktrees. It asks for evidence appropriate to the change, such as CLI output, API responses, or before-and-after screenshots. For visual changes it can update the PR's screenshots section. Right-click a PR to see results, retry, skip the test, or turn testing off for that repository.
 
 **Upgrading from a version without pools?** If past test assignments or an agent reservation identify one source repository, Pull List creates an editable pool covering all repositories. You can narrow its scope or delete it. Pull List won't recreate a deleted pool.

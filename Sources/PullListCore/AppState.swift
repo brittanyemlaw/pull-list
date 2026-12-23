@@ -1231,12 +1231,13 @@ public final class AppState {
                 }
                 let score = { (item: CLIRunner.Codespace) in members.reduce(0) { $0 + self.codespaceScore(item.name, for: $1) } }
                 let ranked = candidates.sorted { a, b in
+                    if a.shuttingDown != b.shuttingDown { return !a.shuttingDown }
                     let (sa, sb) = (score(a), score(b))
                     if sa != sb { return sa > sb }
                     return (a.lastUsedAt ?? .distantPast) < (b.lastUsedAt ?? .distantPast)
                 }
                 guard let free = ranked.first(where: { !busy.contains($0.name) }) else { continue }
-                if let best = ranked.first, score(best) >= 3, score(best) > score(free),
+                if let best = ranked.first, !best.shuttingDown, score(best) >= 3, score(best) > score(free),
                    Date().timeIntervalSince(test.startedAt) < Self.codespaceHold {
                     for member in members { codespaceTests[member.key]?.progress = "waiting for \(best.name), which already has this branch" }
                     continue
@@ -1269,7 +1270,8 @@ public final class AppState {
             codespaceTests[member.key]?.status = .running
             codespaceTests[member.key]?.runningSince = runningSince
             codespaceTests[member.key]?.codespace = codespace
-            codespaceTests[member.key]?.progress = "checking disk space in \(codespace)"
+            codespaceTests[member.key]?.progress = item.shuttingDown
+                ? "waiting for \(codespace) to shut down" : "preparing \(codespace)"
         }
         testStore.save(codespaceTests)
         return Task {
@@ -1285,6 +1287,9 @@ public final class AppState {
             do {
                 started = try await Task.detached { try CodespaceRunner.ensureStarted(item, forTests: true) }.value
                 guard members.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
+                for member in members {
+                    codespaceTests[member.key]?.progress = "checking disk space in \(codespace)"
+                }
                 try await Task.detached { try CodespaceRunner.ensureDiskSpace(in: codespace, forTests: true, ssh: ssh) }.value
                 guard members.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
                 let prompt = AgentPrompt.renderTest(for: pr, codespace: codespace, stack: members, alreadyRunning: !started, startedByPullList: started)
