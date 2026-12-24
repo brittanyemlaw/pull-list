@@ -8,13 +8,15 @@ struct ContentView: View {
     @State private var showingNewIssue = false
     @State private var listWidth: CGFloat = .infinity
     @State private var search = ""
+    @State private var showingRollout: Bool
     @State private var collapsed: Set<String>
     @State private var viewport = BoardViewport()
     @State private var moveRevision = 0
     @FocusState private var searchFocused: Bool
 
-    init(state: AppState, collapsed: Set<String> = []) {
+    init(state: AppState, collapsed: Set<String> = [], showingRollout: Bool = false) {
         self.state = state
+        _showingRollout = State(initialValue: showingRollout)
         _collapsed = State(initialValue: collapsed)
     }
 
@@ -38,13 +40,78 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
-            content
+            if state.workflow.rolloutBatching, state.signedIn {
+                Picker("View", selection: $showingRollout) {
+                    Text("Board").tag(false)
+                    Text("Rollout").tag(true)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .fixedSize()
+                .padding(.top, 10)
+            }
+            if showingRollout, state.workflow.rolloutBatching, state.signedIn {
+                rollout
+            } else {
+                header
+                Divider()
+                content
+            }
+        }
+        .onChange(of: state.workflow.rolloutBatching && state.signedIn) { _, enabled in
+            if !enabled { showingRollout = false }
         }
         .frame(minWidth: 560, minHeight: 420)
         .sheet(item: Binding(get: { state.sheet }, set: { state.sheet = $0 })) { request in
             DetailSheetHost(request: request, state: state)
+        }
+    }
+
+    private var rollout: some View {
+        let rows = state.rolloutRows ?? []
+        return VStack(spacing: 0) {
+            HStack {
+                Text("Rollout batch").font(.headline)
+                Spacer()
+                refreshButton
+            }
+            .padding(12)
+            Divider()
+            if let error = state.errorMessage { errorBanner(state.redacted ? "sync failed" : error) }
+            if state.rolloutAccount == nil {
+                ContentUnavailableView("Waiting for GitHub", systemImage: "arrow.clockwise")
+            } else if rows.isEmpty {
+                ContentUnavailableView("No issues batched", systemImage: "shippingbox",
+                                       description: Text("Choose Batch for Rollout on an issue on the board."))
+            } else {
+                List(rows) { row in
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(Redactor.text(row.id, state.redacted)).font(.caption).foregroundStyle(.secondary)
+                            if let url = row.url {
+                                Link(destination: url) {
+                                    Text(verbatim: Redactor.title(row.title.isEmpty ? "Open issue" : row.title, state.redacted))
+                                        .font(.headline)
+                                }
+                            }
+                            ForEach(row.flags.names, id: \.self) { name in
+                                HStack {
+                                    Text(verbatim: Redactor.text(name, state.redacted)).font(.body.monospaced())
+                                    if row.shared.contains(name) {
+                                        Text("Shared").font(.caption.bold()).foregroundStyle(.purple)
+                                    }
+                                }
+                            }
+                            if let status = row.flagStatus { Text(status).foregroundStyle(.secondary) }
+                            if !row.verified { Label("Couldn't verify issue", systemImage: "exclamationmark.triangle") }
+                        }
+                        Spacer()
+                        Button("Remove from Batch") { state.unbatch(row.id, account: row.account) }
+                            .accessibilityLabel("Remove \(Redactor.text(row.id, state.redacted)) from batch")
+                    }
+                    .padding(.vertical, 6)
+                }
+            }
         }
     }
 
@@ -131,19 +198,24 @@ struct ContentView: View {
                 ? "Auto is on: Pull List runs enabled one-click steps for you. Steps that need your approval stay highlighted."
                 : "turn on Auto to have Pull List click one-click next steps for you")
 
-            Button {
-                Task { await state.refresh() }
-            } label: {
-                if state.isLoading {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                }
-            }
-            .disabled(state.isLoading)
-            .keyboardShortcut("r")
+            refreshButton
         }
         .padding(12)
+    }
+
+    private var refreshButton: some View {
+        Button {
+            Task { await state.refresh() }
+        } label: {
+            if state.isLoading {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "arrow.clockwise")
+            }
+        }
+        .accessibilityLabel("Refresh")
+        .disabled(state.isLoading)
+        .keyboardShortcut("r")
     }
 
     private var repositoryMenu: some View {
@@ -652,7 +724,7 @@ struct WorkItemRow: View {
 
     private var showsIssuePill: Bool {
         if let chat = state.chats[pr.key], chat.isRunning || chat.awaitingDone { return true }
-        if parked || state.workflow.showsRollout(for: pr, batched: annotation.batchedForRollout) { return true }
+        if parked || state.workflow.showsRollout(for: pr, batched: state.isBatched(pr)) { return true }
         if state.hidesIssuePill(pr) { return false }
         if let run = state.agentRuns[pr.key] { return !run.hidesOpenedPRPill }
         return state.canRunAgent(pr) || state.chats[pr.key] != nil
@@ -710,8 +782,8 @@ struct WorkItemRow: View {
             chatChip(width: ChipMetrics.plan)
         } else if parked {
             elsewhereChip(width: ChipMetrics.plan)
-        } else if state.workflow.showsRollout(for: pr, batched: annotation.batchedForRollout) {
-            let pill = PillDisplay.rollout(batched: annotation.batchedForRollout, scheme: scheme)
+        } else if state.workflow.showsRollout(for: pr, batched: state.isBatched(pr)) {
+            let pill = PillDisplay.rollout(batched: state.isBatched(pr), scheme: scheme)
             Button {
                 if let action = pill.perform { state.perform(action, on: pr) }
             } label: {

@@ -340,16 +340,18 @@ final class WebServer {
             guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
                 return redirect("/pair")
             }
-            let (rows, repositories, auto, pool, autoOnAllowed) = await MainActor.run {
+            let showingRollout = request.uri.queryParameters["rollout"] != nil
+            let (rows, repositories, auto, pool, autoOnAllowed, rollout) = await MainActor.run {
                 let state = AppState.shared
-                return (state.webRows(), state.boardRepositories, state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn)
+                return (state.webRows(), state.boardRepositories, state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows)
             }
             let error = await MainActor.run { AppState.shared.errorMessage }
             let refused = request.uri.queryParameters["refused"].map(String.init)
             let notice: String? = refused == "auto" ? AppState.autoOnRefusal
                 : refused != nil ? AppState.macTextRefusal
                 : request.uri.queryParameters["stale"] != nil ? "That had already changed, so nothing was done. Here's the current list." : error
-            return html(WebPages.list(rows, repositories: repositories, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice))
+            return html(WebPages.list(rows, repositories: repositories, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice,
+                                      rollout: rollout, showingRollout: showingRollout))
         }
         router.get("/pair") { _, _ -> Response in
             html(WebPages.pair(error: nil))
@@ -531,6 +533,17 @@ enum WebPages {
     button.auto.on { background: #e0823d; border-color: #e0823d; color: white; }
     header button { min-height: 36px; }
     main { container-type: inline-size; padding: 0 0 24px; }
+    .tabs { display: flex; gap: 16px; border-bottom: 1px solid var(--line); padding-inline: 14px; }
+    .tabs a { padding: 10px 4px; text-decoration: none; color: inherit; }
+    .tabs a[aria-current] { border-bottom: 3px solid var(--accent); font-weight: 600; }
+    .rollout li { display: flex; flex-wrap: wrap; align-items: flex-start; padding: 14px; gap: 12px; }
+    .rollout section { flex: 1 1 230px; min-width: 0; overflow-wrap: anywhere; }
+    .rollout h2 { font-size: 16px; margin: 3px 0 8px; }
+    .rollout a { color: inherit; }
+    .rollout code { font-size: 14px; }
+    .rollout strong { background: rgba(130,80,223,.16); padding: 2px 6px; border-radius: 5px; font-size: 13px; }
+    .rollout p { margin: 6px 0 0; font-size: 14px; }
+    .empty { padding: 16px; }
     ul { list-style: none; padding: 0; margin: 0; }
     li { display: grid; grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; column-gap: 10px; row-gap: 6px; padding: 10px 14px 10px 11px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; break-inside: avoid; }
     li.you { border-left-color: var(--accent); background: rgba(130,80,223,.07); }
@@ -798,7 +811,7 @@ enum WebPages {
         setInterval(async () => {
           if (document.hidden || top()) return;
           try {
-            const response = await fetch('/', { credentials: 'same-origin' });
+            const response = await fetch(new URLSearchParams(location.search).has('rollout') ? '/?rollout=1' : '/', { credentials: 'same-origin' });
             if (response.ok && new URL(response.url).pathname === '/') swap(await response.text());
           } catch (e) {}
         }, \(AppState.boardRefreshSeconds * 1000));
@@ -944,6 +957,31 @@ enum WebPages {
         return "<span class=\"pool\(pool.inUse == pool.total ? " full" : "")\" aria-label=\"\(label)\">\(Octicons.svg(for: "shippingbox"))\(pool.inUse)/\(pool.total)\(queued)</span>"
     }
 
+    private static func checklist(_ rows: [RolloutRow]) -> String {
+        guard !rows.isEmpty else {
+            return "<p class=\"empty\">No issues batched. Choose Batch for Rollout on an issue on the board.</p>"
+        }
+        let items = rows.map { row in
+            let flags = row.flags.names.map { name in
+                let badge = row.shared.contains(name) ? " <strong>Shared</strong>" : ""
+                return "<p><code>\(escape(name))</code>\(badge)</p>"
+            }.joined()
+            let title = escape(row.title.isEmpty ? "Open issue" : row.title)
+            let link = row.url.map { "<a href=\"\(escape($0.absoluteString))\" target=\"_blank\" rel=\"noopener noreferrer\">\(title)</a>" } ?? title
+            return """
+            <li><section><small>\(escape(row.id))</small><h2>\(link)</h2>\(flags)
+            \(row.flagStatus.map { "<p>\(escape($0))</p>" } ?? "")
+            \(row.verified ? "" : "<p class=\"notice\">Couldn't verify issue</p>")</section>
+            <form class="act" method="post" action="/menu">
+            <input type="hidden" name="key" value="\(escape(row.id))">
+            <input type="hidden" name="batchAccount" value="\(escape(row.account))">
+            <input type="hidden" name="cmd" value="unbatchForRollout">
+            <button type="submit" aria-label="Remove from Batch: \(escape(row.id))">Remove from Batch</button></form></li>
+            """
+        }.joined()
+        return "<ul class=\"rollout\">\(items)</ul>"
+    }
+
     private static let showAll = """
     <form class="act" method="post" action="/repositories"><input type="hidden" name="show" value="all"><button>Show All</button></form>
     """
@@ -964,7 +1002,14 @@ enum WebPages {
         """
     }
 
-    static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil) -> String {
+    static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil,
+                     rollout: [RolloutRow]? = nil, showingRollout: Bool = false) -> String {
+        let selected = showingRollout && rollout != nil
+        let current = " aria-current=\"page\""
+        let tabs = rollout == nil ? "" : """
+        <nav class="tabs" aria-label="View"><a href="/"\(selected ? "" : current)>Board</a><a href="/?rollout=1"\(selected ? current : "")>Rollout</a></nav>
+        """
+        let controls = selected ? "" : autoControl(auto: auto, onAllowed: autoOnAllowed) + poolHTML(pool) + repositoryMenu(repositories)
         let empty = repositories.isEmpty ? "<p>Nothing open</p>" : "<p>All repositories hidden</p>\(showAll)"
         let items = rows.map { entry -> String in
             let depth = "data-depth=\"\(entry.depth)\" style=\"--depth:\(entry.depth)\""
@@ -994,15 +1039,18 @@ enum WebPages {
             <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></li>
             """
         }.joined(separator: "\n")
+        let board = """
+        \(rows.isEmpty ? "<div class=\"board-empty\">\(empty)</div>" : "")
+        <ul class="board">\(items)</ul>
+        """
         // Open tabs replace only the body on refresh, including after an app update.
         return """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="\(AppState.boardRefreshSeconds)"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title></head><body>
         \(style)\(pillStyle)
-        <header class="board-header"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(autoControl(auto: auto, onAllowed: autoOnAllowed))\(poolHTML(pool))\(repositoryMenu(repositories))</header>
+        <header class="board-header"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(controls)</header>\(tabs)
         <div id="ptr" aria-live="polite"></div>
         \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main>
-        \(rows.isEmpty ? "<div class=\"board-empty\">\(empty)</div>" : "")
-        <ul class="board">\(items)</ul></main><script src="/app.js"></script></body></html>
+        \(selected ? checklist(rollout ?? []) : board)</main><script src="/app.js"></script></body></html>
         """
     }
 }
