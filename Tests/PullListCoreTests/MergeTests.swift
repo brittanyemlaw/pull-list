@@ -33,7 +33,7 @@ private func eligible(_ actions: [MergeAction] = [.squash], head: String? = "abc
     {"state":"OPEN","isMergeQueueEnabled":false,"mergeQueueEntry":null,
      "repository":{"nameWithOwner":"sample/atlas","viewerPermission":"WRITE","viewerDefaultMergeMethod":"SQUASH",
        "mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":false},
-     "reviews":{"nodes":[]},"reviewThreads":{"nodes":[]},"reviewRequests":{"nodes":[]},
+     "reviews":{"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[]},"reviewRequests":{"nodes":[]},
      "baseRef":{"name":"main","branchProtectionRule":null,"refUpdateRule":null,
        "rules":{"pageInfo":{"hasNextPage":false},"nodes":[RULES]}},
      "commits":{"nodes":[{"commit":{"status":null,"statusCheckRollup":null}}]}}

@@ -437,6 +437,31 @@ enum ItemKind: String, Codable, Hashable {
     case issue
 }
 
+struct FixWork: Codable, Hashable, Sendable {
+    let failures: Set<String>
+    let failing: Bool
+    let feedback: Set<String>
+    let lastFeedbackAt: Date?
+    let copilotFindings: Bool
+
+    init(_ pr: WorkItem) {
+        failures = pr.failingChecks ?? []
+        failing = pr.checks == .failure || pr.checks == .error
+        feedback = pr.reviewFeedback ?? []
+        lastFeedbackAt = pr.lastFeedbackAt
+        copilotFindings = pr.copilot.verdict?.wantsAction == true
+    }
+
+    func matches(_ pr: WorkItem) -> Bool {
+        let current = FixWork(pr)
+        guard current.feedback.isSubset(of: feedback),
+              (current.lastFeedbackAt ?? .distantPast) <= (lastFeedbackAt ?? .distantPast),
+              !current.copilotFindings || copilotFindings else { return false }
+        if current.failing { return failing && current.failures == failures }
+        return !failing || pr.checksDeferred || pr.checks == .pending || pr.checks == .expected || pr.checks == .unknown
+    }
+}
+
 public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     let kind: ItemKind
@@ -472,6 +497,8 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
     var mergeOptions: [MergeAction]? = nil
     var pendingWorkflowRuns: [Int]? = nil
     var humanThreads: Int? = nil
+    var reviewFeedback: Set<String>? = nil
+    var failingChecks: Set<String>? = nil
 
     public var isIssue: Bool { kind == .issue }
 

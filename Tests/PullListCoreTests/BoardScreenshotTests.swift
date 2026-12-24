@@ -66,6 +66,109 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     return nil
 }
 
+@Test func boardFallsBackToPreviousRowWhenNoSuccessorRemains() {
+    func order(_ ids: [String]) -> BoardOrder {
+        BoardOrder(ids: ids, search: "", collapsed: [], sort: .custom, move: 0)
+    }
+
+    let old = order(["a", "b", "c", "d"])
+    #expect(old.targetRow(for: 2, in: order(["b", "a", "e"])) == 0)
+    #expect(old.targetRow(for: 2, in: order(["e"])) == nil)
+}
+
+@MainActor private func checkScrollPosition(width: Int) async throws {
+    _ = NSApplication.shared
+    let items = (100..<180).map { item($0, "Change \($0)", .pending, .none) }
+    let state = AppState(previewItems: items)
+    let frame = NSRect(x: 0, y: 0, width: width, height: 480)
+    let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+    let host = NSHostingView(rootView: ContentView(state: state))
+    window.contentView = host
+    window.setContentSize(frame.size)
+    try await waitForRows(items.count, in: host, window: window)
+    let list = try #require(table(in: host))
+
+    func scroll(to row: Int, clipped: CGFloat = 11) {
+        list.scroll(NSPoint(x: 0, y: list.rect(ofRow: row).minY + clipped))
+        window.layoutIfNeeded()
+    }
+
+    func check(_ id: String, _ phase: String, expectedClip: CGFloat = 11) async throws {
+        let rows = BoardRow.rows(state.sorted, annotations: state.annotations)
+        for sample in 0..<6 {
+            try await Task.sleep(for: .milliseconds(20))
+            window.layoutIfNeeded()
+            await Task.yield()
+            if sample < 5, list.numberOfRows != rows.count { continue }
+            try #require(list.numberOfRows == rows.count)
+            try #require(table(in: host) === list)
+            let row = list.rows(in: list.visibleRect).location
+            try #require(rows.indices.contains(row))
+            let clipped = list.visibleRect.minY - list.rect(ofRow: row).minY
+            #expect(rows[row].id == id && abs(clipped - expectedClip) <= 1,
+                    "\(phase), sample \(sample): expected \(id) clipped by \(expectedClip), got \(rows[row].id) clipped by \(clipped)")
+        }
+    }
+
+    scroll(to: 32)
+    let anchor = items[32].id
+    try await check(anchor, "initial scroll")
+    let changed = item(133, "Change 133", .failure, .none)
+    state.pullRequests[33] = changed
+    try await check(anchor, "checks failed")
+    state.codespaceTests[changed.key] = CodespaceTest(status: .queued, startedAt: .now, updatedAt: .now)
+    try #require(state.pill(for: changed)?.companion != nil)
+    try await check(anchor, "second pill appeared")
+    state.codespaceTests[changed.key] = nil
+    try await check(anchor, "second pill disappeared")
+    for _ in 0..<2 {
+        await state.refresh {
+            try await check(anchor, "refreshing")
+            return .init(account: "preview", items: items, details: [:], warnings: ["partial results"])
+        }
+        try await check(anchor, "warning")
+    }
+    await state.refresh {
+        scroll(to: 45)
+        try await check(items[45].id, "scrolled during refresh")
+        return .init(account: "preview", items: Array(items.dropFirst(5)), details: [:], warnings: [])
+    }
+    try await check(items[45].id, "removed rows above viewport")
+    await state.refresh {
+        .init(account: "preview", items: items, details: [:], warnings: [])
+    }
+    try await check(items[45].id, "restored rows above viewport")
+    state.pullRequests.removeAll { $0.id == items[45].id }
+    try await check(items[46].id, "removed visible row")
+    await state.refresh {
+        let remaining = Array(items[5..<45]) + Array(items[48...])
+        return .init(account: "preview", items: remaining, details: [:], warnings: [])
+    }
+    try await check(items[48].id, "removed rows above and at the viewport")
+
+    let parent = items[40].id
+    for index in state.pullRequests.indices where (141...143).contains(state.pullRequests[index].number) {
+        state.pullRequests[index].parentID = parent
+    }
+    for child in items[42...43] {
+        state.annotations[child.key, default: Annotation()].priority = .blocked
+    }
+    state.pullRequests.removeAll { $0.id == items[39].id }
+    try await check(items[48].id, "replaced an item above the viewport with a heading")
+
+    let heading = "blocked:\(parent)"
+    let rows = BoardRow.rows(state.sorted, annotations: state.annotations)
+    let row = try #require(rows.firstIndex { $0.id == items[41].id })
+    try #require(rows[row + 1].id == heading)
+    let headingHeight = list.rect(ofRow: row + 1).height
+    let deepClip = list.rect(ofRow: row).height - 2
+    try #require(deepClip > headingHeight)
+    scroll(to: row, clipped: deepClip)
+    try await check(items[41].id, "deeply clipped item", expectedClip: deepClip)
+    state.pullRequests.removeAll { $0.id == items[41].id }
+    try await check(heading, "shorter replacement heading", expectedClip: headingHeight - 1)
+}
+
 @MainActor private func waitForRows(_ count: Int, in host: NSView, window: NSWindow) async throws {
     // SwiftUI populates the native list after the initial layout pass.
     for _ in 0..<100 {
@@ -79,6 +182,11 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
 // Menu tracking runs a nested event loop and must not overlap WebKit snapshots.
 @Suite(.serialized) @MainActor
 struct MacInterfaceTests {
+    @Test(arguments: [610, 800, 1180])
+    func boardKeepsScrollPosition(width: Int) async throws {
+        try await checkScrollPosition(width: width)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
     func boardScreenshots() async throws {
         try await captureBoards()
@@ -125,12 +233,47 @@ struct MacInterfaceTests {
         item(45, "Add a keyboard shortcut to recenter the map", .success, .none, draft: true),
     ])
 
-    try await captureWebBoard(state, in: directory)
-    try await captureMacBoard(state, in: directory)
+    for pr in state.pullRequests where pr.number == 41 || pr.number == 44 {
+        state.agentRuns[pr.key] = blockedRun(pr, kind: pr.isDraft ? .autofix : .fixhelp)
+    }
+
+    let agents = AppState(previewItems: [
+        item(46, "Clarify which routes to keep", .success, .none),
+        item(47, "Choose a default zoom level", .none, .none, issue: true),
+        item(48, "Support route exports", .none, .none, issue: true),
+        item(49, "Plan a multi-day trip", .none, .none, issue: true),
+        item(50, "Add offline search", .none, .none, issue: true),
+        item(51, "Sync trail notes", .success, .none),
+    ])
+    for row in agents.pullRequests {
+        var run = AgentRun(phase: .done, kind: row.isIssue ? .plan : .fixhelp, repo: row.repo,
+                           headRef: "", baseRef: "main", prompt: "", startedAt: .now, updatedAt: .now)
+        switch row.number {
+        case 47: run.planStatus = .completeWithQuestions
+        case 48:
+            run.planStatus = .complete
+            agents.annotations[row.key] = Annotation(priority: .low)
+        case 49: run.planStatus = .needsWork
+        case 50: run.phase = .running
+        default:
+            if row.number == 51 { run.kind = .autofix }
+            run.issues = [AgentIssue(id: 1, title: "Confirm change", description: "", status: .proposal)]
+        }
+        agents.agentRuns[row.key] = run
+    }
+
+    for (board, name) in [(state, ""), (agents, "agents-")] {
+        for scheme in [BoardColorScheme.interactionBased, .classic] {
+            board.boardColorScheme = scheme
+            let prefix = (scheme == .interactionBased ? "interaction-based-" : "") + name
+            try await captureWebBoard(board, in: directory, prefix: prefix)
+            try await captureMacBoard(board, in: directory, prefix: prefix)
+        }
+    }
     try captureCodespaceSettings(in: directory)
 }
 
-@MainActor private func captureWebBoard(_ state: AppState, in directory: URL) async throws {
+@MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String) async throws {
     // Serve the same assets from disk without starting a listener or pairing a device.
     let assets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
@@ -155,26 +298,42 @@ struct MacInterfaceTests {
         try #require(!web.isLoading)
         let rows = try await web.evaluateJavaScript("document.querySelectorAll('.board > li').length")
         try #require(rows as? Int == state.pullRequests.count)
+        if let low = state.pullRequests.first(where: { state.annotation(for: $0).priority == .low }) {
+            let opacity = try await web.evaluateJavaScript("""
+            (() => {
+                const next = new DOMParser().parseFromString(document.documentElement.outerHTML, 'text/html');
+                document.head.querySelectorAll('style').forEach(style => style.remove());
+                document.body.replaceChildren(...next.body.childNodes);
+                const row = document.getElementById('\(WebPages.anchor(low.key))');
+                const effective = el => el ? Number(getComputedStyle(el).opacity) * effective(el.parentElement) : 1;
+                return ['.main', '.pill', '.more'].map(selector => effective(row.querySelector(selector)));
+            })()
+            """)
+            let expected = [0.55, state.boardColorScheme == .classic ? 0.55 : 1.0, 0.33]
+            #expect(opacity as? [Double] == expected)
+        }
         let image = try await web.takeSnapshot(configuration: nil)
         let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
-        try png.write(to: directory.appendingPathComponent("web-\(width).png"))
-        let cancelled = try await web.evaluateJavaScript("""
-        (() => {
-          const button = document.querySelector('button.merge');
-          button.focus();
-          button.click();
-          const dialog = document.querySelector('dialog[open]');
-          if (!dialog || !dialog.textContent.includes('sample/atlas#42 into main')) return false;
-          const submit = dialog.querySelector('form[method=post] button');
-          if (submit.value !== 'SQUASH' || !submit.textContent.includes('Merge now')) return false;
-          let posted = false;
-          submit.form.addEventListener('submit', event => { event.preventDefault(); posted = true; });
-          dialog.querySelector('[autofocus]').click();
-          return !dialog.open && !posted && document.activeElement === button;
-        })()
-        """)
-        #expect(cancelled as? Bool == true)
+        try png.write(to: directory.appendingPathComponent("\(prefix)web-\(width).png"))
+        if state.pullRequests.contains(where: { $0.number == 42 }) {
+            let cancelled = try await web.evaluateJavaScript("""
+            (() => {
+              const button = document.querySelector('button.merge');
+              button.focus();
+              button.click();
+              const dialog = document.querySelector('dialog[open]');
+              if (!dialog || !dialog.textContent.includes('sample/atlas#42 into main')) return false;
+              const submit = dialog.querySelector('form[method=post] button');
+              if (submit.value !== 'SQUASH' || !submit.textContent.includes('Merge now')) return false;
+              let posted = false;
+              submit.form.addEventListener('submit', event => { event.preventDefault(); posted = true; });
+              dialog.querySelector('[autofocus]').click();
+              return !dialog.open && !posted && document.activeElement === button;
+            })()
+            """)
+            #expect(cancelled as? Bool == true)
+        }
         let submission = try await web.evaluateJavaScript("""
         (() => {
           document.querySelector('.repos summary').click();
@@ -198,7 +357,7 @@ struct MacInterfaceTests {
     }
 }
 
-@MainActor private func captureMacBoard(_ state: AppState, in directory: URL) async throws {
+@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, prefix: String) async throws {
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
             let frame = NSRect(x: 0, y: 0, width: width, height: height)
@@ -209,7 +368,7 @@ struct MacInterfaceTests {
             window.setContentSize(frame.size)
 
             try await waitForRows(state.pullRequests.count, in: host, window: window)
-            try capture(host, in: window, to: directory.appendingPathComponent("board-\(size)-\(theme).png"))
+            try capture(host, in: window, to: directory.appendingPathComponent("\(prefix)board-\(size)-\(theme).png"))
         }
     }
 }
