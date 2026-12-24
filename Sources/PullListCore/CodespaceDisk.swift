@@ -3,34 +3,45 @@ import Foundation
 extension CodespaceRunner {
     private static let minimumFreeGiB = 10
 
-    struct LowDiskSpace: LocalizedError {
-        let codespace: String
-        let freeKiB: Int
-        let forTests: Bool
+    enum DiskCheckFailure: LocalizedError {
+        case low(codespace: String, freeKiB: Int, forTests: Bool, cleanupConfirmed: Bool)
+        case unavailable(codespace: String)
 
         var errorDescription: String? {
-            let worktrees = forTests ? "Pull List test worktrees" : "Pull List agent worktrees"
-            return "\(codespace) has only \(freeKiB / 1024) MiB free in /workspaces (needs \(minimumFreeGiB) GiB) after cleanup of idle \(worktrees). Free space or use another Codespace."
+            switch self {
+            case let .low(codespace, freeKiB, forTests, cleanupConfirmed):
+                let worktrees = forTests ? "Pull List test worktrees" : "Pull List agent worktrees"
+                let detail = cleanupConfirmed ? " after cleanup of idle \(worktrees)" : ". Couldn't confirm cleanup"
+                return "\(codespace) has only \(freeKiB / 1024) MiB free in /workspaces (needs \(minimumFreeGiB) GiB)\(detail). Free space or use another Codespace."
+            case let .unavailable(codespace):
+                return "Couldn't check free disk space in \(codespace). Verify SSH in Settings > Codespaces."
+            }
         }
     }
 
     static func ensureDiskSpace(in codespace: String, forTests: Bool = false,
+                                retryDelay: TimeInterval = 5,
                                 ssh: (String, String, TimeInterval) throws -> Data? = CodespaceRunner.ssh) throws {
         let minimumFreeKiB = minimumFreeGiB * 1024 * 1024
-        let script = "set -- \(root) \(minimumFreeKiB) /proc \(forTests ? "tests" : "agents")\n" + diskSpaceScript
-        let fields = try ssh(codespace, script, 1800).map {
-            String(decoding: $0, as: UTF8.self).split(whereSeparator: \.isWhitespace)
+        let arguments = "set -- \(root) \(minimumFreeKiB) /proc \(forTests ? "tests" : "agents")\n"
+        func check(_ script: String, timeout: TimeInterval, cleanup: Bool) throws -> Bool {
+            guard let data = try ssh(codespace, arguments + script, timeout) else { return false }
+            let fields = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isWhitespace)
+            if fields == ["ready"] { return true }
+            guard fields.count == 2, fields[0] == "low",
+                  let free = Int(fields[1]), free >= 0, free < minimumFreeKiB else { return false }
+            throw DiskCheckFailure.low(codespace: codespace, freeKiB: free, forTests: forTests, cleanupConfirmed: cleanup)
         }
-        if fields == ["ready"] { return }
-        guard let fields, fields.count == 2, fields[0] == "low",
-              let free = Int(fields[1]), free >= 0 else {
-            throw CLIRunner.Failure(message: "Couldn't check free disk space in \(codespace). Verify SSH in Settings > Codespaces.")
+        if try check(diskSpaceScript, timeout: 1800, cleanup: true) { return }
+        // A lost SSH response doesn't mean the cleanup didn't run.
+        if forTests {
+            Thread.sleep(forTimeInterval: retryDelay)
+            if try check(diskProbeScript + "\necho \"low $free\"", timeout: 60, cleanup: false) { return }
         }
-        throw LowDiskSpace(codespace: codespace, freeKiB: free, forTests: forTests)
+        throw DiskCheckFailure.unavailable(codespace: codespace)
     }
 
-    /// Below the minimum, reclaims idle worktrees for the launching role, including local changes. Branches stay in their clones.
-    static let diskSpaceScript = #"""
+    private static let diskProbeScript = #"""
     export LC_ALL=C GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1
     shopt -s nullglob
     root=$1
@@ -48,6 +59,10 @@ extension CodespaceRunner {
 
     free=$(free_kib) || exit 1
     if (( free >= minimum_free )); then echo ready; exit 0; fi
+    """#
+
+    /// Below the minimum, reclaims idle worktrees for the launching role, including local changes. Branches stay in their clones.
+    static let diskSpaceScript = diskProbeScript + "\n" + #"""
 
     in_use=()
     for process in "$proc"/[0-9]*; do

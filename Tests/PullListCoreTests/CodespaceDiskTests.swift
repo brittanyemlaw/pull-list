@@ -144,7 +144,35 @@ private let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test",
     #expect(state.testCandidates([testBox], since: Date().addingTimeInterval(1)).map(\.name) == [testBox.name])
 }
 
-@Test @MainActor func failedDiskProbeDoesNotRetryOrExcludeTheTester() async throws {
+@Test func missingDiskResponseRechecksSpaceWithoutRepeatingCleanup() throws {
+    let fixture = try DiskFixture()
+    defer { fixture.cleanUp() }
+    let tree = try fixture.testWorktree()
+    var attempts = 0
+    do {
+        try CodespaceRunner.ensureDiskSpace(in: testBox.name, forTests: true, retryDelay: 0) { _, script, _ in
+            attempts += 1
+            return attempts == 1 ? nil : try fixture.preflight(script)
+        }
+        Issue.record("Accepted a low disk reading")
+    } catch let failure as CodespaceRunner.DiskCheckFailure {
+        #expect(failure.localizedDescription.contains("4 MiB free"))
+        #expect(failure.localizedDescription.contains("Couldn't confirm cleanup"))
+    }
+    #expect(attempts == 2)
+    #expect(FileManager.default.fileExists(atPath: tree.path))
+}
+
+@Test func transientDiskProbeFailureRecoversOnTheSameTester() throws {
+    var attempts = 0
+    try CodespaceRunner.ensureDiskSpace(in: testBox.name, forTests: true, retryDelay: 0) { _, _, _ in
+        attempts += 1
+        return Data((attempts == 1 ? "invalid" : "ready").utf8)
+    }
+    #expect(attempts == 2)
+}
+
+@Test @MainActor func failedDiskProbeRequeuesTheStackForAnotherTester() async throws {
     let state = queuedStack()
     let task = state.launchTest(state.pullRequests, codespace: testBox, hasAlternative: true, ssh: { _, _, _ in nil }) { _, _ in
         Issue.record("Launched without checking disk space")
@@ -153,9 +181,10 @@ private let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test",
     await task?.value
     for member in state.pullRequests {
         let test = try #require(state.codespaceTests[member.key])
-        #expect(test.status == .blocked)
-        #expect(test.summary?.contains("Verify SSH") == true)
-        #expect(state.testCandidates([testBox], since: test.startedAt).map(\.name) == [testBox.name])
+        #expect(test.status == .queued)
+        #expect(test.codespace == nil)
+        #expect(test.stack == state.pullRequests.map(\.key))
+        #expect(state.testCandidates([testBox], since: test.startedAt).isEmpty)
     }
 }
 
