@@ -37,6 +37,21 @@ The **main pill** shows the current step. A smaller pill can show work running a
 
 An accent bar marks rows that need you. The badge beside the PR number shows conflicts, readiness, or merge queue status.
 
+**Settings › General › Board color scheme** defaults to **Interaction Based**, including after an update. Choose **Classic** for the original colors. Changes show up immediately on the Mac and on paired browsers at their next refresh. The labels, actions and custom check lane colors stay the same.
+
+| Interaction Based | Examples |
+| --- | --- |
+| Yellow — quick decision | Fixhelp or Autofix results, plan questions or approval |
+| Magenta — more work | Drafts, requested changes, plans that need work, issue rewrites after approval |
+| Green — ready to move on | Approved plans and PRs, Build or ADR, merged issues ready to batch |
+| Blue — waiting | Pending checks, queued agents and reruns, requested reviews, batched rollouts |
+| Dark purple — running | Planning, building, testing or answering a question |
+| Orange — check a possible problem | Copilot findings to Autofix, test blocked |
+| Pink — routine follow-up | Re-request a stale Copilot review, including one with resolved comments |
+| Teal — optional next step | Start Fixhelp from the comment count, read an answer or request review |
+| Gray — unavailable | Blocked or working elsewhere |
+| Red — failure | Failed checks, tests or agents |
+
 | When you see | What to do |
 | --- | --- |
 | `failing` with a retry arrow | Rerun failed jobs or request a fresh check. If GitHub isn't ready, Pull List queues the rerun for up to 30 minutes. |
@@ -82,6 +97,10 @@ On a draft PR, **Autofix** can address review comments, CI failures, merge confl
 
 Once a PR is ready for review, **Fixhelp** proposes changes first. The next round applies only what you accepted. **Ask Autofix…** is different: your explicit request authorizes a fix even on a ready PR. Use **Autofix Notes…** for instructions that should apply every round on that PR.
 
+**Autofix: blocked** or **Fixhelp: blocked** means the agent is waiting on something external, like another PR merging. Click the gray pill to see why. If you also have decisions to make, **for you** appears first. Auto waits until a push, a change in failing checks, new feedback, or you clear or replace the result. A commit the agent reports pushing in the blocked round doesn't count as a new push. Pull List doesn't poll the other PR. If the dependency clears without a visible change here, tell the agent what changed and click **Next Round**, or choose **Start Over** for a fresh run.
+
+This doesn't set **Blocked** priority, which parks the whole PR. **Test blocked** means the Codespace tester couldn't finish its run.
+
 Pull List can update the PR description and resolve completed bot-started threads on your behalf. It leaves human-started threads open. You can review description changes and undo them from the results.
 
 For a question rather than a fix, choose **Ask Copilot…**. On fork PRs, chat uses a verified read-only checkout of the PR head. Autofix and Codespace tests are unavailable on forks.
@@ -121,7 +140,11 @@ New installations have no pools. A pool tells Pull List **which work it covers**
 
 **Agents always have a reserved Codespace.** Tests can't use it, even through another pool. You need at least two Codespaces to run both roles. A tests-only pool doesn't reserve one. Enabled pools allow background discovery and read-only checks of Pull List's test worktrees. Jobs can start stopped Codespaces and incur charges.
 
-Before launching an agent or test, Pull List checks for 10 GiB of free space in the Codespace's `/workspaces` volume. If space is low, it removes worktrees that no process is using and that are at least 10 minutes old, including local changes and ignored files. Agent launches clean up plan, autofix, build and chat worktrees in current and legacy storage. Test launches clean up only unlocked, registered Git worktrees inside Pull List's test-run folders. Other checkouts, shared caches and tool installations are left alone. Branches stay in their clones, and a resumed chat checks out its worktree again. If there's still too little space, the launch is blocked and reports how much is free.
+Before launching an agent or test, Pull List checks for 10 GiB of free space in the Codespace's `/workspaces` volume. If space is low, it removes worktrees that no process is using and that are at least 10 minutes old, including local changes and ignored files. Agent launches clean up plan, autofix, build and chat worktrees in current and legacy storage. Test launches clean up only unlocked, registered Git worktrees inside Pull List's test-run folders. Other checkouts, shared caches and tool installations are left alone. Branches stay in their clones, and a resumed chat checks out its worktree again.
+
+If a tester's disk check returns no usable result, Pull List waits five seconds and checks free space again without repeating cleanup. If space is still low or can't be verified, queued tests skip that Codespace and wait for another tester in the same pool. A stack stays together. If no eligible tester passes the check, the test is blocked. A new test or manual retry checks space again. Agents stay on their reserved Codespace and report the failure. If the test folders are empty, check `docker system df` for unused images sharing the disk. Pull List doesn't delete Docker images, containers or volumes.
+
+Tests prefer a free Codespace that isn't shutting down. If the selected Codespace is shutting down, Pull List waits up to five minutes for shutdown to finish before requesting a start.
 
 The **Codespace test** agent runs on your Mac and connects over SSH. Its default prompt compares the PR's base and head in isolated worktrees. It asks for evidence appropriate to the change, such as CLI output, API responses, or before-and-after screenshots. For visual changes it can update the PR's screenshots section. Right-click a PR to see results, retry, skip the test, or turn testing off for that repository.
 
@@ -155,7 +178,7 @@ Only `id`, `label`, and `match` are required. Matching is a case-insensitive sub
 
 ## Transfer settings
 
-Choose **Settings › General › Export Settings…** to save `pull-list-settings.json`. It includes your prompts, models, agent environments, clone path, repository overrides, workflow preferences, Codespace pools, repository test exclusions, active check lanes, disabled plugins, sort order, and screenshot redaction preference.
+Choose **Settings › General › Export Settings…** to save `pull-list-settings.json`. It includes your prompts, models, agent environments, clone path, repository overrides, workflow preferences, Codespace pools, repository test exclusions, active check lanes, disabled plugins, sort order, board color scheme, and screenshot redaction preference. Importing a file without a color scheme selects **Interaction Based**.
 
 On the receiving Mac, choose **Import Settings…**, review the file, then click **Replace Settings**. This replaces the settings above rather than merging them. Empty lists clear previous entries. Export your current setup first if you want a backup.
 
@@ -226,7 +249,7 @@ gh run download "$run" -n "base-$base" -D "$out/before"
 gh run download "$run" -n "head-$head" -D "$out/after"
 ```
 
-Compare matching PNGs side by side. Check `board-*.png` for the native macOS board at narrow and wide widths in light and dark mode, and `web-390.png` and `web-1180.png` for phone and desktop browser layouts. Check both even if one should stay unchanged. The web screenshots use the real board HTML and assets in WebKit, not a live server. They don't exercise pairing or actions.
+Compare matching PNGs side by side. Classic keeps the original filenames. Interaction Based adds an `interaction-based-` prefix. Check `board-*.png` for the native macOS board at narrow and wide widths in light and dark mode, and `web-390.png` and `web-1180.png` for phone and desktop browser layouts. Check both even if one should stay unchanged. The web screenshots use the real board HTML and assets in WebKit, not a live server. They don't exercise pairing or actions.
 
 **For sheets and menus**, check the Mac job logs for interaction tests. The board screenshots don't show the New Issue sheet. Look for both cases in `gh run view "$run" --log`:
 

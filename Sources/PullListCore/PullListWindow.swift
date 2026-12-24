@@ -8,6 +8,16 @@ public final class PullListAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let commands = AppState.shared.commands
+        guard commands.hasPendingCancellations else { return .terminateNow }
+        Task {
+            await commands.waitForCancellations()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 }
 
 public struct PullListWindow: Scene {
