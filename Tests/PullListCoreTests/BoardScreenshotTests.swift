@@ -232,12 +232,44 @@ struct MacInterfaceTests {
     for pr in state.pullRequests where pr.number == 41 || pr.number == 44 {
         state.agentRuns[pr.key] = blockedRun(pr, kind: pr.isDraft ? .autofix : .fixhelp)
     }
-    try await captureWebBoard(state, in: directory)
-    try await captureMacBoard(state, in: directory)
+
+    let agents = AppState(previewItems: [
+        item(46, "Clarify which routes to keep", .success, .none),
+        item(47, "Choose a default zoom level", .none, .none, issue: true),
+        item(48, "Support route exports", .none, .none, issue: true),
+        item(49, "Plan a multi-day trip", .none, .none, issue: true),
+        item(50, "Add offline search", .none, .none, issue: true),
+        item(51, "Sync trail notes", .success, .none),
+    ])
+    for row in agents.pullRequests {
+        var run = AgentRun(phase: .done, kind: row.isIssue ? .plan : .fixhelp, repo: row.repo,
+                           headRef: "", baseRef: "main", prompt: "", startedAt: .now, updatedAt: .now)
+        switch row.number {
+        case 47: run.planStatus = .completeWithQuestions
+        case 48:
+            run.planStatus = .complete
+            agents.annotations[row.key] = Annotation(priority: .low)
+        case 49: run.planStatus = .needsWork
+        case 50: run.phase = .running
+        default:
+            if row.number == 51 { run.kind = .autofix }
+            run.issues = [AgentIssue(id: 1, title: "Confirm change", description: "", status: .proposal)]
+        }
+        agents.agentRuns[row.key] = run
+    }
+
+    for (board, name) in [(state, ""), (agents, "agents-")] {
+        for scheme in [BoardColorScheme.interactionBased, .classic] {
+            board.boardColorScheme = scheme
+            let prefix = (scheme == .interactionBased ? "interaction-based-" : "") + name
+            try await captureWebBoard(board, in: directory, prefix: prefix)
+            try await captureMacBoard(board, in: directory, prefix: prefix)
+        }
+    }
     try captureCodespaceSettings(in: directory)
 }
 
-@MainActor private func captureWebBoard(_ state: AppState, in directory: URL) async throws {
+@MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String) async throws {
     // Serve the same assets from disk without starting a listener or pairing a device.
     let assets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
@@ -262,10 +294,24 @@ struct MacInterfaceTests {
         try #require(!web.isLoading)
         let rows = try await web.evaluateJavaScript("document.querySelectorAll('.board > li').length")
         try #require(rows as? Int == state.pullRequests.count)
+        if let low = state.pullRequests.first(where: { state.annotation(for: $0).priority == .low }) {
+            let opacity = try await web.evaluateJavaScript("""
+            (() => {
+                const next = new DOMParser().parseFromString(document.documentElement.outerHTML, 'text/html');
+                document.head.querySelectorAll('style').forEach(style => style.remove());
+                document.body.replaceChildren(...next.body.childNodes);
+                const row = document.getElementById('\(WebPages.anchor(low.key))');
+                const effective = el => el ? Number(getComputedStyle(el).opacity) * effective(el.parentElement) : 1;
+                return ['.main', '.pill', '.more'].map(selector => effective(row.querySelector(selector)));
+            })()
+            """)
+            let expected = [0.55, state.boardColorScheme == .classic ? 0.55 : 1.0, 0.33]
+            #expect(opacity as? [Double] == expected)
+        }
         let image = try await web.takeSnapshot(configuration: nil)
         let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
-        try png.write(to: directory.appendingPathComponent("web-\(width).png"))
+        try png.write(to: directory.appendingPathComponent("\(prefix)web-\(width).png"))
         let submission = try await web.evaluateJavaScript("""
         (() => {
           document.querySelector('.repos summary').click();
@@ -279,7 +325,7 @@ struct MacInterfaceTests {
     }
 }
 
-@MainActor private func captureMacBoard(_ state: AppState, in directory: URL) async throws {
+@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, prefix: String) async throws {
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
             let frame = NSRect(x: 0, y: 0, width: width, height: height)
@@ -290,7 +336,7 @@ struct MacInterfaceTests {
             window.setContentSize(frame.size)
 
             try await waitForRows(state.pullRequests.count, in: host, window: window)
-            try capture(host, in: window, to: directory.appendingPathComponent("board-\(size)-\(theme).png"))
+            try capture(host, in: window, to: directory.appendingPathComponent("\(prefix)board-\(size)-\(theme).png"))
         }
     }
 }

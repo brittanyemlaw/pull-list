@@ -37,6 +37,21 @@ The **main pill** shows the current step. A smaller pill can show work running a
 
 An accent bar marks rows that need you. The badge beside the PR number shows conflicts, readiness, or merge queue status.
 
+**Settings › General › Board color scheme** defaults to **Interaction Based**, including after an update. Choose **Classic** for the original colors. Changes show up immediately on the Mac and on paired browsers at their next refresh. The labels, actions and custom check lane colors stay the same.
+
+| Interaction Based | Examples |
+| --- | --- |
+| Yellow — quick decision | Fixhelp or Autofix results, plan questions or approval |
+| Magenta — more work | Drafts, requested changes, plans that need work, issue rewrites after approval |
+| Green — ready to move on | Approved plans and PRs, Build or ADR, merged issues ready to batch |
+| Blue — waiting | Pending checks, queued agents and reruns, requested reviews, batched rollouts |
+| Dark purple — running | Planning, building, testing or answering a question |
+| Orange — check a possible problem | Copilot findings to Autofix, test blocked |
+| Pink — routine follow-up | Re-request a stale Copilot review, including one with resolved comments |
+| Teal — optional next step | Start Fixhelp from the comment count, read an answer or request review |
+| Gray — unavailable | Blocked or working elsewhere |
+| Red — failure | Failed checks, tests or agents |
+
 | When you see | What to do |
 | --- | --- |
 | `failing` with a retry arrow | Rerun failed jobs or request a fresh check. If GitHub isn't ready, Pull List queues the rerun for up to 30 minutes. |
@@ -163,7 +178,7 @@ Only `id`, `label`, and `match` are required. Matching is a case-insensitive sub
 
 ## Transfer settings
 
-Choose **Settings › General › Export Settings…** to save `pull-list-settings.json`. It includes your prompts, models, agent environments, clone path, repository overrides, workflow preferences, Codespace pools, repository test exclusions, active check lanes, disabled plugins, sort order, and screenshot redaction preference.
+Choose **Settings › General › Export Settings…** to save `pull-list-settings.json`. It includes your prompts, models, agent environments, clone path, repository overrides, workflow preferences, Codespace pools, repository test exclusions, active check lanes, disabled plugins, sort order, board color scheme, and screenshot redaction preference. Importing a file without a color scheme selects **Interaction Based**.
 
 On the receiving Mac, choose **Import Settings…**, review the file, then click **Replace Settings**. This replaces the settings above rather than merging them. Empty lists clear previous entries. Export your current setup first if you want a backup.
 
@@ -234,7 +249,7 @@ gh run download "$run" -n "base-$base" -D "$out/before"
 gh run download "$run" -n "head-$head" -D "$out/after"
 ```
 
-Compare matching PNGs side by side. Check `board-*.png` for the native macOS board at narrow and wide widths in light and dark mode, and `web-390.png` and `web-1180.png` for phone and desktop browser layouts. Check both even if one should stay unchanged. The web screenshots use the real board HTML and assets in WebKit, not a live server. They don't exercise pairing or actions.
+Compare matching PNGs side by side. Classic keeps the original filenames. Interaction Based adds an `interaction-based-` prefix. Check `board-*.png` for the native macOS board at narrow and wide widths in light and dark mode, and `web-390.png` and `web-1180.png` for phone and desktop browser layouts. Check both even if one should stay unchanged. The web screenshots use the real board HTML and assets in WebKit, not a live server. They don't exercise pairing or actions.
 
 **For sheets and menus**, check the Mac job logs for interaction tests. The board screenshots don't show the New Issue sheet. Look for both cases in `gh run view "$run" --log`:
 

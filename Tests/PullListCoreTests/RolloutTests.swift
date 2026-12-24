@@ -275,7 +275,7 @@ struct RolloutTests {
         original.buildTaskID = "old"
         var replacement = run()
         replacement.buildTaskID = "new"
-        replacement.buildProgress = "running"
+        replacement.buildTaskState = "running"
         state.agentRuns[issue] = original
         await state.checkBuild(key: issue, run: original, task: { _, _ in
             state.agentRuns[issue] = replacement
@@ -284,11 +284,13 @@ struct RolloutTests {
         #expect(state.agentRuns[issue] == replacement)
 
         await state.checkBuild(key: issue, run: replacement, task: { _, id in
-            .init(id: id, html_url: nil, state: "completed",
+            .init(id: id, html_url: "https://github.com/task", state: "completed",
                   sessions: [.init(id: "session", state: "completed", created_at: nil)])
         }, reply: { _ in
+            #expect(state.buildTaskURL(for: replacement)?.absoluteString == "https://github.com/task")
             state.signedIn = false
             state.signedIn = true
+            #expect(state.buildTaskURL(for: replacement) == nil)
             throw URLError(.notConnectedToInternet)
         })
         #expect(state.signedIn)
@@ -305,9 +307,9 @@ struct RolloutTests {
         state.agentRuns[issue] = replacement
 
         let old = AgentClient.AgentTask(id: "old", html_url: "https://github.com/old", state: "queued", sessions: [])
-        state.finishCloudLaunch(key: issue, startedAt: original, kind: .build, result: .success(old))
+        state.finishCloudLaunch(key: issue, startedAt: original, result: .success(old))
         #expect(state.agentRuns[issue] == replacement)
-        state.finishCloudLaunch(key: issue, startedAt: original, kind: .build, result: .failure(URLError(.timedOut)))
+        state.finishCloudLaunch(key: issue, startedAt: original, result: .failure(URLError(.timedOut)))
         #expect(state.agentRuns[issue] == replacement)
     }
 
