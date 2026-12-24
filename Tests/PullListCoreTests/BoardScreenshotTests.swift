@@ -121,6 +121,9 @@ struct MacInterfaceTests {
         item(45, "Add a keyboard shortcut to recenter the map", .success, .none, draft: true),
     ])
 
+    for pr in state.pullRequests where pr.number == 41 || pr.number == 44 {
+        state.agentRuns[pr.key] = blockedRun(pr, kind: pr.isDraft ? .autofix : .fixhelp)
+    }
     try await captureWebBoard(state, in: directory)
     try await captureMacBoard(state, in: directory)
     try captureCodespaceSettings(in: directory)

@@ -560,7 +560,7 @@ public final class AppState {
                 queuedReruns[key] = nil
                 continue
             }
-            guard !rerunningChecks.contains(pr.id) else { continue }
+            guard agentRuns[key]?.blocked(on: pr) != true, !rerunningChecks.contains(pr.id) else { continue }
             rerunningChecks.insert(pr.id)
             Task {
                 defer { self.rerunningChecks.remove(pr.id) }
@@ -883,11 +883,13 @@ public final class AppState {
         let kind: AgentKind = forced ?? (pr.isIssue ? .plan : continuing == .fixhelp ? .fixhelp : pr.isDraft ? .autofix : .fixhelp)
         let head = pr.originHead
         let flags = rolloutAccount.flatMap { annotation(for: pr).rollouts[$0]?.flags }
-        let prompt = AgentPrompt.render(for: pr, kind: kind, lastRound: lastRound, humanInput: humanInput, notes: annotation(for: pr).autofixNotes, flags: flags)
+        let blockers = lastRound == nil ? agentRuns[pr.key]?.issues?.filter { $0.status == .blocked } : nil
+        let prompt = AgentPrompt.render(for: pr, kind: kind, lastRound: lastRound, humanInput: humanInput, notes: annotation(for: pr).autofixNotes, flags: flags, blockers: blockers)
         var run = AgentRun(
             phase: .starting, kind: kind, repo: pr.repo, headRef: head ?? "", baseRef: base, headOid: pr.headOid,
             prompt: prompt, startedAt: Date(), updatedAt: Date(), progress: "\(kind.label) starting"
         )
+        if kind.isFix { run.workAtStart = FixWork(pr) }
         run.rolloutAccount = rolloutAccount ?? pendingAccount
         run.lastRoundInput = lastRound
         run.humanInput = humanInput
@@ -1833,6 +1835,7 @@ public final class AppState {
                 } else if let issues {
                     $0.issues = issues
                     $0.phase = .done
+                    if $0.hasBlocker { $0.pushedHead = AgentPrompt.parsePushedHead(content) }
                 } else {
                     $0.phase = .failed
                     $0.error = content.isEmpty ? "the agent finished without a reply" : "the agent's reply wasn't in the expected format"
@@ -1844,7 +1847,15 @@ public final class AppState {
                     annotations[key, default: Annotation()].rollouts[account, default: RolloutNote()].flags = flags
                     save()
                 }
+                let blocked = issues.contains { $0.status == .blocked }
+                // The waiting step now prevents retries. Don't let the old stamp mask new work on this head.
+                if blocked, autoFired.removeValue(forKey: key) != nil {
+                    UserDefaults.standard.set(autoFired, forKey: "autoFired")
+                }
                 let refs = AgentPrompt.parseResolve(content)
+                if blocked, !refs.isEmpty {
+                    updateRun(key) { $0.resolveNote = "Left threads open because this round reported a blocker." }
+                }
                 let body = AgentPrompt.parseBody(content)
                 let summary = AgentPrompt.parseBodyChanges(content)
                 let ready = pullRequests.first { $0.key == key }.map { !$0.isDraft } ?? false
@@ -1852,12 +1863,12 @@ public final class AppState {
                     updateRun(key) {
                         $0.needsApproval = true
                         $0.approvedIssues = []
-                        $0.pendingResolve = refs
+                        $0.pendingResolve = blocked ? [] : refs
                         $0.pendingBody = body
                         $0.pendingBodySummary = summary
                     }
                 } else {
-                    await resolveThreads(key: key, repo: run.repo, refs: refs)
+                    if !blocked { await resolveThreads(key: key, repo: run.repo, refs: refs) }
                     if let body { await replaceBody(key: key, repo: run.repo, body: body, summary: summary) }
                 }
             }
