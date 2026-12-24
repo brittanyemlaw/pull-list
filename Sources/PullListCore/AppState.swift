@@ -48,6 +48,8 @@ public final class AppState {
     var recentEmoji: [String] = []
     var requestingCopilot: Set<String> = []
     var rerunningChecks: Set<String> = []
+    private(set) var merging: Set<String> = []
+    private var refreshAfterMerge = false
     var signedIn: Bool {
         didSet {
             if !signedIn { showAllRepositories() }
@@ -322,7 +324,15 @@ public final class AppState {
         let session = pendingAccount
         refreshCodespacePool()
         isLoading = true
-        defer { if session == pendingAccount { isLoading = false } }
+        defer {
+            if session == pendingAccount {
+                isLoading = false
+                if refreshAfterMerge {
+                    refreshAfterMerge = false
+                    Task { await refresh() }
+                }
+            }
+        }
         errorMessage = nil
         do {
             let fetched = try await fetch()
@@ -520,6 +530,54 @@ public final class AppState {
     func open(_ pr: WorkItem) {
         markSeen(pr)
         if let url = URL(string: pr.url) { NSWorkspace.shared.open(url) }
+    }
+
+    func mergeFromWeb(_ form: [String: String]) async -> String? {
+        guard let key = form["key"], let offer = pullRequests.first(where: { $0.key == key })?.mergeOffer,
+              let action = offer.confirmedAction(form) else { return Self.mergeChanged }
+        return await merge(offer, action: action)
+    }
+
+    private static let mergeChanged = "This pull request changed. Check the board and confirm again."
+
+    func merge(_ offer: MergeOffer, action: MergeAction,
+               recheck: (String, [LaneSpec]) async throws -> MergeOffer? = GitHubClient.mergeOffer,
+               submit: (MergeOffer, MergeAction) async throws -> Void = { try await GitHubClient.submitMerge($0, action: $1) },
+               recorded: (MergeOffer, MergeAction) async throws -> Bool = GitHubClient.mergeRecorded
+    ) async -> String? {
+        guard signedIn, offer.actions.contains(action),
+              pullRequests.first(where: { $0.id == offer.id })?.mergeOffer == offer else { return Self.mergeChanged }
+        guard merging.insert(offer.id).inserted else { return "A merge request is already in progress." }
+        defer { merging.remove(offer.id) }
+        let session = pendingAccount
+        var failure: String?
+        var submitted = false
+        do {
+            let latest = try await recheck(offer.id, lanes)
+            guard session == pendingAccount else { return Self.mergeChanged }
+            if latest == offer, pullRequests.first(where: { $0.id == offer.id })?.mergeOffer == offer {
+                submitted = true
+                try await submit(offer, action)
+            } else {
+                failure = Self.mergeChanged
+            }
+        } catch where submitted {
+            guard session == pendingAccount else { return Self.mergeChanged }
+            let message = "Couldn't confirm \(offer.key). Check GitHub before trying again. \(error.localizedDescription)"
+            do {
+                if try await !recorded(offer, action) { failure = message }
+            } catch {
+                failure = "\(message) \(error.localizedDescription)"
+            }
+        } catch {
+            failure = "Couldn't recheck \(offer.key). Nothing submitted. \(error.localizedDescription)"
+        }
+        guard session == pendingAccount else { return Self.mergeChanged }
+        if !isPreview {
+            if isLoading { refreshAfterMerge = true }
+            else { await refresh() }
+        }
+        return failure
     }
 
     func approveWorkflows(_ pr: WorkItem) async {
@@ -1995,7 +2053,9 @@ public final class AppState {
             key: pr.key, repo: pr.repo, number: pr.number, title: pr.title, url: pr.url,
             emoji: note.emoji, isIssue: pr.isIssue, priority: note.priority.rawValue,
             pill: pill(for: pr), needsYou: current?.engage == true,
-            lanes: pr.isIssue ? [] : visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } }
+            lanes: pr.isIssue ? [] : visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } },
+            mergeOffer: merging.contains(pr.id) ? nil : pr.mergeOffer,
+            queueLabel: pr.inMergeQueue ? (pr.shipState == .none || pr.shipState == .ready ? "queued" : pr.shipState.label) : nil
         )
     }
 

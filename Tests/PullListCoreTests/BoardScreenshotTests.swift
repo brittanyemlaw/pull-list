@@ -6,12 +6,12 @@ import WebKit
 
 func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: ReviewState,
           issue: Bool = false, parent: String? = nil, draft: Bool = false,
-          repo: String = "sample/atlas") -> WorkItem {
+          repo: String = "sample/atlas", head: String? = nil, queued: Bool = false) -> WorkItem {
     WorkItem(id: "\(number)", kind: issue ? .issue : .pullRequest, number: number, title: title,
              repo: repo, url: "https://example.org/\(number)", isDraft: draft,
              updatedAt: Date(timeIntervalSince1970: 1_700_000_000), checks: checks, review: review,
              copilot: .absent, lastFeedbackAt: nil, mergeable: issue ? nil : "MERGEABLE", lanes: [:],
-             queueState: nil, queuePosition: nil, headOid: nil, checksDeferred: false, headCommittedAt: nil,
+             queueState: queued ? "QUEUED" : nil, queuePosition: queued ? 2 : nil, headOid: head, checksDeferred: false, headCommittedAt: nil,
              copilotReviewedAt: nil, relations: [issue ? .assigned : .authored], parentID: parent)
 }
 
@@ -220,12 +220,16 @@ struct MacInterfaceTests {
     let directory = URL(fileURLWithPath: path, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     _ = NSApplication.shared
+    var ready = item(42, "Show download progress on the map", .success, .approved, parent: "40", head: "abc")
+    ready.baseRef = "main"
+    ready.mergeStateStatus = "CLEAN"
+    ready.mergeOptions = [.squash]
     let state = AppState(previewItems: [
         item(40, "Make offline maps available on the trail", .none, .none, issue: true),
         item(41, "Keep downloaded regions when the cache fills up", .failure, .none, parent: "40", draft: true),
-        item(42, "Show download progress on the map", .success, .approved, parent: "40"),
+        ready,
         item(43, "Filter saved routes by difficulty", .pending, .reviewRequired),
-        item(44, "Use metric distances in route summaries", .success, .reviewRequired),
+        item(44, "Use metric distances in route summaries", .success, .approved, queued: true),
         item(45, "Add a keyboard shortcut to recenter the map", .success, .none, draft: true),
     ])
 
@@ -312,6 +316,24 @@ struct MacInterfaceTests {
         let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         try png.write(to: directory.appendingPathComponent("\(prefix)web-\(width).png"))
+        if state.pullRequests.contains(where: { $0.number == 42 }) {
+            let cancelled = try await web.evaluateJavaScript("""
+            (() => {
+              const button = document.querySelector('button.merge');
+              button.focus();
+              button.click();
+              const dialog = document.querySelector('dialog[open]');
+              if (!dialog || !dialog.textContent.includes('sample/atlas#42 into main')) return false;
+              const submit = dialog.querySelector('form[method=post] button');
+              if (submit.value !== 'SQUASH' || !submit.textContent.includes('Merge now')) return false;
+              let posted = false;
+              submit.form.addEventListener('submit', event => { event.preventDefault(); posted = true; });
+              dialog.querySelector('[autofocus]').click();
+              return !dialog.open && !posted && document.activeElement === button;
+            })()
+            """)
+            #expect(cancelled as? Bool == true)
+        }
         let submission = try await web.evaluateJavaScript("""
         (() => {
           document.querySelector('.repos summary').click();
@@ -322,6 +344,16 @@ struct MacInterfaceTests {
         """)
         let fields = WebPages.form(try #require(submission as? String))
         #expect(fields == ["repo": "sample/atlas", "visible": "0"])
+        let dialogs = ["a-b/c#42", "a/b-c#42"].enumerated().map { index, key in
+            WebPages.mergeButton(MergeOffer(id: "\(index)", key: key, head: "abc", base: "main", actions: [.squash]))
+        }.joined()
+        let labelled = try await web.callAsyncJavaScript("""
+        document.body.innerHTML = html;
+        const dialogs = [...document.querySelectorAll('dialog')];
+        return dialogs.length === 2 && dialogs.every(dialog =>
+          dialog.contains(document.getElementById(dialog.getAttribute('aria-labelledby'))));
+        """, arguments: ["html": dialogs], in: nil, contentWorld: .page)
+        #expect(labelled as? Bool == true)
     }
 }
 
