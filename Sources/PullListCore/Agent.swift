@@ -5,6 +5,7 @@ struct AgentIssue: Codable, Hashable, Identifiable, Sendable {
     enum Status: String, Codable, Sendable, CaseIterable {
         case humanInput = "human input"
         case proposal
+        case blocked
         case complete
         case rejected
 
@@ -12,6 +13,7 @@ struct AgentIssue: Codable, Hashable, Identifiable, Sendable {
             switch self {
             case .humanInput: return "needs input"
             case .proposal: return "proposal"
+            case .blocked: return "blocked"
             case .complete: return "complete"
             case .rejected: return "rejected"
             }
@@ -189,6 +191,7 @@ struct AgentRun: Codable, Hashable, Sendable {
     var phase: Phase
     var kind: AgentKind?
     var taskID: String?
+    var taskState: String?
     var taskURL: String?
     var sessionID: String?
     var repo: String
@@ -200,6 +203,8 @@ struct AgentRun: Codable, Hashable, Sendable {
     var updatedAt: Date
     var progress: String?
     var issues: [AgentIssue]?
+    var workAtStart: FixWork?
+    var pushedHead: String?
     var finalMessage: String?
     var model: String?
     var planStatus: PlanStatus?
@@ -214,6 +219,7 @@ struct AgentRun: Codable, Hashable, Sendable {
     var buildCLIBase: String?
     var buildResultPath: String?
     var buildTaskID: String?
+    var buildTaskState: String?
     var rolloutAccount: String?
     /// Why a run meant for the codespace ran somewhere else.
     var locationNote: String?
@@ -232,6 +238,18 @@ struct AgentRun: Codable, Hashable, Sendable {
     var bodyNote: String?
     var resolvedThreads: Int?
     var resolveNote: String?
+
+    var queuedLabel: String { "\((kind ?? .autofix).label) queued" }
+
+    mutating func updateCloudTask(_ task: AgentClient.AgentTask) {
+        taskID = task.id
+        taskURL = task.html_url ?? taskURL
+        sessionID = task.sessions?.max { ($0.created_at ?? "") < ($1.created_at ?? "") }?.id ?? sessionID
+        if taskState != task.state || progress == nil || progress?.hasPrefix("couldn't check progress:") == true {
+            progress = "\((kind ?? .autofix).label) \(task.state)"
+        }
+        taskState = task.state
+    }
 
     var document: PlanDocument? { planState.flatMap(PlanDocument.init(json:)) }
 
@@ -282,6 +300,16 @@ struct AgentRun: Codable, Hashable, Sendable {
         (issues ?? []).filter { ($0.status == .complete || $0.status == .rejected) && !(approvedIssues ?? []).contains($0.id) }
     }
     var openIssues: [AgentIssue] { (issues ?? []).filter { $0.status.needsYou || awaitingApproval($0) } }
+    var hasBlocker: Bool {
+        phase == .done && kind?.isFix == true && issues?.contains { $0.status == .blocked } == true
+    }
+
+    func blocked(on pr: WorkItem) -> Bool {
+        // The board can still show the launch commit until the next refresh.
+        hasBlocker && (headOid == pr.headOid || (pushedHead != nil && pushedHead == pr.headOid))
+            && workAtStart?.matches(pr) == true
+    }
+
     var needsYou: Bool {
         guard phase == .done else { return false }
         if kind == .plan { return planStatus != .complete || descriptionAccurate == false || (planApproved != true && buildStartedAt == nil) }
@@ -486,7 +514,7 @@ enum AgentPrompt {
     static func autofixResponse(_ issues: [AgentIssue], responses: [Int: IssueResponse], notes: String) -> String {
         var lines: [String] = []
         for issue in issues.sorted(by: { $0.id < $1.id }) {
-            guard let response = responses[issue.id], !response.isEmpty else { continue }
+            guard issue.status != .blocked, let response = responses[issue.id], !response.isEmpty else { continue }
             var line = "- \"\(issue.title)\" (\(issue.status.rawValue)): "
             switch response.decision {
             case .accept: line += "Accepted. Make this change."
@@ -542,9 +570,13 @@ enum AgentPrompt {
 
     Inspect the actual implementation. Return the complete list of feature flags needed to roll out this PR, including existing gates. Reflect additions, renames and removals, not unapplied proposals. Use [] if none are needed.
 
-    status must be one of: "human input" (you need information or a decision from me), "proposal" (a change you drafted for me to accept or reject), "complete" (done and committed), "rejected" (you decided not to act on it; say why).
+    status must be one of: "human input" (you need information or a decision from me), "proposal" (a change you drafted for me to accept or reject), "blocked" (waiting on an external dependency), "complete" (done and committed), "rejected" (you decided not to act on it; say why).
 
-    Only include entries for review comments that give actual feedback on the change, and for anything that needs a decision from me, such as a merge conflict you couldn't resolve safely. Don't include entries for CI failures you fixed, merges or conflicts you resolved cleanly, or review comments that only summarize the change or note that a human should review it; just handle those. Use an empty issues list if nothing qualifies.
+    Report external blockers even without a review comment or decision. Explain what's blocking progress and what needs to happen next. Link the blocking PR or name the check when known. Don't use "blocked" for a fixable failure, an agent execution error or a question for me. Reassess earlier blockers and drop any that cleared. Never list a still-blocked thread in "resolve".
+
+    If you report a blocker and also pushed to this PR this round, add "pushedHead" with the full 40-character SHA of the last commit you successfully pushed. Don't use the current remote head or a commit from an earlier round. Otherwise omit "pushedHead".
+
+    Otherwise only include entries for review comments that give actual feedback on the change, and for anything that needs a decision from me, such as a merge conflict you couldn't resolve safely. Don't include entries for CI failures you fixed, merges or conflicts you resolved cleanly, or review comments that only summarize the change or note that a human should review it; just handle those. Use an empty issues list if nothing qualifies.
 
     resolve lists the review threads started by bots, such as Copilot code review, that are finished: you fixed and pushed the change, or you replied explaining why you won't act on it. Identify each by its first comment's URL or its thread node ID. Pull List resolves these for me when you finish, so don't tell me to resolve them. Leave out threads started by people and threads that are waiting on a decision from me. Use an empty list if there are none.
 
@@ -583,7 +615,7 @@ enum AgentPrompt {
     static let firstRound = "first round"
     static let noInput = "none"
 
-    static func render(for pr: WorkItem, kind: AgentKind, lastRound: String? = nil, humanInput: String? = nil, plan: String? = nil, notes: String? = nil, flags: [String]? = nil, defaults: UserDefaults = .standard) -> String {
+    static func render(for pr: WorkItem, kind: AgentKind, lastRound: String? = nil, humanInput: String? = nil, plan: String? = nil, notes: String? = nil, flags: [String]? = nil, blockers: [AgentIssue]? = nil, defaults: UserDefaults = .standard) -> String {
         let general = defaults.string(forKey: generalKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? defaultGeneralPrompt
         var template = current(kind, defaults: defaults)
         if kind == .plan {
@@ -599,7 +631,7 @@ enum AgentPrompt {
         }
         let round = lastRound.flatMap { $0.isEmpty ? nil : $0 } ?? firstRound
         let input = humanInput.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 } ?? noInput
-        let parts = [general, template].filter { !$0.isEmpty }.map { text in
+        var parts = [general, template].filter { !$0.isEmpty }.map { text in
             text
                 .replacingOccurrences(of: "{plan}", with: plan ?? "")
                 .replacingOccurrences(of: "{lastRound}", with: round)
@@ -612,6 +644,9 @@ enum AgentPrompt {
         }
         let trimmed = notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let standing = kind.isFix && !trimmed.isEmpty ? ["My standing notes for this pull request (they apply to every round):\n" + trimmed] : []
+        if kind.isFix, let blockers, !blockers.isEmpty {
+            parts.append("Reassess these earlier blockers. This is context, not approval:\n" + autofixState(blockers))
+        }
         let mode = kind == .fixhelp ? [lastRound?.isEmpty == false ? fixhelpApply : fixhelpReview] : []
         let reply = kind.isFix ? ["Last reported rollout flags: \(flags?.description ?? "unknown")", contract]
             : kind == .plan ? [planContract] : kind == .build ? [buildContract] : []
@@ -681,6 +716,14 @@ enum AgentPrompt {
                 return AgentIssue(id: index, title: title, description: (entry["description"] as? String) ?? "", status: status)
             }
             return issues
+        }
+        return nil
+    }
+
+    static func parsePushedHead(_ message: String) -> String? {
+        for case let object? in jsonObjects(in: message).reversed() where object["issues"] is [[String: Any]] {
+            guard let sha = object["pushedHead"] as? String, sha.count == 40, sha.allSatisfy(\.isHexDigit) else { return nil }
+            return sha.lowercased()
         }
         return nil
     }
@@ -1126,7 +1169,11 @@ struct ChatThread: Codable, Hashable, Sendable {
 }
 
 final class ChatStore {
-    private let url = Storage.directory.appendingPathComponent("chats.json")
+    private let url: URL
+
+    init(directory: URL) {
+        url = directory.appendingPathComponent("chats.json")
+    }
 
     func load() -> [String: ChatThread] {
         guard let data = try? Data(contentsOf: url) else { return [:] }
@@ -1178,7 +1225,11 @@ final class AgentStore {
         guard let data = try? Data(contentsOf: url) else { return [:] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([String: AgentRun].self, from: data)) ?? [:]
+        guard var runs = try? decoder.decode([String: AgentRun].self, from: data) else { return [:] }
+        for (key, run) in runs where run.isActive && run.taskID != nil && run.taskState == nil && run.progress == run.queuedLabel {
+            runs[key]?.taskState = "queued"
+        }
+        return runs
     }
 
     func save(_ runs: [String: AgentRun]) {

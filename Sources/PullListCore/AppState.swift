@@ -25,6 +25,9 @@ public final class AppState {
     var sortMode: SortMode = .custom {
         didSet { UserDefaults.standard.set(sortMode.rawValue, forKey: "sortMode") }
     }
+    var boardColorScheme: BoardColorScheme = .interactionBased {
+        didSet { boardDefaults?.set(boardColorScheme.rawValue, forKey: BoardColorScheme.key) }
+    }
     public var redacted = false {
         didSet { UserDefaults.standard.set(redacted, forKey: "redacted") }
     }
@@ -60,11 +63,13 @@ public final class AppState {
             cancelBatchCheck()
             verifiedBatch.removeAll()
             rolloutAccount = nil
+            pendingBuildReports.removeAll()
             pendingAccount = "pending:\(UUID())"
             rolloutDefaults?.set(pendingAccount, forKey: "pendingRolloutAccount")
         }
     }
     var agentRuns: [String: AgentRun] = [:]
+    private(set) var pendingBuildReports: [String: AgentClient.AgentTask] = [:]
     var codespaceTests: [String: CodespaceTest] = [:]
     var chats: [String: ChatThread] = [:]
     var sheet: SheetRequest?
@@ -72,7 +77,8 @@ public final class AppState {
     private var testedOn: [String: String] = [:]
     private var copilotRequestedAt: [String: Date] = [:]
     private var remoteSyncedAt: [String: Date] = [:]
-    private let chatStore = ChatStore()
+    let commands: CLIRunner.Commands
+    private let chatStore: ChatStore
     private let testStore: CodespaceTestStore
     private let isPreview: Bool
     private(set) var agentDisabled: Set<String> = []
@@ -94,10 +100,13 @@ public final class AppState {
     private let cacheURL: URL
     private let lanesURL: URL
 
-    init(previewItems: [WorkItem]? = nil, previewDefaults: UserDefaults? = nil) {
+    init(previewItems: [WorkItem]? = nil, previewDefaults: UserDefaults? = nil,
+         ssh: @escaping CodespaceRunner.SSH = CodespaceRunner.ssh) {
         let base = previewItems == nil ? Storage.directory
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         isPreview = previewItems != nil
+        commands = CLIRunner.Commands(ssh: ssh)
+        chatStore = ChatStore(directory: base)
         testStore = CodespaceTestStore(directory: previewItems == nil ? base : nil)
         storeURL = base.appendingPathComponent("annotations.json")
         agentStore = AgentStore(directory: base)
@@ -106,6 +115,7 @@ public final class AppState {
         rolloutDefaults = previewItems == nil ? .standard : nil
         let defaults = previewItems == nil ? UserDefaults.standard : previewDefaults
         boardDefaults = defaults
+        if let defaults { boardColorScheme = .load(from: defaults) }
         hiddenRepositories = Set(defaults?.stringArray(forKey: "hiddenRepositories") ?? [])
 
         if let previewItems {
@@ -662,7 +672,7 @@ public final class AppState {
                 queuedReruns[key] = nil
                 continue
             }
-            guard !rerunningChecks.contains(pr.id) else { continue }
+            guard agentRuns[key]?.blocked(on: pr) != true, !rerunningChecks.contains(pr.id) else { continue }
             rerunningChecks.insert(pr.id)
             Task {
                 defer { self.rerunningChecks.remove(pr.id) }
@@ -772,8 +782,7 @@ public final class AppState {
             agentRuns[pr.key]?.phase = .failed
         }
         if let base = run.cliBase {
-            CLIRunner.stop(base)
-            CLIRunner.cleanUp(base)
+            commands.cleanUp(base, stopping: true)
             agentRuns[pr.key]?.cliBase = nil
             agentRuns[pr.key]?.phase = .failed
         }
@@ -824,6 +833,7 @@ public final class AppState {
         updateRun(key) {
             $0.rolloutAccount = rolloutAccount ?? pendingAccount
             $0.buildTaskURL = nil
+            $0.buildTaskState = nil
             $0.buildProgress = nil
             $0.buildOnMac = nil
             $0.buildInApp = nil
@@ -872,19 +882,20 @@ public final class AppState {
             } catch {
                 result = .failure(error)
             }
-            finishCloudLaunch(key: key, startedAt: startedAt, kind: kind, result: result)
+            finishCloudLaunch(key: key, startedAt: startedAt, result: result)
+            pollAgents()
         }
     }
 
-    func finishCloudLaunch(key: String, startedAt: Date, kind: AgentKind, result: Result<AgentClient.AgentTask, Error>) {
+    func finishCloudLaunch(key: String, startedAt: Date, result: Result<AgentClient.AgentTask, Error>) {
         guard agentRuns[key]?.buildStartedAt == startedAt else { return }
         switch result {
         case .success(let task):
             updateRun(key) {
                 $0.buildTaskURL = task.html_url
-                if kind == .build { $0.buildTaskID = task.id }
+                $0.buildTaskID = task.id
+                $0.buildTaskState = task.state
             }
-            pollAgents()
         case .failure(let error):
             updateRun(key) { $0.buildError = GitHubClient.friendlyMessage(error) }
         }
@@ -916,8 +927,13 @@ public final class AppState {
         }
     }
 
+    func buildTaskURL(for run: AgentRun) -> URL? {
+        let link = run.buildTaskID.flatMap { pendingBuildReports[$0]?.html_url } ?? run.buildTaskURL
+        return link.flatMap { URL(string: $0) }
+    }
+
     func openBuildTask(_ pr: WorkItem) {
-        guard let link = agentRuns[pr.key]?.buildTaskURL, let url = URL(string: link) else { return }
+        guard let run = agentRuns[pr.key], let url = buildTaskURL(for: run) else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -927,7 +943,7 @@ public final class AppState {
             forgetBuild(pr)
             return
         }
-        if let link = run.buildTaskURL, let url = URL(string: link) {
+        if let url = buildTaskURL(for: run) {
             NSWorkspace.shared.open(url)
         } else if run.buildInApp == true, let url = URL(string: "ghapp://") {
             NSWorkspace.shared.open(url)
@@ -938,14 +954,15 @@ public final class AppState {
     func forgetBuild(_ pr: WorkItem) {
         if let path = agentRuns[pr.key]?.buildResultPath { LocalPlan.cleanUp(path) }
         if let base = agentRuns[pr.key]?.buildCLIBase {
-            CLIRunner.stop(base)
-            CLIRunner.cleanUp(base)
+            commands.cleanUp(base, stopping: true)
             updateRun(pr.key) { $0.buildCLIBase = nil }
         }
         updateRun(pr.key) {
             $0.buildTaskURL = nil
             $0.buildTaskID = nil
+            $0.buildTaskState = nil
             $0.buildResultPath = nil
+            $0.buildProgress = nil
             $0.buildStartedAt = nil
             $0.buildError = nil
             $0.buildInApp = nil
@@ -987,11 +1004,13 @@ public final class AppState {
         let kind: AgentKind = forced ?? (pr.isIssue ? .plan : continuing == .fixhelp ? .fixhelp : pr.isDraft ? .autofix : .fixhelp)
         let head = pr.originHead
         let flags = rolloutAccount.flatMap { annotation(for: pr).rollouts[$0]?.flags }
-        let prompt = AgentPrompt.render(for: pr, kind: kind, lastRound: lastRound, humanInput: humanInput, notes: annotation(for: pr).autofixNotes, flags: flags)
+        let blockers = lastRound == nil ? agentRuns[pr.key]?.issues?.filter { $0.status == .blocked } : nil
+        let prompt = AgentPrompt.render(for: pr, kind: kind, lastRound: lastRound, humanInput: humanInput, notes: annotation(for: pr).autofixNotes, flags: flags, blockers: blockers)
         var run = AgentRun(
             phase: .starting, kind: kind, repo: pr.repo, headRef: head ?? "", baseRef: base, headOid: pr.headOid,
             prompt: prompt, startedAt: Date(), updatedAt: Date(), progress: "\(kind.label) starting"
         )
+        if kind.isFix { run.workAtStart = FixWork(pr) }
         run.rolloutAccount = rolloutAccount ?? pendingAccount
         run.lastRoundInput = lastRound
         run.humanInput = humanInput
@@ -1060,9 +1079,7 @@ public final class AppState {
                 let task = try await AgentClient.start(repo: pr.repo, prompt: prompt, head: head, base: base, model: model)
                 updateRun(key) {
                     $0.phase = .running
-                    $0.taskID = task.id
-                    $0.taskURL = task.html_url
-                    $0.progress = "\(($0.kind ?? .autofix).label) queued"
+                    $0.updateCloudTask(task)
                 }
                 pollAgents()
             } catch {
@@ -1200,8 +1217,7 @@ public final class AppState {
 
     func clearChat(_ pr: WorkItem) {
         if let base = chats[pr.key]?.base, base != "pending" {
-            CLIRunner.stop(base)
-            CLIRunner.cleanUp(base)
+            commands.cleanUp(base, stopping: true)
         }
         chats[pr.key] = nil
         chatStore.save(chats)
@@ -1209,7 +1225,7 @@ public final class AppState {
 
     func stopChat(_ pr: WorkItem) {
         guard let base = chats[pr.key]?.base, base != "pending" else { return }
-        CLIRunner.stop(base)
+        commands.stop(base)
     }
 
     private func checkChat(key: String, base: String) {
@@ -1217,7 +1233,7 @@ public final class AppState {
             if !CLIRunner.isAlive(base) {
                 chats[key]?.base = nil
                 chats[key]?.messages.append(.init(role: .error, text: CLIRunner.interrupted, date: Date()))
-                CLIRunner.cleanUp(base)
+                commands.cleanUp(base)
                 chatStore.save(chats)
             } else if let step = CLIRunner.latestStep(base), chats[key]?.progress != step {
                 chats[key]?.progress = step
@@ -1232,7 +1248,7 @@ public final class AppState {
         chats[key]?.base = nil
         chats[key]?.progress = nil
         chatStore.save(chats)
-        CLIRunner.cleanUp(base)
+        commands.cleanUp(base)
     }
 
     func startTest(_ pr: WorkItem) {
@@ -1263,6 +1279,12 @@ public final class AppState {
 
     private var dispatching = false
     private var preparingTestCodespaces: Set<String> = []
+    private var failedDiskChecks: [String: (checkedAt: Date, message: String)] = [:]
+
+    // Share failed checks across the current queue, but let a newly requested test check again.
+    func testCandidates(_ candidates: [CLIRunner.Codespace], since start: Date) -> [CLIRunner.Codespace] {
+        candidates.filter { (failedDiskChecks[$0.name]?.checkedAt ?? .distantPast) < start }
+    }
 
     /// The open pull requests whose head commit a codespace has checked out.
     func prsCheckedOut(in codespace: String) -> [WorkItem] {
@@ -1319,25 +1341,31 @@ public final class AppState {
                     codespaceTests[member]?.status == .queued ? eligible.first { $0.key == member } : nil
                 }
                 codespaceTests[key]?.stack = members.count > 1 ? members.map(\.key) : nil
-                let candidates = routing.tests(in: pool)
-                guard !candidates.isEmpty else {
+                let testers = routing.tests(in: pool)
+                guard !testers.isEmpty else {
                     blockTest(key, message: pool.missing(in: routing.list) ?? "All matching Codespaces are reserved for agents. Add another Codespace for tests in Settings > Codespaces.")
+                    continue
+                }
+                let candidates = testCandidates(testers, since: test.startedAt)
+                guard !candidates.isEmpty else {
+                    blockTest(key, message: testers.compactMap { failedDiskChecks[$0.name]?.message }.joined(separator: "\n"))
                     continue
                 }
                 let score = { (item: CLIRunner.Codespace) in members.reduce(0) { $0 + self.codespaceScore(item.name, for: $1) } }
                 let ranked = candidates.sorted { a, b in
+                    if a.shuttingDown != b.shuttingDown { return !a.shuttingDown }
                     let (sa, sb) = (score(a), score(b))
                     if sa != sb { return sa > sb }
                     return (a.lastUsedAt ?? .distantPast) < (b.lastUsedAt ?? .distantPast)
                 }
                 guard let free = ranked.first(where: { !busy.contains($0.name) }) else { continue }
-                if let best = ranked.first, score(best) >= 3, score(best) > score(free),
+                if let best = ranked.first, !best.shuttingDown, score(best) >= 3, score(best) > score(free),
                    Date().timeIntervalSince(test.startedAt) < Self.codespaceHold {
                     for member in members { codespaceTests[member.key]?.progress = "waiting for \(best.name), which already has this branch" }
                     continue
                 }
                 busy.insert(free.name)
-                launchTest(members.isEmpty ? [pr] : members, codespace: free)
+                launchTest(members.isEmpty ? [pr] : members, codespace: free, hasAlternative: candidates.count > 1)
             }
         }
     }
@@ -1350,7 +1378,7 @@ public final class AppState {
     }
 
     @discardableResult
-    func launchTest(_ members: [WorkItem], codespace item: CLIRunner.Codespace,
+    func launchTest(_ members: [WorkItem], codespace item: CLIRunner.Codespace, hasAlternative: Bool = false,
                     ssh: @escaping @Sendable (String, String, TimeInterval) throws -> Data? = CodespaceRunner.ssh,
                     start: @escaping @MainActor (String, String) throws -> String = { prompt, repo in
                         try CLIRunner.start(prompt: prompt, directory: CLIRunner.testDirectory(for: repo), extraDirs: [], model: AgentDispatch.model(for: .test), denied: CLIRunner.testDenied)
@@ -1364,14 +1392,15 @@ public final class AppState {
             codespaceTests[member.key]?.status = .running
             codespaceTests[member.key]?.runningSince = runningSince
             codespaceTests[member.key]?.codespace = codespace
-            codespaceTests[member.key]?.progress = "checking disk space in \(codespace)"
+            codespaceTests[member.key]?.progress = item.shuttingDown
+                ? "waiting for \(codespace) to shut down" : "preparing \(codespace)"
         }
         testStore.save(codespaceTests)
         return Task {
             defer {
                 preparingTestCodespaces.remove(codespace)
                 testStore.save(codespaceTests)
-                dispatchTests()
+                if !isPreview { dispatchTests() }
             }
             @MainActor func isCurrent(_ member: WorkItem) -> Bool {
                 codespaceTests[member.key]?.status == .running && codespaceTests[member.key]?.runningSince == runningSince
@@ -1380,6 +1409,9 @@ public final class AppState {
             do {
                 started = try await Task.detached { try CodespaceRunner.ensureStarted(item, forTests: true) }.value
                 guard members.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
+                for member in members {
+                    codespaceTests[member.key]?.progress = "checking disk space in \(codespace)"
+                }
                 try await Task.detached { try CodespaceRunner.ensureDiskSpace(in: codespace, forTests: true, ssh: ssh) }.value
                 guard members.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
                 let prompt = AgentPrompt.renderTest(for: pr, codespace: codespace, stack: members, alreadyRunning: !started, startedByPullList: started)
@@ -1395,14 +1427,28 @@ public final class AppState {
                 }
             } catch {
                 var message = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
+                let diskCheckFailed = error is CodespaceRunner.DiskCheckFailure
+                if diskCheckFailed { failedDiskChecks[codespace] = (Date(), message) }
+                var retry = diskCheckFailed && hasAlternative
                 if started {
                     do {
                         try await Task.detached { try CodespaceRunner.stopAfterFailedTestSetup(codespace) }.value
                     } catch {
+                        retry = false
                         let stopFailure = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
                         message += " " + stopFailure
                         NSLog("%@", stopFailure)
                     }
+                }
+                if retry, members.allSatisfy({ isCurrent($0) }) {
+                    for member in members {
+                        codespaceTests[member.key]?.status = .queued
+                        codespaceTests[member.key]?.runningSince = nil
+                        codespaceTests[member.key]?.codespace = nil
+                        codespaceTests[member.key]?.progress = "disk check failed on \(codespace); waiting for another codespace"
+                    }
+                    if !isPreview { pollAgents() }
+                    return
                 }
                 for member in members where isCurrent(member) {
                     blockTest(member.key, message: message)
@@ -1432,8 +1478,7 @@ public final class AppState {
 
     func clearTest(_ pr: WorkItem) {
         if let base = codespaceTests[pr.key]?.base {
-            CLIRunner.stop(base)
-            CLIRunner.cleanUp(base)
+            commands.cleanUp(base, stopping: true)
             for key in codespaceTests.keys where key != pr.key && codespaceTests[key]?.base == base {
                 codespaceTests[key] = nil
             }
@@ -1478,7 +1523,7 @@ public final class AppState {
                 }
                 codespaceTests[key]?.updatedAt = Date()
             }
-            if dead { CLIRunner.cleanUp(base) }
+            if dead { commands.cleanUp(base) }
             testStore.save(codespaceTests)
             return
         }
@@ -1507,7 +1552,7 @@ public final class AppState {
             codespaceTests[key]?.updatedAt = Date()
         }
         testStore.save(codespaceTests)
-        CLIRunner.cleanUp(base)
+        commands.cleanUp(base)
         dispatchTests()
     }
 
@@ -1620,12 +1665,13 @@ public final class AppState {
         }
     }
 
-    private func checkCLIPlan(key: String, base: String) {
+    func checkCLIPlan(key: String, base: String) {
+        guard agentRuns[key]?.cliBase == base else { return }
         guard let outcome = CLIRunner.outcome(base) else {
             if !CLIRunner.isAlive(base), CLIRunner.outcome(base) == nil {
                 updateRun(key) { $0.cliBase = nil }
                 failCLI(key, CLIRunner.interrupted)
-                CLIRunner.cleanUp(base)
+                commands.cleanUp(base)
             } else if let step = CLIRunner.latestStep(base), agentRuns[key]?.progress != step {
                 updateRun(key) { $0.progress = step }
             }
@@ -1638,7 +1684,7 @@ public final class AppState {
             } else {
                 Task { await self.finish(key: key, run: run, content: outcome.message) }
             }
-            CLIRunner.cleanUp(base)
+            commands.cleanUp(base)
             return
         }
         let plan = AgentPrompt.parsePlan(outcome.message)
@@ -1658,7 +1704,7 @@ public final class AppState {
                     : "the plan reply wasn't in the expected format"
             }
         }
-        CLIRunner.cleanUp(base)
+        commands.cleanUp(base)
     }
 
     func checkCLIBuild(key: String, base: String) {
@@ -1669,14 +1715,14 @@ public final class AppState {
                     $0.buildCLIBase = nil
                     $0.buildError = CLIRunner.interrupted
                 }
-                CLIRunner.cleanUp(base)
+                commands.cleanUp(base)
             } else if let step = CLIRunner.latestStep(base), agentRuns[key]?.buildProgress != step {
                 updateRun(key) { $0.buildProgress = step }
             }
             return
         }
         finishBuild(key: key, message: outcome.message, failure: outcome.exitCode == 0 ? nil : "the build exited (\(outcome.exitCode)). \(outcome.error)")
-        CLIRunner.cleanUp(base)
+        commands.cleanUp(base)
     }
 
     private func bindRolloutRuns(from previous: String?, to account: String) {
@@ -1689,7 +1735,7 @@ public final class AppState {
         if changed { agentStore.save(agentRuns) }
     }
 
-    func finishBuild(key: String, message: String, failure: String? = nil) {
+    func finishBuild(key: String, message: String, failure: String? = nil, taskURL: String? = nil) {
         guard let run = agentRuns[key] else { return }
         let pulls = run.path == .build && failure == nil ? AgentPrompt.buildPulls(message) : []
         let link = pulls.first?.url ?? message.firstMatch(of: /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/).map { String($0.0) }
@@ -1700,8 +1746,10 @@ public final class AppState {
         updateRun(key) {
             $0.buildCLIBase = nil
             $0.buildTaskID = nil
+            $0.buildTaskState = nil
             $0.buildResultPath = nil
             $0.buildProgress = nil
+            if let taskURL { $0.buildTaskURL = taskURL }
             if failure == nil, let link { $0.buildTaskURL = link }
             $0.buildError = failure ?? (link == nil ? "the build didn't report a pull request" : nil)
         }
@@ -1716,26 +1764,54 @@ public final class AppState {
         }
         guard let id = run.buildTaskID else { return }
         let session = pendingAccount
+        var pendingReport: AgentClient.AgentTask?
         do {
             let result = try await task(run.repo, id)
             guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
-            if let url = result.html_url, url != run.buildTaskURL { updateRun(key) { $0.buildTaskURL = url } }
-            guard AgentClient.terminal.contains(result.state) else { return }
+            if !AgentClient.terminal.contains(result.state) {
+                let url = result.html_url ?? run.buildTaskURL
+                if url != run.buildTaskURL || result.state != run.buildTaskState || run.buildProgress != nil {
+                    updateRun(key) {
+                        $0.buildTaskURL = url
+                        $0.buildTaskState = result.state
+                        $0.buildProgress = nil
+                    }
+                }
+                return
+            }
             if ["failed", "timed_out", "cancelled"].contains(result.state) {
-                finishBuild(key: key, message: "", failure: "the build \(result.state)")
+                finishBuild(key: key, message: "", failure: "the build \(result.state)", taskURL: result.html_url)
+                return
+            }
+            if run.path == .adr {
+                updateRun(key) {
+                    $0.buildTaskID = nil
+                    $0.buildTaskState = nil
+                    $0.buildProgress = nil
+                    if let url = result.html_url { $0.buildTaskURL = url }
+                }
                 return
             }
             guard let buildSession = result.sessions?.max(by: { ($0.created_at ?? "") < ($1.created_at ?? "") }) else {
-                finishBuild(key: key, message: "", failure: "the build finished without a session")
+                finishBuild(key: key, message: "", failure: "the build finished without a session", taskURL: result.html_url)
                 return
             }
+            pendingReport = result
+            pendingBuildReports[id] = result
+            defer { if session == pendingAccount { pendingBuildReports[id] = nil } }
             let message = try await reply(buildSession.id)
             guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
-            finishBuild(key: key, message: message ?? "")
+            finishBuild(key: key, message: message ?? "", taskURL: result.html_url)
         } catch {
             guard session == pendingAccount, agentRuns[key]?.buildTaskID == id else { return }
             if error is SignedOut { return signOut() }
-            updateRun(key) { $0.buildProgress = "couldn't check build: \(GitHubClient.friendlyMessage(error))" }
+            updateRun(key) {
+                if let pendingReport {
+                    $0.buildTaskState = pendingReport.state
+                    if let url = pendingReport.html_url { $0.buildTaskURL = url }
+                }
+                $0.buildProgress = "couldn't check build: \(GitHubClient.friendlyMessage(error))"
+            }
         }
     }
 
@@ -1744,8 +1820,7 @@ public final class AppState {
         if let path = agentRuns[pr.key]?.resultPath { LocalPlan.cleanUp(path) }
         if let path = agentRuns[pr.key]?.buildResultPath { LocalPlan.cleanUp(path) }
         for base in [agentRuns[pr.key]?.cliBase, agentRuns[pr.key]?.buildCLIBase].compactMap({ $0 }) {
-            CLIRunner.stop(base)
-            CLIRunner.cleanUp(base)
+            commands.cleanUp(base, stopping: true)
         }
         agentRuns[pr.key] = nil
         agentStore.save(agentRuns)
@@ -1784,13 +1859,13 @@ public final class AppState {
                     self.checkTest(keys: keys, base: base)
                 }
                 self.dispatchTests()
-                let chatBases = Set(talks.map(\.1))
-                let remote = (active.values.compactMap(\.cliBase) + builds.map(\.1) + talks.map(\.1)).filter {
+                let chatBases = Set(talks.compactMap { key, base in self.chats[key]?.base == base ? base : nil })
+                let remote = (active.values.compactMap(\.cliBase) + builds.map(\.1) + Array(chatBases)).filter {
                     CodespaceRunner.remote($0) != nil && Date().timeIntervalSince(self.remoteSyncedAt[$0] ?? .distantPast) >= (chatBases.contains($0) ? 3 : 10)
                 }
-                if !remote.isEmpty {
-                    for base in remote { self.remoteSyncedAt[base] = Date() }
-                    await Task.detached { for base in remote { CodespaceRunner.sync(base) } }.value
+                for base in remote {
+                    self.remoteSyncedAt[base] = Date()
+                    await self.commands.sync(base)
                 }
                 for (key, run) in active {
                     await self.checkAgent(key: key, run: run)
@@ -1826,7 +1901,8 @@ public final class AppState {
         LocalPlan.cleanUp(path)
     }
 
-    private func checkAgent(key: String, run: AgentRun) async {
+    func checkAgent(key: String, run: AgentRun,
+                    task: (String, String) async throws -> AgentClient.AgentTask = AgentClient.task) async {
         if let path = run.resultPath {
             checkLocalPlan(key: key, path: path)
             return
@@ -1838,30 +1914,16 @@ public final class AppState {
         guard let taskID = run.taskID else { return }
         let sessionKey = pendingAccount
         do {
-            let task = try await AgentClient.task(repo: run.repo, id: taskID)
+            let task = try await task(run.repo, taskID)
             guard sessionKey == pendingAccount, agentRuns[key]?.taskID == taskID else { return }
-            let session = task.sessions?.max { ($0.created_at ?? "") < ($1.created_at ?? "") }
-            let finished = AgentClient.terminal.contains(task.state)
-            updateRun(key) {
-                $0.sessionID = session?.id ?? $0.sessionID
-                $0.taskURL = task.html_url ?? $0.taskURL
-            }
-            guard let sessionID = session?.id ?? run.sessionID else { return }
+            updateRun(key) { $0.updateCloudTask(task) }
+            guard let sessionID = agentRuns[key]?.sessionID else { return }
 
-            if !finished {
-                if task.state == "queued" {
-                    updateRun(key) { $0.progress = "\(($0.kind ?? .autofix).label) queued" }
-                    return
-                }
+            if !AgentClient.terminal.contains(task.state) {
+                if task.state == "queued" { return }
                 let message = try? await AgentClient.latestMessage(session: sessionID, wantContent: false, limit: 12)
                 guard sessionKey == pendingAccount, agentRuns[key]?.taskID == taskID else { return }
-                updateRun(key) { run in
-                    if let intent = message?.intent {
-                        run.progress = intent
-                    } else if run.progress == nil || run.progress?.hasSuffix("queued") == true || run.progress?.hasSuffix("starting") == true {
-                        run.progress = "\((run.kind ?? .autofix).label) running"
-                    }
-                }
+                if let intent = message?.intent { updateRun(key) { $0.progress = intent } }
                 return
             }
 
@@ -1909,6 +1971,7 @@ public final class AppState {
                 } else if let issues {
                     $0.issues = issues
                     $0.phase = .done
+                    if $0.hasBlocker { $0.pushedHead = AgentPrompt.parsePushedHead(content) }
                 } else {
                     $0.phase = .failed
                     $0.error = content.isEmpty ? "the agent finished without a reply" : "the agent's reply wasn't in the expected format"
@@ -1920,7 +1983,15 @@ public final class AppState {
                     annotations[key, default: Annotation()].rollouts[account, default: RolloutNote()].flags = flags
                     save()
                 }
+                let blocked = issues.contains { $0.status == .blocked }
+                // The waiting step now prevents retries. Don't let the old stamp mask new work on this head.
+                if blocked, autoFired.removeValue(forKey: key) != nil {
+                    UserDefaults.standard.set(autoFired, forKey: "autoFired")
+                }
                 let refs = AgentPrompt.parseResolve(content)
+                if blocked, !refs.isEmpty {
+                    updateRun(key) { $0.resolveNote = "Left threads open because this round reported a blocker." }
+                }
                 let body = AgentPrompt.parseBody(content)
                 let summary = AgentPrompt.parseBodyChanges(content)
                 let ready = pullRequests.first { $0.key == key }.map { !$0.isDraft } ?? false
@@ -1928,12 +1999,12 @@ public final class AppState {
                     updateRun(key) {
                         $0.needsApproval = true
                         $0.approvedIssues = []
-                        $0.pendingResolve = refs
+                        $0.pendingResolve = blocked ? [] : refs
                         $0.pendingBody = body
                         $0.pendingBodySummary = summary
                     }
                 } else {
-                    await resolveThreads(key: key, repo: run.repo, refs: refs)
+                    if !blocked { await resolveThreads(key: key, repo: run.repo, refs: refs) }
                     if let body { await replaceBody(key: key, repo: run.repo, body: body, summary: summary) }
                 }
             }
@@ -2155,6 +2226,7 @@ public final class AppState {
         WebServer.shared.stop()
         workflow = settings.workflow
         redacted = settings.redacted
+        boardColorScheme = settings.boardColorScheme ?? .interactionBased
         sortMode = settings.sortMode
         disabledPlugins = Set(settings.disabledPlugins)
         testsDisabledRepos = Set(settings.testsDisabledRepos.map { $0.lowercased() })
