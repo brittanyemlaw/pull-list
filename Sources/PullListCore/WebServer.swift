@@ -340,13 +340,16 @@ final class WebServer {
             guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
                 return redirect("/pair")
             }
-            let (rows, auto, pool, autoOnAllowed) = await MainActor.run { (AppState.shared.webRows(), AppState.shared.autoMode, AppState.shared.codespaceUsage, AppState.shared.webCanTurnAutoOn) }
+            let (rows, repositories, auto, pool, autoOnAllowed) = await MainActor.run {
+                let state = AppState.shared
+                return (state.webRows(), state.boardRepositories, state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn)
+            }
             let error = await MainActor.run { AppState.shared.errorMessage }
             let refused = request.uri.queryParameters["refused"].map(String.init)
             let notice: String? = refused == "auto" ? AppState.autoOnRefusal
                 : refused != nil ? AppState.macTextRefusal
                 : request.uri.queryParameters["stale"] != nil ? "That had already changed, so nothing was done. Here's the current list." : error
-            return html(WebPages.list(rows, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice))
+            return html(WebPages.list(rows, repositories: repositories, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice))
         }
         router.get("/pair") { _, _ -> Response in
             html(WebPages.pair(error: nil))
@@ -417,6 +420,13 @@ final class WebServer {
             WebServer.log("menu \(command) on \(key): \(next.map { $0.hasPrefix("/?refused") ? "refused" : "done" } ?? "stale")")
             return redirect(next ?? "/?stale=1")
         }
+        router.post("/repositories") { request, _ -> Response in
+            if let refusal = await refuse(request) { return refusal }
+            let body = try await request.body.collect(upTo: 1024)
+            let fields = WebPages.form(String(buffer: body))
+            let applied = await MainActor.run { AppState.shared.filterFromWeb(fields) }
+            return redirect(applied ? "/" : "/?stale=1")
+        }
         router.post("/auto") { request, _ -> Response in
             if let refusal = await refuse(request) { return refusal }
             let body = try await request.body.collect(upTo: 256)
@@ -477,6 +487,19 @@ enum WebPages {
         return fields
     }
 
+    private static let interactionColors = PillDisplay.Tint.allCases.compactMap { tint -> String? in
+        guard let rgb = tint.rgb else { return nil }
+        let light = String(format: "#%06x", rgb.light)
+        let dark = String(format: "#%06x", rgb.dark)
+        return """
+        .t-\(tint.rawValue) { --c: \(light); --companion-opacity: 1; }
+        @media (prefers-color-scheme: dark) { .t-\(tint.rawValue) { --c: \(dark); } }
+        """
+    }.joined(separator: "\n")
+
+    // Older tabs copy only header and main when opening a panel.
+    static let pillStyle = "<style>\(interactionColors)</style>"
+
     static let style = """
     <style>
     :root { color-scheme: light dark; --accent: #8250df; --line: rgba(128,128,128,.22); }
@@ -487,6 +510,16 @@ enum WebPages {
     h1 { display: flex; align-items: center; margin: 0; font-size: 17px; font-weight: 600; white-space: nowrap; }
     h1 .logo { width: 20px; height: 20px; margin-right: 7px; }
     header form { margin: 0; }
+    header.board-header { flex-wrap: wrap; gap: 6px 10px; }
+    .repos { margin-left: auto; font-size: 14px; }
+    .repos summary { cursor: pointer; padding: 12px 4px; font-weight: 600; }
+    .repos.filtered summary { text-decoration: underline; text-underline-offset: 4px; }
+    .repos > div { position: absolute; top: 100%; right: 8px; width: min(340px, 95%); max-height: 65dvh; overflow: auto; overscroll-behavior: contain; background: Canvas; border: 1px solid var(--line); border-radius: 10px; padding: 8px; box-shadow: 0 4px 16px #0002; }
+    .repos button { display: block; width: 100%; text-align: left; min-height: 44px; overflow-wrap: anywhere; background: transparent; color: inherit; border: 0; }
+    .repos button[aria-pressed]::before { content: ""; display: inline-block; width: 20px; }
+    .repos button[aria-pressed=true]::before { content: "✓"; }
+    .repos p { margin: 6px 12px; }
+    .board-empty { text-align: center; }
     header span.auto { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line); font-size: 14px; font-weight: 600; opacity: .6; }
     .item p.note { font-size: 14px; opacity: .7; font-style: italic; }
     header .pool { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; opacity: .7; white-space: nowrap; }
@@ -502,6 +535,9 @@ enum WebPages {
     li { display: grid; grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; column-gap: 10px; row-gap: 6px; padding: 10px 14px 10px 11px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; break-inside: avoid; }
     li.you { border-left-color: var(--accent); background: rgba(130,80,223,.07); }
     li.dim { opacity: .55; }
+    li.dim-content { --dim: .55; border-bottom-color: color-mix(in srgb, var(--line) 55%, transparent); }
+    li.dim-content.you { border-left-color: color-mix(in srgb, var(--accent) 55%, transparent); background: rgba(130,80,223,calc(.07 * var(--dim))); }
+    li.dim-content > :not(.pillcell, .more) { opacity: var(--dim); }
     .board > li { padding-left: calc(11px + min(var(--depth), 4) * 12px); }
     .board > li[hidden] { display: none; }
     .board .disclosure { display: flex; align-items: center; justify-content: center; gap: 3px; width: 38px; min-height: 38px; padding: 0; margin: 0 -2px; font-size: 13px; color: inherit; background: transparent; border: 0; }
@@ -522,7 +558,7 @@ enum WebPages {
     button.pill, a.pill { font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; text-decoration: none; min-height: 32px; -webkit-tap-highlight-color: transparent; }
     button.pill:active, a.pill:active { filter: brightness(.85); }
     .pill.dashed { border-style: dashed; border-color: color-mix(in srgb, var(--c) 45%, transparent); }
-    .pill.companion { opacity: .85; background: color-mix(in srgb, var(--c) 9%, transparent); }
+    .pill.companion { opacity: var(--companion-opacity, .85); background: color-mix(in srgb, var(--c) 9%, transparent); }
     .pill .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .pill .icon { flex: none; width: 13px; height: 13px; fill: currentColor; }
     .pill .trail { display: inline-flex; opacity: .8; }
@@ -532,6 +568,9 @@ enum WebPages {
     .t-red { --c: #e5534b; } .t-orange { --c: #e0823d; } .t-yellow { --c: #c69026; } .t-green { --c: #3fb950; }
     .t-mint { --c: #2fbf9a; } .t-cyan { --c: #39c5cf; } .t-teal { --c: #20a7a0; } .t-blue { --c: #4493f8; }
     .t-indigo { --c: #6e6ee8; } .t-purple { --c: #a371f7; } .t-gray { --c: #8b949e; }
+    @media (prefers-color-scheme: light) {
+      a.pill.t-gray { color: #57606a; }
+    }
     @container (min-width: 560px) {
       li { grid-template-columns: 34px minmax(0, 1fr) auto 36px; grid-template-areas: "emoji main pill more"; align-items: center; }
       .title { -webkit-line-clamp: 1; }
@@ -545,7 +584,7 @@ enum WebPages {
       ul { columns: 2; column-gap: calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0)); }
       li { grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; }
     }
-    a.more { grid-area: more; align-self: start; display: flex; align-items: center; justify-content: center; width: 36px; height: 32px; border-radius: 8px; color: inherit; opacity: .6; text-decoration: none; font-size: 20px; line-height: 1; -webkit-tap-highlight-color: transparent; }
+    a.more { grid-area: more; align-self: start; display: flex; align-items: center; justify-content: center; width: 36px; height: 32px; border-radius: 8px; color: inherit; opacity: calc(.6 * var(--dim, 1)); text-decoration: none; font-size: 20px; line-height: 1; -webkit-tap-highlight-color: transparent; }
     a.more:active { background: var(--line); }
     @container (min-width: 560px) { a.more { align-self: center; } }
     .item { padding: 6px 16px 24px; }
@@ -635,7 +674,7 @@ enum WebPages {
     }
 
     static func pillCell(_ pill: PillDisplay, key: String, url: String) -> String {
-        ([pill] + pill.extras).map { pillHTML($0, key: key, url: url) }.joined()
+        pillHTML(pill, key: key, url: url)
             + (pill.companion.map { pillHTML($0, key: key, url: url).replacingOccurrences(of: "class=\"pill ", with: "class=\"pill companion ") } ?? "")
     }
 
@@ -737,7 +776,7 @@ enum WebPages {
         let start = null, pull = 0;
         const limit = 70;
         const bar = () => document.getElementById('ptr');
-        addEventListener('touchstart', e => { if (scrollY <= 0 && !top()) start = e.touches[0].clientY; }, { passive: true });
+        addEventListener('touchstart', e => { if (scrollY <= 0 && !top() && !e.target.closest('.repos')) start = e.touches[0].clientY; }, { passive: true });
         addEventListener('touchmove', e => {
           if (start === null) return;
           pull = Math.max(0, e.touches[0].clientY - start);
@@ -879,6 +918,7 @@ enum WebPages {
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="Canvas"><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>#\(row.number) · Pull List</title>\(style)</head><body>
         <header><a class="back" href="/">‹ Pull List</a></header>
         <main class="item page"><div class="top"><span class="emoji">\(escape(row.emoji))</span><h2>#\(row.number) \(escape(row.title))</h2></div>
+        \(pillStyle)
         <div class="meta">\(escape(row.repo))</div>
         <div class="pillcell">\(row.pill.map { pillCell($0, key: key, url: row.url) } ?? "")</div>
         <h3>Priority</h3><div class="prio">\(priorities)</div>
@@ -904,7 +944,28 @@ enum WebPages {
         return "<span class=\"pool\(pool.inUse == pool.total ? " full" : "")\" aria-label=\"\(label)\">\(Octicons.svg(for: "shippingbox"))\(pool.inUse)/\(pool.total)\(queued)</span>"
     }
 
-    static func list(_ rows: [BoardEntry<WebRow>], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil) -> String {
+    private static let showAll = """
+    <form class="act" method="post" action="/repositories"><input type="hidden" name="show" value="all"><button>Show All</button></form>
+    """
+
+    private static func repositoryMenu(_ repositories: [BoardRepository]) -> String {
+        let filtered = repositories.contains { !$0.visible }
+        let options = repositories.map { repo in
+            """
+            <form method="post" action="/repositories">
+            <input type="hidden" name="repo" value="\(escape(repo.name))">
+            <input type="hidden" name="visible" value="\(repo.visible ? "0" : "1")">
+            <button aria-pressed="\(repo.visible)">\(escape(repo.name))</button></form>
+            """
+        }.joined()
+        return """
+        <details class="repos\(filtered ? " filtered" : "")"><summary>\(filtered ? "Repos (filtered)" : "Repos")</summary>
+        <div><p>Hiding repositories doesn’t pause Auto.</p>\(showAll)\(options)</div></details>
+        """
+    }
+
+    static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil) -> String {
+        let empty = repositories.isEmpty ? "<p>Nothing open</p>" : "<p>All repositories hidden</p>\(showAll)"
         let items = rows.map { entry -> String in
             let depth = "data-depth=\"\(entry.depth)\" style=\"--depth:\(entry.depth)\""
             let row: WebRow
@@ -919,7 +980,8 @@ enum WebPages {
                 row = item
                 childCount = count
             }
-            let classes = [row.needsYou ? "you" : nil, row.priority == "low" || row.priority == "blocked" ? "dim" : nil].compactMap { $0 }.joined(separator: " ")
+            let dimClass = row.pill?.tint.rgb == nil ? "dim" : "dim-content"
+            let classes = [row.needsYou ? "you" : nil, row.priority == "low" || row.priority == "blocked" ? dimClass : nil].compactMap { $0 }.joined(separator: " ")
             let lanes = row.lanes.map { " · \(escape($0))" }.joined()
             let disclosure = childCount == 0 ? "" : """
             <button type="button" class="disclosure" data-group="collapsed:\(escape(row.key))" aria-expanded="true" aria-label="\(childCount) items under #\(row.number)"></button>
@@ -932,11 +994,15 @@ enum WebPages {
             <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></li>
             """
         }.joined(separator: "\n")
+        // Open tabs replace only the body on refresh, including after an app update.
         return """
-        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="\(AppState.boardRefreshSeconds)"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title>\(style)</head><body>
-        <header><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(autoControl(auto: auto, onAllowed: autoOnAllowed))\(poolHTML(pool))</header>
+        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="\(AppState.boardRefreshSeconds)"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title></head><body>
+        \(style)\(pillStyle)
+        <header class="board-header"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(autoControl(auto: auto, onAllowed: autoOnAllowed))\(poolHTML(pool))\(repositoryMenu(repositories))</header>
         <div id="ptr" aria-live="polite"></div>
-        \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main><ul class="board">\(items)</ul></main><script src="/app.js"></script></body></html>
+        \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main>
+        \(rows.isEmpty ? "<div class=\"board-empty\">\(empty)</div>" : "")
+        <ul class="board">\(items)</ul></main><script src="/app.js"></script></body></html>
         """
     }
 }

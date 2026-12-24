@@ -168,15 +168,32 @@ private func reviewItem(_ feedback: Set<String>, head: String = "abc") -> WorkIt
     #expect(state.step(for: pr)?.commentLabel == "1 comment")
 }
 
-@Test func reviewThreadsIncludeFeedbackFromLaterPages() async throws {
-    let first = #"{"nodes":[{"id":"old","isResolved":true}],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}"#
-    let page = try JSONDecoder().decode(GitHubClient.Response.ReviewThreads.self, from: Data(first.utf8))
-    let threads = try await page.allEntries(pullRequestID: "pr") { _, variables in
-        #expect(variables["id"] as? String == "pr")
-        #expect(variables["after"] as? String == "next")
-        return Data(#"{"data":{"node":{"reviewThreads":{"nodes":[{"id":"new","isResolved":false}],"pageInfo":{"hasNextPage":false}}}}}"#.utf8)
+private func reviewThreads(next: GitHubClient.SearchRequest) async throws -> [GitHubClient.Response.ReviewThreads.Entry] {
+    let result = try await GitHubClient.search(filter: "author:@me") { query, variables in
+        if variables["q"] == nil { return try await next(query, variables) }
+        let first = """
+        {"data":{"results":{"issueCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"pr","reviewThreads":{
+          "nodes":[{"id":"old","isResolved":true}],"pageInfo":{"hasNextPage":true,"endCursor":"threads"}
+        }}]}}}
+        """
+        return (Data(first.utf8), [])
     }
-    #expect(threads.map(\.id) == ["old", "new"])
+    let page = try #require(result.pages.first)
+    return try #require(page.data.results.nodes[0]?.reviewThreads?.nodes)
+}
+
+@Test func reviewThreadsIncludeFeedbackFromLaterPages() async throws {
+    let threads = try await reviewThreads { _, variables in
+        #expect(variables["id"] as? String == "pr")
+        #expect(variables["after"] as? String == "threads")
+        let json = """
+        {"data":{"node":{"reviewThreads":{"nodes":[{"id":"new","isResolved":false,"comments":{
+          "pageInfo":{"hasNextPage":false},"nodes":[{"id":"root","createdAt":"2026-12-19T08:00:00Z","author":{"__typename":"User"}}]
+        }}],"pageInfo":{"hasNextPage":false}}}}}
+        """
+        return (Data(json.utf8), [])
+    }
+    #expect(threads.compactMap(\.feedbackVersion) == ["new:root:"])
 }
 
 private func paginatedReview() throws -> GitHubClient.Response.ReviewThreads {
@@ -192,9 +209,9 @@ private func paginatedReview() throws -> GitHubClient.Response.ReviewThreads {
 }
 
 @Test func laterReviewCommentsCanCloseAndReopenFeedback() async throws {
-    let thread = try paginatedReview().nodes[0]
     func version(edited: String) async throws -> String? {
-        try await thread.feedbackVersion { _, variables in
+        var thread = try paginatedReview().nodes[0]
+        _ = try await thread.loadReplies { _, variables in
             #expect(variables["id"] as? String == "thread")
             #expect(variables["after"] as? String == "comments")
             let json = """
@@ -203,8 +220,9 @@ private func paginatedReview() throws -> GitHubClient.Response.ReviewThreads {
               {"id":"102","createdAt":"2026-12-19T10:00:00Z","body":"(copilot): done","author":{"__typename":"User","login":"author"}}
             ]}}}}
             """
-            return Data(json.utf8)
+            return (Data(json.utf8), [])
         }
+        return thread.feedbackVersion
     }
     let answered = try await version(edited: "2026-12-19T09:30:00Z")
     let reopened = try await version(edited: "2026-12-19T11:00:00Z")
@@ -214,16 +232,15 @@ private func paginatedReview() throws -> GitHubClient.Response.ReviewThreads {
 
 @Test(arguments: ["null", "\"\"", "\"threads\""])
 func reviewThreadsRejectMissingOrRepeatedCursors(cursor: String) async throws {
-    let page = try paginatedReview()
     var requests = 0
     await #expect(throws: GitHubError.self) {
-        try await page.allEntries(pullRequestID: "pr") { _, _ in
+        try await reviewThreads { _, _ in
             requests += 1
             try #require(requests == 1)
-            return Data("""
+            return (Data("""
             {"data":{"node":{"reviewThreads":{"nodes":[{"id":"another"}],
               "pageInfo":{"hasNextPage":true,"endCursor":\(cursor)}}}}}
-            """.utf8)
+            """.utf8), [])
         }
     }
     #expect(requests == 1)
@@ -231,28 +248,28 @@ func reviewThreadsRejectMissingOrRepeatedCursors(cursor: String) async throws {
 
 @Test(arguments: ["null", "\"\"", "\"comments\""])
 func reviewCommentsRejectMissingOrRepeatedCursors(cursor: String) async throws {
-    let thread = try paginatedReview().nodes[0]
+    var thread = try paginatedReview().nodes[0]
     var requests = 0
     await #expect(throws: GitHubError.self) {
-        try await thread.feedbackVersion { _, _ in
+        try await thread.loadReplies { _, _ in
             requests += 1
             try #require(requests == 1)
-            return Data("""
+            return (Data("""
             {"data":{"node":{"comments":{"nodes":[{"id":"101","createdAt":"2026-12-19T09:00:00Z"}],
               "pageInfo":{"hasNextPage":true,"endCursor":\(cursor)}}}}}
-            """.utf8)
+            """.utf8), [])
         }
     }
     #expect(requests == 1)
 }
 
 @Test func failedReviewPagesDoNotReturnPartialFeedback() async throws {
-    let page = try paginatedReview()
+    var thread = try paginatedReview().nodes[0]
     await #expect(throws: URLError.self) {
-        try await page.allEntries(pullRequestID: "pr") { _, _ in throw URLError(.timedOut) }
+        try await reviewThreads { _, _ in throw URLError(.timedOut) }
     }
     await #expect(throws: URLError.self) {
-        try await page.nodes[0].feedbackVersion { _, _ in throw URLError(.timedOut) }
+        try await thread.loadReplies { _, _ in throw URLError(.timedOut) }
     }
 }
 
@@ -261,42 +278,41 @@ func reviewCommentsRejectMissingOrRepeatedCursors(cursor: String) async throws {
     #""body":"done","author":{"__typename":"Bot","login":"review-bot"}"#,
     #""body":"done","author":{"__typename":"User","login":"Copilot"}"#,
 ])
-func onlyHumanEditsAfterAnAgentReplyReopenFeedback(reply: String) async throws {
-    func version(_ edited: String) async throws -> String? {
+func onlyHumanEditsAfterAnAgentReplyReopenFeedback(reply: String) throws {
+    func version(_ edited: String) throws -> String? {
         let json = """
-        {"id":"thread","comments":{"nodes":[
+        {"id":"thread","comments":{"pageInfo":{"hasNextPage":false},"nodes":[
           {"id":"root","createdAt":"2026-12-19T08:00:00Z","lastEditedAt":"\(edited)","author":{"__typename":"User","login":"reviewer"}},
           {"id":"reply","createdAt":"2026-12-19T10:00:00Z","lastEditedAt":"2026-12-19T12:00:00Z",
            \(reply)}]}}
         """
         let thread = try JSONDecoder().decode(GitHubClient.Response.ReviewThreads.Entry.self, from: Data(json.utf8))
-        return try await thread.feedbackVersion()
+        return thread.feedbackVersion
     }
-    let before = try await version("2026-12-19T09:00:00Z")
-    let after = try await version("2026-12-19T11:00:00Z")
-    let again = try await version("2026-12-19T13:00:00Z")
+    let before = try version("2026-12-19T09:00:00Z")
+    let after = try version("2026-12-19T11:00:00Z")
+    let again = try version("2026-12-19T13:00:00Z")
     #expect(before == nil)
     #expect(after != nil)
     #expect(again != nil && again != after)
 }
 
-@Test @MainActor func fixhelpAutoTracksRepliesAndEditsInsteadOfCommits() async throws {
-    func version(_ id: String, edited: String? = nil) async throws -> String {
+@Test @MainActor func fixhelpAutoTracksRepliesAndEditsInsteadOfCommits() throws {
+    func version(_ id: String, edited: String? = nil) throws -> String {
         func edit(_ comment: String) -> String {
             edited == comment ? #""2026-12-19T10:00:00Z""# : "null"
         }
         let json = """
-        {"id":"thread","comments":{"nodes":[
+        {"id":"thread","comments":{"pageInfo":{"hasNextPage":false},"nodes":[
           {"id":"root","createdAt":"2026-12-19T07:00:00Z","lastEditedAt":\(edit("root")),"author":{"__typename":"User","login":"author"}},
           {"id":"middle","createdAt":"2026-12-19T08:00:00Z","lastEditedAt":\(edit("middle")),"author":{"__typename":"User","login":"reviewer"}},
           {"id":"\(id)","createdAt":"2026-12-19T09:00:00Z","lastEditedAt":\(edit(id)),"author":{"__typename":"User","login":"reviewer"}}]}}
         """
         let thread = try JSONDecoder().decode(GitHubClient.Response.ReviewThreads.Entry.self, from: Data(json.utf8))
-        let version = try await thread.feedbackVersion()
-        return try #require(version)
+        return try #require(thread.feedbackVersion)
     }
-    let original = try await version("one")
-    let reply = try await version("two")
+    let original = try version("one")
+    let reply = try version("two")
     let pr = reviewItem([original])
     let state = AppState(previewItems: [pr])
     func stamp(_ item: WorkItem) throws -> String {
@@ -312,7 +328,7 @@ func onlyHumanEditsAfterAnAgentReplyReopenFeedback(reply: String) async throws {
     #expect(second != first)
     state.annotations[pr.key]?.reviewedFeedback.insert(reply)
     for comment in ["root", "middle", "two"] {
-        let edited = try await version("two", edited: comment)
+        let edited = try version("two", edited: comment)
         let updated = reviewItem([edited])
         #expect(try stamp(updated) != second)
         #expect(state.webRow(updated).pill?.text == "1 comment")
@@ -336,10 +352,19 @@ func onlyHumanEditsAfterAnAgentReplyReopenFeedback(reply: String) async throws {
     #expect(Progression.current(pending)?.id == "copilot-running")
     for stale in [true, false] {
         let pr = workflowItem(.pullRequest, copilot: .finished(.notes), stale: stale)
-        let findings = ProgressInput(pr: pr, review: .draft)
+        var findings = ProgressInput(pr: pr, review: .draft)
         let step = try #require(Progression.current(findings))
         #expect(step.action == .autofix)
-        #expect(PillDisplay.copilot(pr, step: step).perform == .autofix)
+        let pill = PillDisplay.copilot(pr, step: step, scheme: .interactionBased)
+        #expect(pill.perform == .autofix)
+        #expect(pill.tint == .problem)
+        #expect(PillDisplay.copilot(pr, step: step, scheme: .classic).tint == .yellow)
+        if stale {
+            findings.workflow.requestsCopilot = true
+            let request = try #require(Progression.current(findings))
+            #expect(request.action == .requestCopilot)
+            #expect(PillDisplay.copilot(pr, step: request, scheme: .interactionBased).tint == .routine)
+        }
     }
 }
 
@@ -361,6 +386,247 @@ func onlyHumanEditsAfterAnAgentReplyReopenFeedback(reply: String) async throws {
     #expect(Progression.current(input)?.auto == false)
     input.workflow.rolloutBatching = true
     #expect(Progression.current(input)?.action == .unbatchForRollout)
+}
+
+@Test @MainActor func planColorsFollowApprovalAndBuildProgress() {
+    var issue = workflowItem(.issue)
+    let state = AppState(previewItems: [issue])
+    state.agentRuns[issue.key] = AgentRun(phase: .done, kind: .plan, repo: issue.repo, headRef: "", baseRef: "main",
+                                          prompt: "", startedAt: .now, updatedAt: .now, planStatus: .needsWork, planState: "{}")
+    #expect(state.pill(for: issue)?.tint == .sustained)
+    state.agentRuns[issue.key]?.planStatus = .completeWithQuestions
+    #expect(state.pill(for: issue)?.tint == .quick)
+    state.boardColorScheme = .classic
+    #expect(state.pill(for: issue)?.tint == .purple)
+    state.agentRuns[issue.key]?.planStatus = .complete
+    #expect(state.pill(for: issue)?.tint == .green)
+    state.boardColorScheme = .interactionBased
+    #expect(state.pill(for: issue)?.tint == .quick)
+    state.agentRuns[issue.key]?.planApproved = true
+    #expect(state.pill(for: issue)?.tint == .positive)
+    #expect(state.pill(for: issue)?.opens == .agent)
+    state.agentRuns[issue.key]?.descriptionAccurate = false
+    #expect(state.pill(for: issue)?.tint == .sustained)
+    issue.baseRef = "main"
+    for path in [PlanPath.build, .adr] {
+        state.agentRuns[issue.key]?.pathOverride = path
+        #expect(state.pill(for: issue)?.perform == .build)
+        #expect(state.pill(for: issue)?.tint == .sustained)
+        state.boardColorScheme = .classic
+        #expect(state.pill(for: issue)?.tint == .green)
+        state.boardColorScheme = .interactionBased
+    }
+    state.agentRuns[issue.key]?.pathOverride = nil
+    state.agentRuns[issue.key]?.descriptionAccurate = true
+    #expect(state.pill(for: issue)?.perform == .build)
+    #expect(state.pill(for: issue)?.tint == .positive)
+    state.agentRuns[issue.key]?.buildStartedAt = .now
+    #expect(state.pill(for: issue)?.tint == .active)
+    #expect(state.workingPills(for: issue).first?.tint == .active)
+}
+
+@Test @MainActor func cloudADRTracksQueueWithoutABuildReport() async throws {
+    let issue = workflowItem(.issue)
+    let state = AppState(previewItems: [issue])
+    let start = Date()
+    state.agentRuns[issue.key] = AgentRun(phase: .done, kind: .plan, repo: issue.repo, headRef: "", baseRef: "main",
+                                          prompt: "", startedAt: start, updatedAt: start, planStatus: .complete,
+                                          buildStartedAt: start, planApproved: true, pathOverride: .adr)
+    let task = AgentClient.AgentTask(id: "adr", html_url: "https://github.com/task", state: "queued", sessions: [])
+    state.finishCloudLaunch(key: issue.key, startedAt: start, result: .success(task))
+    let queued = try #require(state.agentRuns[issue.key])
+    #expect(queued.needsPolling)
+    #expect(state.pill(for: issue)?.text == "ADR queued")
+    #expect(state.workingPills(for: issue).first?.tint == .waiting)
+    state.boardColorScheme = .classic
+    #expect(state.pill(for: issue)?.text == "drafting ADR")
+    #expect(state.pill(for: issue)?.tint == .indigo)
+    state.boardColorScheme = .interactionBased
+    await state.checkBuild(key: issue.key, run: queued, task: { _, id in
+        .init(id: id, html_url: nil, state: "running", sessions: [])
+    })
+    #expect(state.pill(for: issue)?.tint == .active)
+    #expect(state.workingPills(for: issue).first?.text == "drafting ADR")
+    let running = try #require(state.agentRuns[issue.key])
+    await state.checkBuild(key: issue.key, run: running, task: { _, id in
+        .init(id: id, html_url: "https://github.com/team/docs/pull/7", state: "completed", sessions: [])
+    })
+    #expect(state.agentRuns[issue.key]?.needsPolling == false)
+    #expect(state.agentRuns[issue.key]?.buildError == nil)
+    #expect(state.pill(for: issue)?.text == "ADR opened")
+}
+
+@Test @MainActor func cloudBuildFollowsQueueStateWithoutAURLChange() async throws {
+    let issue = workflowItem(.issue)
+    let state = AppState(previewItems: [issue])
+    let start = Date()
+    state.agentRuns[issue.key] = AgentRun(phase: .done, kind: .plan, repo: issue.repo, headRef: "", baseRef: "main",
+                                          prompt: "", startedAt: start, updatedAt: start, planStatus: .complete, planState: "{}",
+                                          buildStartedAt: start, planApproved: true)
+    state.agentRuns[issue.key]?.buildTaskID = "build"
+    let url = "https://github.com/task"
+    state.agentRuns[issue.key]?.buildTaskURL = url
+    let starting = try #require(state.agentRuns[issue.key])
+    await state.checkBuild(key: issue.key, run: starting, task: { _, id in
+        .init(id: id, html_url: url, state: "queued", sessions: [])
+    })
+    #expect(state.pill(for: issue)?.tint == .waiting)
+    #expect(state.workingPills(for: issue).first?.text == "build queued")
+    state.boardColorScheme = .classic
+    #expect(state.pill(for: issue)?.tint == .indigo)
+    #expect(state.pill(for: issue)?.text == "building")
+    state.boardColorScheme = .interactionBased
+    let queued = try #require(state.agentRuns[issue.key])
+    await state.checkBuild(key: issue.key, run: queued, task: { _, _ in throw URLError(.timedOut) })
+    #expect(state.pill(for: issue)?.text == "build queued")
+    #expect(state.workingPills(for: issue).first?.tint == .waiting)
+    let run = try #require(state.agentRuns[issue.key])
+    #expect(run.buildProgress?.contains("couldn't check build") == true)
+    await state.checkBuild(key: issue.key, run: run, task: { _, id in
+        .init(id: id, html_url: url, state: "running", sessions: [])
+    })
+    #expect(state.pill(for: issue)?.tint == .active)
+    #expect(state.workingPills(for: issue).first?.text == "building")
+    #expect(state.agentRuns[issue.key]?.buildProgress == nil)
+
+    state.agentRuns[issue.key] = queued
+    let reportURL = "https://github.com/task/completed"
+    await state.checkBuild(key: issue.key, run: queued, task: { _, id in
+        .init(id: id, html_url: reportURL, state: "completed",
+              sessions: [.init(id: "session", state: "completed", created_at: nil)])
+    }, reply: { _ in throw URLError(.timedOut) })
+    #expect(state.agentRuns[issue.key]?.buildTaskURL == reportURL)
+    #expect(state.agentRuns[issue.key]?.buildTaskState == "completed")
+    #expect(state.pill(for: issue)?.text == "fetching report")
+    #expect(state.workingPills(for: issue).first?.tint == .waiting)
+
+    state.agentRuns[issue.key] = queued
+    await state.checkBuild(key: issue.key, run: queued, task: { _, id in
+        .init(id: id, html_url: reportURL, state: "completed",
+              sessions: [.init(id: "session", state: "completed", created_at: nil)])
+    }, reply: { _ in
+        #expect(state.pill(for: issue)?.text == "fetching report")
+        #expect(state.workingPills(for: issue).first?.text == "fetching report")
+        #expect(state.buildTaskURL(for: queued)?.absoluteString == reportURL)
+        #expect(state.agentRuns[issue.key] == queued)
+        return "https://github.com/team/api/pull/2"
+    })
+    #expect(state.agentRuns[issue.key]?.buildTaskID == nil)
+    #expect(state.buildInProgress(queued).text == "build queued")
+    #expect(state.buildTaskURL(for: queued)?.absoluteString == url)
+}
+
+@Test @MainActor func restoredCloudQueueSurvivesFirstPollFailure() async throws {
+    let issue = workflowItem(.issue)
+    let state = AppState(previewItems: [issue])
+    try withWorkflowStorage { _, directory in
+        let store = AgentStore(directory: directory)
+        let legacy = AgentRun(phase: .running, kind: .plan, taskID: "agent", repo: issue.repo, headRef: "", baseRef: "main",
+                              prompt: "", startedAt: .now, updatedAt: .now, progress: "plan queued")
+        var running = legacy
+        running.taskState = "running"
+        var local = legacy
+        local.taskID = nil
+        var other = legacy
+        other.progress = "plan queued elsewhere"
+        store.save([issue.key: legacy, "running": running, "local": local, "other": other])
+        let restored = store.load()
+        #expect(restored["running"]?.taskState == "running")
+        #expect(restored["local"]?.taskState == nil)
+        #expect(restored["other"]?.taskState == nil)
+        state.agentRuns[issue.key] = restored[issue.key]
+    }
+    let queued = try #require(state.agentRuns[issue.key])
+    #expect(state.pill(for: issue)?.text == "plan queued")
+    await state.checkAgent(key: issue.key, run: queued, task: { _, _ in throw URLError(.timedOut) })
+    #expect(state.agentRuns[issue.key]?.progress?.hasPrefix("couldn't check progress:") == true)
+    #expect(state.workingPills(for: issue).first?.text == "plan queued")
+}
+
+@Test @MainActor func queuedAgentsWaitUntilExecutionStarts() async throws {
+    for kind in [AgentKind.plan, .autofix, .fixhelp] {
+        let item = workflowItem(kind == .plan ? .issue : .pullRequest)
+        let state = AppState(previewItems: [item])
+        state.agentRuns[item.key] = AgentRun(phase: .running, kind: kind, repo: item.repo, headRef: "", baseRef: "main",
+                                             prompt: "", startedAt: .now, updatedAt: .now)
+        state.agentRuns[item.key]?.updateCloudTask(.init(id: "agent", html_url: nil, state: "queued", sessions: []))
+        #expect(state.pill(for: item)?.tint == .waiting)
+        #expect(state.workingPills(for: item).first?.tint == .waiting)
+        #expect(state.pill(for: item)?.text == "\(kind.label) queued")
+        #expect(state.workingPills(for: item).first?.text == "\(kind.label) queued")
+        state.agentRuns[item.key]?.progress = "couldn't check progress: timeout"
+        #expect(state.pill(for: item)?.text == "\(kind.label) queued")
+        state.boardColorScheme = .classic
+        #expect(state.pill(for: item)?.tint == .indigo)
+        state.boardColorScheme = .interactionBased
+        let queued = try #require(state.agentRuns[item.key])
+        await state.checkAgent(key: item.key, run: queued, task: { _, id in
+            .init(id: id, html_url: nil, state: "running", sessions: [])
+        })
+        #expect(state.agentRuns[item.key]?.progress == "\(kind.label) running")
+        state.agentRuns[item.key]?.progress = "\(kind.label) queued"
+        #expect(state.pill(for: item)?.tint == .active)
+        #expect(state.workingPills(for: item).first?.tint == .active)
+    }
+}
+
+@Test @MainActor func startingFixhelpIsDistinctFromAnsweringAnAgent() {
+    var pr = workflowItem(.pullRequest)
+    pr.humanFeedback = ["first"]
+    pr.baseRef = "main"
+    pr.headRef = "topic"
+    pr.isCrossRepository = false
+    let state = AppState(previewItems: [pr])
+    #expect(state.pill(for: pr)?.perform == .autofix)
+    #expect(state.pill(for: pr)?.tint == .optional)
+    for kind in [AgentKind.fixhelp, .autofix] {
+        state.agentRuns[pr.key] = AgentRun(phase: .done, kind: kind, repo: pr.repo, headRef: "topic", baseRef: "main",
+                                           prompt: "", startedAt: .now, updatedAt: .now,
+                                           issues: [AgentIssue(id: 1, title: "Question", description: "", status: .humanInput)])
+        #expect(state.pill(for: pr)?.opens == .agent)
+        #expect(WebPages.list(state.webRows(), repositories: state.boardRepositories).contains("class=\"pill t-quick\""))
+        state.boardColorScheme = .classic
+        #expect(WebPages.list(state.webRows(), repositories: state.boardRepositories).contains("class=\"pill t-purple\""))
+        state.boardColorScheme = .interactionBased
+    }
+}
+
+@Test @MainActor func copiedPanelsCarryTheirPillColors() throws {
+    let pr = workflowItem(.pullRequest)
+    let state = AppState(previewItems: [pr])
+    state.agentRuns[pr.key] = AgentRun(phase: .running, kind: .fixhelp, repo: pr.repo, headRef: "topic", baseRef: "main",
+                                       prompt: "", startedAt: .now, updatedAt: .now)
+    let item = try #require(state.webItem(key: pr.key, pane: .agent))
+    for html in [WebPages.actions(item), WebPages.detail(item)] {
+        let start = try #require(html.range(of: "<main ")).lowerBound
+        let end = try #require(html.range(of: "</main>")).lowerBound
+        let panel = html[start..<end]
+        #expect(panel.contains("class=\"pill t-active\""))
+        #expect(panel.contains(".t-active { --c:"))
+    }
+}
+
+@Test @MainActor func pendingReviewsAndConcurrentWorkUseDifferentColors() {
+    let pr = workflowItem(.pullRequest, copilot: .running)
+    let state = AppState(previewItems: [pr])
+    state.codespaceTests[pr.key] = CodespaceTest(status: .queued, startedAt: .now, updatedAt: .now)
+    #expect(state.pill(for: pr)?.tint == .waiting)
+    #expect(state.pill(for: pr)?.companion?.tint == .waiting)
+    state.codespaceTests[pr.key]?.status = .running
+    #expect(state.pill(for: pr)?.companion?.tint == .active)
+    state.boardColorScheme = .classic
+    #expect(state.pill(for: pr)?.tint == .indigo)
+    #expect(state.pill(for: pr)?.companion?.tint == .teal)
+}
+
+@Test func rolloutColorsChangeWithoutChangingTheAction() {
+    for batched in [false, true] {
+        let classic = PillDisplay.rollout(batched: batched, scheme: .classic)
+        let interaction = PillDisplay.rollout(batched: batched, scheme: .interactionBased)
+        #expect(classic.tint == (batched ? .blue : .purple))
+        #expect(interaction.tint == (batched ? .waiting : .positive))
+        #expect(interaction.perform == classic.perform)
+    }
 }
 
 @Test func hidesOpenedPRPillWithoutHidingADRsOrActiveBuilds() {

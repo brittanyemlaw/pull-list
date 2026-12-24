@@ -30,7 +30,20 @@ struct NewIssueSheet: View {
                 }
             } else {
                 Text("New Issue").font(.title2.weight(.semibold))
-                TextField("Repository (owner/repo)", text: $repository)
+                HStack {
+                    TextField("Repository (owner/repo)", text: $repository)
+                    let suggestions = state.issueRepositorySuggestions
+                    if !suggestions.isEmpty {
+                        Menu("Suggestions") {
+                            ForEach(suggestions, id: \.self) { repo in
+                                Button(repo) { repository = repo }
+                            }
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help("Repositories with the most work on your board")
+                    }
+                }
                 TextField("Title", text: $title)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Description (optional)").foregroundStyle(.secondary)
@@ -210,6 +223,14 @@ extension PillDisplay.Tint {
         case .indigo: return .indigo
         case .purple: return .purple
         case .gray: return .secondary
+        default:
+            guard let rgb else { preconditionFailure("Missing board color for \(self)") }
+            return Color(nsColor: NSColor(name: nil) { appearance in
+                let value = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? rgb.dark : rgb.light
+                return NSColor(srgbRed: CGFloat(value >> 16) / 255,
+                               green: CGFloat((value >> 8) & 255) / 255,
+                               blue: CGFloat(value & 255) / 255, alpha: 1)
+            })
         }
     }
 }

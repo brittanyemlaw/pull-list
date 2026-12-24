@@ -23,13 +23,34 @@ The board works without Copilot, Codespaces, the GitHub CLI, or local clones of 
 
 ## Read the board
 
+Use the filter beside Sort on the Mac or **Repos** on the web to choose which repositories you see. The Mac saves your selection and shares it with paired devices. Other browsers catch up on reload or within two minutes. New repositories start visible. **Show All** or signing out clears the filter.
+
+**Hiding a repository doesn’t pause Auto.** Pull List still refreshes hidden work and runs eligible steps.
+
 Number badges are lightly tinted blue for issues and purple for PRs. Click a title to open it on GitHub. Right-click a row for actions specific to that PR or issue.
 
-Click **+** in the Mac app to create an issue in any GitHub.com repository where you can file issues. Enter `owner/repo`, a title, and an optional description. **Assign to me** is checked by default. The popup links to the new issue even if GitHub doesn't allow self-assignment.
+Click **+** in the Mac app to create an issue in any GitHub.com repository where you can file issues. Type `owner/repo` or pick a repository from **Suggestions**. The dropdown lists up to ten repositories with the most PRs, issues, and sub-issues on your board, even when you filter it. Ties are alphabetical.
+
+You can edit the repository after picking it. Enter a title and an optional description. **Assign to me** is checked by default. The popup links to the new issue even if GitHub doesn't allow self-assignment.
 
 The **main pill** shows the current step. A smaller pill can show work running alongside it, such as `testing` while a PR is waiting for review. [Check lanes](#check-lanes) appear separately when there's room.
 
 An accent bar marks rows that need you. The badge beside the PR number shows conflicts, readiness, or merge queue status.
+
+**Settings › General › Board color scheme** defaults to **Interaction Based**, including after an update. Choose **Classic** for the original colors. Changes show up immediately on the Mac and on paired browsers at their next refresh. The labels, actions and custom check lane colors stay the same.
+
+| Interaction Based | Examples |
+| --- | --- |
+| Yellow — quick decision | Fixhelp or Autofix results, plan questions or approval |
+| Magenta — more work | Drafts, requested changes, plans that need work, issue rewrites after approval |
+| Green — ready to move on | Approved plans and PRs, Build or ADR, merged issues ready to batch |
+| Blue — waiting | Pending checks, queued agents and reruns, requested reviews, batched rollouts |
+| Dark purple — running | Planning, building, testing or answering a question |
+| Orange — check a possible problem | Copilot findings to Autofix, test blocked |
+| Pink — routine follow-up | Re-request a stale Copilot review, including one with resolved comments |
+| Teal — optional next step | Start Fixhelp from the comment count, read an answer or request review |
+| Gray — unavailable | Blocked or working elsewhere |
+| Red — failure | Failed checks, tests or agents |
 
 | When you see | What to do |
 | --- | --- |
@@ -49,7 +70,7 @@ Pull List checks branch protection and repository rules to identify required CI.
 - **Set your own order.** Add emoji, set priorities, or drag rows to switch to manual sorting. You can also sort by priority, repository, or last update.
 - **Quiet a row.** The hammer marks it as yours until the next push. **Working Elsewhere** stays on across pushes. **Blocked** also moves the row down in priority. Blocked and Working Elsewhere rows are dimmed and skipped by Auto.
 
-The board refreshes every two minutes unless GitHub's rate limit is low. Press `⌘R` to refresh manually. Each refresh searches for up to 30 authored PRs, 15 assigned PRs, and 30 assigned issues, excluding archived repositories. Pull List loads PRs five at a time to avoid GitHub timeouts. If a page fails, the board keeps its last successful refresh.
+The board refreshes every two minutes unless GitHub's rate limit is low. Press `⌘R` to refresh manually. Pull List loads all open PRs you authored or are assigned to and all open issues assigned to you, excluding archived repositories. It loads PRs five at a time to avoid GitHub timeouts and issues 30 at a time. GitHub returns at most 1,000 results per search. Pull List warns if that leaves anything out. If a page fails, the board keeps its last successful refresh.
 
 ## Workflow
 
@@ -75,6 +96,10 @@ Auto stops after three consecutive automatic autofix runs on a PR and highlights
 On a draft PR, **Autofix** can address review comments, CI failures, merge conflicts, and test findings. The default prompt asks it to make small, clear fixes and propose riskier changes. Open the results to accept or reject proposals, answer questions, or ask for a simpler explanation. **Next Round** sends your decisions back to the agent.
 
 Once a PR is ready for review, **Fixhelp** proposes changes first. The next round applies only what you accepted. **Ask Autofix…** is different: your explicit request authorizes a fix even on a ready PR. Use **Autofix Notes…** for instructions that should apply every round on that PR.
+
+**Autofix: blocked** or **Fixhelp: blocked** means the agent is waiting on something external, like another PR merging. Click the gray pill to see why. If you also have decisions to make, **for you** appears first. Auto waits until a push, a change in failing checks, new feedback, or you clear or replace the result. A commit the agent reports pushing in the blocked round doesn't count as a new push. Pull List doesn't poll the other PR. If the dependency clears without a visible change here, tell the agent what changed and click **Next Round**, or choose **Start Over** for a fresh run.
+
+This doesn't set **Blocked** priority, which parks the whole PR. **Test blocked** means the Codespace tester couldn't finish its run.
 
 Pull List can update the PR description and resolve completed bot-started threads on your behalf. It leaves human-started threads open. You can review description changes and undo them from the results.
 
@@ -115,7 +140,11 @@ New installations have no pools. A pool tells Pull List **which work it covers**
 
 **Agents always have a reserved Codespace.** Tests can't use it, even through another pool. You need at least two Codespaces to run both roles. A tests-only pool doesn't reserve one. Enabled pools allow background discovery and read-only checks of Pull List's test worktrees. Jobs can start stopped Codespaces and incur charges.
 
-Before launching an agent or test, Pull List checks for 10 GiB of free space in the Codespace's `/workspaces` volume. If space is low, it removes worktrees that no process is using and that are at least 10 minutes old, including local changes and ignored files. Agent launches clean up plan, autofix, build and chat worktrees in current and legacy storage. Test launches clean up only unlocked, registered Git worktrees inside Pull List's test-run folders. Other checkouts, shared caches and tool installations are left alone. Branches stay in their clones, and a resumed chat checks out its worktree again. If there's still too little space, the launch is blocked and reports how much is free.
+Before launching an agent or test, Pull List checks for 10 GiB of free space in the Codespace's `/workspaces` volume. If space is low, it removes worktrees that no process is using and that are at least 10 minutes old, including local changes and ignored files. Agent launches clean up plan, autofix, build and chat worktrees in current and legacy storage. Test launches clean up only unlocked, registered Git worktrees inside Pull List's test-run folders. Other checkouts, shared caches and tool installations are left alone. Branches stay in their clones, and a resumed chat checks out its worktree again.
+
+If a tester's disk check returns no usable result, Pull List waits five seconds and checks free space again without repeating cleanup. If space is still low or can't be verified, queued tests skip that Codespace and wait for another tester in the same pool. A stack stays together. If no eligible tester passes the check, the test is blocked. A new test or manual retry checks space again. Agents stay on their reserved Codespace and report the failure. If the test folders are empty, check `docker system df` for unused images sharing the disk. Pull List doesn't delete Docker images, containers or volumes.
+
+Tests prefer a free Codespace that isn't shutting down. If the selected Codespace is shutting down, Pull List waits up to five minutes for shutdown to finish before requesting a start.
 
 The **Codespace test** agent runs on your Mac and connects over SSH. Its default prompt compares the PR's base and head in isolated worktrees. It asks for evidence appropriate to the change, such as CLI output, API responses, or before-and-after screenshots. For visual changes it can update the PR's screenshots section. Right-click a PR to see results, retry, skip the test, or turn testing off for that repository.
 
@@ -149,7 +178,7 @@ Only `id`, `label`, and `match` are required. Matching is a case-insensitive sub
 
 ## Transfer settings
 
-Choose **Settings › General › Export Settings…** to save `pull-list-settings.json`. It includes your prompts, models, agent environments, clone path, repository overrides, workflow preferences, Codespace pools, repository test exclusions, active check lanes, disabled plugins, sort order, and screenshot redaction preference.
+Choose **Settings › General › Export Settings…** to save `pull-list-settings.json`. It includes your prompts, models, agent environments, clone path, repository overrides, workflow preferences, Codespace pools, repository test exclusions, active check lanes, disabled plugins, sort order, board color scheme, and screenshot redaction preference. Importing a file without a color scheme selects **Interaction Based**.
 
 On the receiving Mac, choose **Import Settings…**, review the file, then click **Replace Settings**. This replaces the settings above rather than merging them. Empty lists clear previous entries. Export your current setup first if you want a backup.
 
@@ -206,6 +235,10 @@ gh run watch "$run" --exit-status
 gh run view "$run" --log
 ```
 
+If either job stops at `Failed to clone repository` while fetching Swift packages, tests didn't run on that side. Check `gh run view "$run" --log-failed` for the package and error. Retry the failed jobs once with `gh run rerun "$run" --failed` if available.
+
+If the download still prevents a comparison, report `blocked`, even if the other job passed. Include the run link, the download error and what ran on each side in `details`. Don't list a temporary download failure in `problems` unless the PR caused it.
+
 **For every change**, inspect the test names and results in both job logs. If `watch` lacks permission, check `gh run view "$run" --json status,conclusion,url` until completed. For a refresh change, for example, look for tests of pagination, limits and error handling. Report exactly which cases ran and what remains untested. The board fixtures never sign in or fetch live data, so they cannot prove a live refresh worked.
 
 **For UI changes**, get before-and-after screenshots of **both the macOS app and the web app**:
@@ -216,9 +249,18 @@ gh run download "$run" -n "base-$base" -D "$out/before"
 gh run download "$run" -n "head-$head" -D "$out/after"
 ```
 
-Compare matching PNGs side by side. Check `board-*.png` for the native macOS board at narrow and wide widths in light and dark mode, and `web-390.png` and `web-1180.png` for phone and desktop browser layouts. Check both even if one should stay unchanged. The web screenshots use the real board HTML and assets in WebKit, not a live server. They don't exercise pairing or actions.
+Compare matching PNGs side by side. Classic keeps the original filenames. Interaction Based adds an `interaction-based-` prefix. Check `board-*.png` for the native macOS board at narrow and wide widths in light and dark mode, and `web-390.png` and `web-1180.png` for phone and desktop browser layouts. Check both even if one should stay unchanged. The web screenshots use the real board HTML and assets in WebKit, not a live server. They don't exercise pairing or actions.
 
-**When building a PR**, add focused coverage for changed behavior the board fixtures don't exercise. For example, a test of repository suggestions should open New Issue on a filtered board, select a suggestion, replace it with an unlisted repository, and check that an empty board has no suggestions. A ranking test alone doesn't verify those steps, and a board screenshot doesn't verify a sheet it never opens. If the hosted suite can't exercise the interaction, give exact manual verification steps rather than claiming it's covered.
+**For sheets and menus**, check the Mac job logs for interaction tests. The board screenshots don't show the New Issue sheet. Look for both cases in `gh run view "$run" --log`:
+
+- `newIssueSheetAllowsEditingSuggestedRepository` types `#1` into the board search and waits for two rows to drop to one. It picks the hidden repository, replaces it with an unlisted one, then checks that clearing the board hides the menu but keeps the typed value.
+- `newIssueSheetSuggestsRepositoryInCollapsedGroup` checks that only the parent row is visible, then picks the repository used only by its hidden child. Search is off because searching expands groups.
+
+Both tests host the sheet separately with the same board state. They don't click **+**. To check that step manually, search for a number that hides one of the top ten repositories, click **+**, and pick that repository from **Suggestions**. Check that the field fills in without submitting.
+
+Check for `passed` next to each test name. A `started` line alone doesn't confirm the result, even if the job is green. If a test only exists on the head, say so rather than treating its absence on the base as a failure.
+
+**When building a PR**, add focused tests for interactions the board fixtures don't exercise. If the hosted suite can't exercise the interaction, give exact manual verification steps rather than claiming it's covered.
 
 **When testing a PR**, report both SHAs, the run URL, what you verified, and what you couldn't verify. If you verified part of the change and the PR can add the missing coverage, report `passed` with a `problems` entry naming the exact missing scenarios. Pull List treats that as a finding for Autofix, not a clean pass. If the PR or these docs already acknowledge the gap, note it in `details` and still report `passed`. If you can't make a meaningful comparison after trying the documented alternatives, report `blocked` and explain what prevented it. Use `failed` for an observed defect, not for missing coverage.
 
@@ -236,7 +278,9 @@ Add scenarios to [BoardScreenshotTests.swift](Tests/PullListCoreTests/BoardScree
 
 [Release Pull List](.github/workflows/release.yml) tests and publishes the Apple silicon app without local plugins on every push to `main`, including merges. Build `1` was published manually. The release tag and `CFBundleVersion` continue at `2` using the workflow run number plus one. Reruns keep their number. Failed releases leave gaps. macOS gets the corresponding three-part `CFBundleShortVersionString`, for example `3.0.0`.
 
-Download `Pull-List-arm64.zip` and `Pull-List-arm64.zip.sha256` from [GitHub Releases](https://github.com/brittanyemlaw/pull-list/releases). Verify the download with `shasum -a 256 -c Pull-List-arm64.zip.sha256` in the directory containing both files. The app doesn't install updates automatically.
+**Existing installs need one manual upgrade** to a notarized release with the updater. For that upgrade or to recover from a failed update, download `Pull-List-arm64.zip` and `Pull-List-arm64.zip.sha256` from the same [GitHub release](https://github.com/brittanyemlaw/pull-list/releases). Run `shasum -a 256 -c Pull-List-arm64.zip.sha256` in the directory containing both files. If it passes, quit Pull List, unzip the download and replace the app in Applications. Leave Application Support and Keychain alone.
+
+Notarized releases check for and download updates in the background, even when you're signed out. Sparkle installs the update when you quit normally. Use **Pull List › Check for Updates…** to check now or turn off **Automatically Update Pull List** in the same menu. If the feed is unavailable, keep working and try again later. Local, plugin and ad-hoc builds stay manual.
 
 **No Apple credentials are required to publish.** Until all five secrets below are configured, the workflow signs ad hoc and labels the release as not notarized. Gatekeeper may block these downloads on first launch.
 
@@ -251,6 +295,12 @@ For Developer ID signing and notarization, add these **environment secrets** und
 | `APPLE_APP_PASSWORD` | App-specific password for notarization, not the account password. |
 
 Once configured, the workflow signs with the hardened runtime, notarizes, staples the ticket and checks Gatekeeper. A failure in that process stops the release rather than silently downgrading the signature.
+
+Sparkle uses a separate Ed25519 key for both the final ZIP and `appcast.xml`. The app requires both signatures. This doesn't replace notarization or bypass Gatekeeper. A manual-only release carries forward the previous feed so `releases/latest/download/appcast.xml` still points to the last eligible ZIP.
+
+The `release` environment needs `SPARKLE_PRIVATE_KEY` for notarized releases. The backup is in the signing Mac's login Keychain under account `com.emlawsoftware.pulllist.release`. After `swift package resolve`, use `.build/artifacts/sparkle/Sparkle/bin/generate_keys --account com.emlawsoftware.pulllist.release -p` to check the public key against `.github/scripts/enable-updates.sh`. To restore the secret, export with `-x` to a private temporary file, pipe its contents to `gh secret set SPARKLE_PRIVATE_KEY --env release`, then remove the file. Only generate a new pair for a new distribution: losing the original key requires another manual upgrade.
+
+To test locally, run `./make-app.sh` then `bash .github/scripts/test-updates.sh`. It signs a copy with a temporary key and simulates publishing without contacting GitHub.
 
 ### Plugins
 

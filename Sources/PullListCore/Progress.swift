@@ -142,7 +142,11 @@ enum Progression {
 
         if let run = input.run, run.kind != .plan, !run.isActive {
             if run.phase == .failed { steps.append(.you("autofix-failed", "autofix run failed", pill: .agent)) }
-            if run.needsYou { steps.append(.you("autofix-needs-you", "autofix needs you", pill: .agent)) }
+            if run.needsYou {
+                steps.append(.you("autofix-needs-you", "autofix needs you", pill: .agent))
+            } else if run.blocked(on: pr) {
+                steps.append(.waiting("agent-blocked", "waiting on an external dependency", pill: .agent))
+            }
         }
 
         if pr.mergeable == "CONFLICTING" {
