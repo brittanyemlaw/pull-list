@@ -9,6 +9,8 @@ struct ContentView: View {
     @State private var listWidth: CGFloat = .infinity
     @State private var search = ""
     @State private var collapsed: Set<String>
+    @State private var viewport = BoardViewport()
+    @State private var moveRevision = 0
     @FocusState private var searchFocused: Bool
 
     init(state: AppState, collapsed: Set<String> = []) {
@@ -207,12 +209,20 @@ struct ContentView: View {
                                 WorkItemRow(pr: item, state: state, listWidth: listWidth - indent - gutter,
                                             companionColumn: companionColumn, childCount: count)
                                     .padding(.leading, expandable ? 0 : gutter)
+                                    .background(BoardTableReader(viewport: viewport))
                             }
                             .padding(.leading, indent)
                             .listRowSeparator(.visible)
                         }
                     }
-                    .onMove(perform: searchTerm.isEmpty ? { state.move(rows, from: $0, to: $1) } : nil)
+                    .onMove(perform: searchTerm.isEmpty ? {
+                        moveRevision += 1
+                        state.move(rows, from: $0, to: $1)
+                    } : nil)
+                }
+                .onChange(of: BoardOrder(ids: rows.map(\.id), search: searchTerm, collapsed: collapsed,
+                                         sort: state.sortMode, move: moveRevision)) { old, new in
+                    viewport.preserve(from: old, to: new)
                 }
                 .overlay {
                     if rows.isEmpty {
