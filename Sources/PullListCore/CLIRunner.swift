@@ -526,8 +526,69 @@ enum CLIRunner {
 
     static let interrupted = "stopped before finishing, probably because Pull List or the Mac restarted. retry to run it again"
 
-    static func stop(_ base: String) {
-        if CodespaceRunner.remote(base) != nil { return CodespaceRunner.stop(base) }
+    @MainActor
+    final class Commands {
+        private let ssh: CodespaceRunner.SSH
+        private(set) var pending: [String: Task<Void, Never>] = [:]
+        private var cancellations: [String: Task<Void, Never>] = [:]
+
+        init(ssh: @escaping CodespaceRunner.SSH = CodespaceRunner.ssh) {
+            self.ssh = ssh
+        }
+
+        // A sync can still be writing the local files when the user cancels this run.
+        @discardableResult
+        private func enqueue(_ base: String, stopping: Bool = false,
+                             _ work: @escaping @Sendable () -> Void) -> Task<Void, Never> {
+            let previous = pending[base]
+            let task = Task.detached {
+                await previous?.value
+                work()
+            }
+            pending[base] = task
+            if stopping { cancellations[base] = task }
+            Task {
+                await task.value
+                if cancellations[base] == task { cancellations[base] = nil }
+                if pending[base] == task { pending[base] = nil }
+            }
+            return task
+        }
+
+        var hasPendingCancellations: Bool { !cancellations.isEmpty }
+
+        func waitForCancellations() async {
+            while let (base, task) = cancellations.first {
+                await task.value
+                if cancellations[base] == task { cancellations[base] = nil }
+            }
+        }
+
+        func sync(_ base: String) async {
+            await enqueue(base) { [ssh] in CodespaceRunner.sync(base, ssh: ssh) }.value
+        }
+
+        func stop(_ base: String) {
+            guard cancellations[base] == nil else { return }
+            guard CodespaceRunner.remote(base) != nil else { return stopLocal(base) }
+            enqueue(base, stopping: true) { [ssh] in CodespaceRunner.stop(base, ssh: ssh) }
+        }
+
+        func cleanUp(_ base: String, stopping: Bool = false) {
+            guard CodespaceRunner.remote(base) != nil else {
+                if stopping { stopLocal(base) }
+                return cleanUpLocal(base)
+            }
+            let needsStop = stopping && cancellations[base] == nil
+            enqueue(base, stopping: stopping) { [ssh] in
+                if needsStop { CodespaceRunner.stop(base, ssh: ssh) }
+                CodespaceRunner.cleanUp(base, ssh: ssh)
+                cleanUpLocal(base)
+            }
+        }
+    }
+
+    private static func stopLocal(_ base: String) {
         guard let pid = (try? String(contentsOfFile: base + ".pid", encoding: .utf8)).flatMap({ Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) else { return }
         let pgrep = Process()
         pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
@@ -543,8 +604,7 @@ enum CLIRunner {
         kill(pid, SIGTERM)
     }
 
-    static func cleanUp(_ base: String) {
-        CodespaceRunner.cleanUp(base)
+    private static func cleanUpLocal(_ base: String) {
         for suffix in [".jsonl", ".log", ".exit", ".pid"] {
             try? FileManager.default.removeItem(atPath: base + suffix)
         }

@@ -62,7 +62,8 @@ public final class AppState {
     private var testedOn: [String: String] = [:]
     private var copilotRequestedAt: [String: Date] = [:]
     private var remoteSyncedAt: [String: Date] = [:]
-    private let chatStore = ChatStore()
+    let commands: CLIRunner.Commands
+    private let chatStore: ChatStore
     private let testStore: CodespaceTestStore
     private let isPreview: Bool
     private(set) var agentDisabled: Set<String> = []
@@ -84,10 +85,13 @@ public final class AppState {
     private let cacheURL: URL
     private let lanesURL: URL
 
-    init(previewItems: [WorkItem]? = nil, previewDefaults: UserDefaults? = nil) {
+    init(previewItems: [WorkItem]? = nil, previewDefaults: UserDefaults? = nil,
+         ssh: @escaping CodespaceRunner.SSH = CodespaceRunner.ssh) {
         let base = previewItems == nil ? Storage.directory
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         isPreview = previewItems != nil
+        commands = CLIRunner.Commands(ssh: ssh)
+        chatStore = ChatStore(directory: base)
         testStore = CodespaceTestStore(directory: previewItems == nil ? base : nil)
         storeURL = base.appendingPathComponent("annotations.json")
         agentStore = AgentStore(directory: base)
@@ -666,8 +670,7 @@ public final class AppState {
             agentRuns[pr.key]?.phase = .failed
         }
         if let base = run.cliBase {
-            CLIRunner.stop(base)
-            CLIRunner.cleanUp(base)
+            commands.cleanUp(base, stopping: true)
             agentRuns[pr.key]?.cliBase = nil
             agentRuns[pr.key]?.phase = .failed
         }
@@ -832,8 +835,7 @@ public final class AppState {
     func forgetBuild(_ pr: WorkItem) {
         if let path = agentRuns[pr.key]?.buildResultPath { LocalPlan.cleanUp(path) }
         if let base = agentRuns[pr.key]?.buildCLIBase {
-            CLIRunner.stop(base)
-            CLIRunner.cleanUp(base)
+            commands.cleanUp(base, stopping: true)
             updateRun(pr.key) { $0.buildCLIBase = nil }
         }
         updateRun(pr.key) {
@@ -1094,8 +1096,7 @@ public final class AppState {
 
     func clearChat(_ pr: WorkItem) {
         if let base = chats[pr.key]?.base, base != "pending" {
-            CLIRunner.stop(base)
-            CLIRunner.cleanUp(base)
+            commands.cleanUp(base, stopping: true)
         }
         chats[pr.key] = nil
         chatStore.save(chats)
@@ -1103,7 +1104,7 @@ public final class AppState {
 
     func stopChat(_ pr: WorkItem) {
         guard let base = chats[pr.key]?.base, base != "pending" else { return }
-        CLIRunner.stop(base)
+        commands.stop(base)
     }
 
     private func checkChat(key: String, base: String) {
@@ -1111,7 +1112,7 @@ public final class AppState {
             if !CLIRunner.isAlive(base) {
                 chats[key]?.base = nil
                 chats[key]?.messages.append(.init(role: .error, text: CLIRunner.interrupted, date: Date()))
-                CLIRunner.cleanUp(base)
+                commands.cleanUp(base)
                 chatStore.save(chats)
             } else if let step = CLIRunner.latestStep(base), chats[key]?.progress != step {
                 chats[key]?.progress = step
@@ -1126,7 +1127,7 @@ public final class AppState {
         chats[key]?.base = nil
         chats[key]?.progress = nil
         chatStore.save(chats)
-        CLIRunner.cleanUp(base)
+        commands.cleanUp(base)
     }
 
     func startTest(_ pr: WorkItem) {
@@ -1356,8 +1357,7 @@ public final class AppState {
 
     func clearTest(_ pr: WorkItem) {
         if let base = codespaceTests[pr.key]?.base {
-            CLIRunner.stop(base)
-            CLIRunner.cleanUp(base)
+            commands.cleanUp(base, stopping: true)
             for key in codespaceTests.keys where key != pr.key && codespaceTests[key]?.base == base {
                 codespaceTests[key] = nil
             }
@@ -1402,7 +1402,7 @@ public final class AppState {
                 }
                 codespaceTests[key]?.updatedAt = Date()
             }
-            if dead { CLIRunner.cleanUp(base) }
+            if dead { commands.cleanUp(base) }
             testStore.save(codespaceTests)
             return
         }
@@ -1431,7 +1431,7 @@ public final class AppState {
             codespaceTests[key]?.updatedAt = Date()
         }
         testStore.save(codespaceTests)
-        CLIRunner.cleanUp(base)
+        commands.cleanUp(base)
         dispatchTests()
     }
 
@@ -1544,12 +1544,13 @@ public final class AppState {
         }
     }
 
-    private func checkCLIPlan(key: String, base: String) {
+    func checkCLIPlan(key: String, base: String) {
+        guard agentRuns[key]?.cliBase == base else { return }
         guard let outcome = CLIRunner.outcome(base) else {
             if !CLIRunner.isAlive(base), CLIRunner.outcome(base) == nil {
                 updateRun(key) { $0.cliBase = nil }
                 failCLI(key, CLIRunner.interrupted)
-                CLIRunner.cleanUp(base)
+                commands.cleanUp(base)
             } else if let step = CLIRunner.latestStep(base), agentRuns[key]?.progress != step {
                 updateRun(key) { $0.progress = step }
             }
@@ -1562,7 +1563,7 @@ public final class AppState {
             } else {
                 Task { await self.finish(key: key, run: run, content: outcome.message) }
             }
-            CLIRunner.cleanUp(base)
+            commands.cleanUp(base)
             return
         }
         let plan = AgentPrompt.parsePlan(outcome.message)
@@ -1582,7 +1583,7 @@ public final class AppState {
                     : "the plan reply wasn't in the expected format"
             }
         }
-        CLIRunner.cleanUp(base)
+        commands.cleanUp(base)
     }
 
     func checkCLIBuild(key: String, base: String) {
@@ -1593,14 +1594,14 @@ public final class AppState {
                     $0.buildCLIBase = nil
                     $0.buildError = CLIRunner.interrupted
                 }
-                CLIRunner.cleanUp(base)
+                commands.cleanUp(base)
             } else if let step = CLIRunner.latestStep(base), agentRuns[key]?.buildProgress != step {
                 updateRun(key) { $0.buildProgress = step }
             }
             return
         }
         finishBuild(key: key, message: outcome.message, failure: outcome.exitCode == 0 ? nil : "the build exited (\(outcome.exitCode)). \(outcome.error)")
-        CLIRunner.cleanUp(base)
+        commands.cleanUp(base)
     }
 
     private func bindRolloutRuns(from previous: String?, to account: String) {
@@ -1668,8 +1669,7 @@ public final class AppState {
         if let path = agentRuns[pr.key]?.resultPath { LocalPlan.cleanUp(path) }
         if let path = agentRuns[pr.key]?.buildResultPath { LocalPlan.cleanUp(path) }
         for base in [agentRuns[pr.key]?.cliBase, agentRuns[pr.key]?.buildCLIBase].compactMap({ $0 }) {
-            CLIRunner.stop(base)
-            CLIRunner.cleanUp(base)
+            commands.cleanUp(base, stopping: true)
         }
         agentRuns[pr.key] = nil
         agentStore.save(agentRuns)
@@ -1708,13 +1708,13 @@ public final class AppState {
                     self.checkTest(keys: keys, base: base)
                 }
                 self.dispatchTests()
-                let chatBases = Set(talks.map(\.1))
-                let remote = (active.values.compactMap(\.cliBase) + builds.map(\.1) + talks.map(\.1)).filter {
+                let chatBases = Set(talks.compactMap { key, base in self.chats[key]?.base == base ? base : nil })
+                let remote = (active.values.compactMap(\.cliBase) + builds.map(\.1) + Array(chatBases)).filter {
                     CodespaceRunner.remote($0) != nil && Date().timeIntervalSince(self.remoteSyncedAt[$0] ?? .distantPast) >= (chatBases.contains($0) ? 3 : 10)
                 }
-                if !remote.isEmpty {
-                    for base in remote { self.remoteSyncedAt[base] = Date() }
-                    await Task.detached { for base in remote { CodespaceRunner.sync(base) } }.value
+                for base in remote {
+                    self.remoteSyncedAt[base] = Date()
+                    await self.commands.sync(base)
                 }
                 for (key, run) in active {
                     await self.checkAgent(key: key, run: run)
