@@ -101,8 +101,6 @@ struct PillDisplay: Sendable, Equatable {
     var perform: Step.Action? = nil
     var opensPR = false
     var opens: DetailSheet? = nil
-    /// Secondary one-tap actions shown beside the pill.
-    var extras: [PillDisplay] = []
     /// What kind of running work this pill shows, if any.
     var work: Work? = nil
     /// Running work shown as a second, compact pill alongside this one.
@@ -110,6 +108,15 @@ struct PillDisplay: Sendable, Equatable {
     var companions: [PillDisplay] = []
 
     enum Work: String, Sendable { case test, agent, build, chat }
+
+    static func blockedAgent(_ run: AgentRun) -> PillDisplay {
+        PillDisplay(symbol: "pause.circle", text: "\(run.kind == .fixhelp ? "Fixhelp" : "Autofix"): blocked",
+                    tint: .gray, trailing: "arrow.up.forward.app", opens: .agent)
+    }
+
+    func webAction(_ value: String) -> Step.Action? {
+        perform?.rawValue == value ? perform : nil
+    }
 
     static func rollout(batched: Bool, scheme: BoardColorScheme) -> PillDisplay {
         batched
@@ -236,6 +243,8 @@ extension AppState {
             return PillDisplay(symbol: "exclamationmark.octagon.fill", text: "\(name) failed", tint: boardColorScheme.failed, dashed: true, opens: .agent)
         case .done where run.kind != .plan && run.needsYou:
             return PillDisplay(symbol: "person.crop.circle.badge.exclamationmark", text: "\(name): \(run.openIssues.count) for you", tint: boardColorScheme.decision, trailing: "arrow.up.forward.app", opens: .agent)
+        case .done where run.blocked(on: pr):
+            return .blockedAgent(run)
         case .done:
             return nil
         }
@@ -260,7 +269,7 @@ extension AppState {
         pr.checks == .success && pr.optionalChecksFailing == true ? "passing all required" : pr.checks.label
     }
 
-    private func reviewPill(_ pr: WorkItem, step: Step?) -> PillDisplay {
+    func reviewPill(_ pr: WorkItem, step: Step?) -> PillDisplay {
         switch step?.id {
         case "test-codespace"?: return PillDisplay(symbol: "shippingbox", text: "test in codespace", tint: boardColorScheme.startTest, dashed: true, trailing: "play.fill", perform: .testCodespace)
         case "test-queued"?: return PillDisplay(symbol: "hourglass", text: "test queued", tint: boardColorScheme.queuedTest, opens: .test, work: .test)
@@ -272,11 +281,7 @@ extension AppState {
             let text = test?.status == .failed ? "test failed" : "test: \(test?.problems?.count ?? 0) problems"
             return PillDisplay(symbol: "xmark.octagon", text: text, tint: boardColorScheme.failed, dashed: true, trailing: step?.action == .fixTest ? "play.fill" : nil, perform: step?.action == .fixTest ? .fixTest : nil, opens: .test)
         case "test-blocked"?, "test-interrupted"?:
-            var extras = [PillDisplay(symbol: "minus.circle", text: "skip", tint: boardColorScheme.unavailable, dashed: true, perform: .skipTest)]
-            if agentRuns[pr.key]?.isActive != true, canRunAgent(pr) {
-                extras.insert(PillDisplay(symbol: "wand.and.stars", text: "autofix", tint: boardColorScheme.startFix, dashed: true, trailing: "play.fill", perform: .fixTest), at: 0)
-            }
-            return PillDisplay(symbol: "exclamationmark.triangle", text: "test blocked", tint: boardColorScheme.blockedTest, dashed: true, trailing: "arrow.clockwise", perform: .testCodespace, opens: .test, extras: extras)
+            return PillDisplay(symbol: "exclamationmark.triangle", text: "test blocked", tint: boardColorScheme.blockedTest, dashed: true, trailing: "arrow.clockwise", opens: .test)
         default: break
         }
         if step?.action == .autofix {

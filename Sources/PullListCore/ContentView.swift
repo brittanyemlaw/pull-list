@@ -63,7 +63,9 @@ struct ContentView: View {
             .fixedSize()
             .help("Sort By")
 
-            TextField("Search title or number", text: $search)
+            repositoryMenu
+
+            TextField("Search title or number", text: $search, prompt: Text("Title or number"))
                 .textFieldStyle(.roundedBorder)
                 .frame(minWidth: 120, maxWidth: 220)
                 .focused($searchFocused)
@@ -142,12 +144,35 @@ struct ContentView: View {
         .padding(12)
     }
 
+    private var repositoryMenu: some View {
+        let repositories = state.boardRepositories
+        let filtered = repositories.contains { !$0.visible }
+        return Menu {
+            Button("Show All") { state.showAllRepositories() }
+            Divider()
+            ForEach(repositories, id: \.name) { repo in
+                Toggle(isOn: Binding(get: { repo.visible }, set: { state.setRepository(repo.name, visible: $0) })) {
+                    Text(verbatim: Redactor.text(repo.name, state.redacted))
+                }
+            }
+            Divider()
+            Text("Hiding repositories doesn’t pause Auto.")
+        } label: {
+            Label(filtered ? "Repositories (filtered)" : "Repositories",
+                  systemImage: filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                .labelStyle(.iconOnly)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Filter repositories. Hiding repositories doesn’t pause Auto.")
+    }
+
     @ViewBuilder
     private var content: some View {
         if !state.signedIn {
             SignInView(state: state)
         } else if !state.pullRequests.isEmpty {
-            let rows = BoardRow.rows(state.sorted, collapsed: collapsed, search: searchTerm, annotations: state.annotations)
+            let rows = state.boardRows(collapsed: collapsed, search: searchTerm)
             let companionColumn = rows.contains { row in
                 guard case .item(let item, _) = row.content else { return false }
                 return state.pill(for: item)?.companion != nil
@@ -190,8 +215,16 @@ struct ContentView: View {
                     .onMove(perform: searchTerm.isEmpty ? { state.move(rows, from: $0, to: $1) } : nil)
                 }
                 .overlay {
-                    if rows.isEmpty, !searchTerm.isEmpty {
-                        ContentUnavailableView.search(text: searchTerm)
+                    if rows.isEmpty {
+                        if state.boardRepositories.allSatisfy({ !$0.visible }) {
+                            ContentUnavailableView {
+                                Label("All repositories hidden", systemImage: "line.3.horizontal.decrease.circle")
+                            } actions: {
+                                Button("Show All") { state.showAllRepositories() }
+                            }
+                        } else if !searchTerm.isEmpty {
+                            ContentUnavailableView.search(text: searchTerm)
+                        }
                     }
                 }
                 .listStyle(.inset)
@@ -1033,7 +1066,7 @@ struct WorkItemRow: View {
     private var copilotChip: some View {
         if parked {
             elsewhereChip(width: ChipMetrics.copilot)
-        } else if let run = state.agentRuns[pr.key], run.kind == .plan || run.phase != .done || run.needsYou {
+        } else if let run = state.agentRuns[pr.key], run.kind == .plan || run.phase != .done || run.needsYou || run.blocked(on: pr) {
             agentChip(run)
         } else if state.agentRuns[pr.key] != nil {
             copilotReviewChip
@@ -1092,6 +1125,12 @@ struct WorkItemRow: View {
                     trailing: outdated ? "doc.badge.ellipsis" : nil,
                     dashed: run.needsYou
                 )
+            }
+            .buttonStyle(.plain)
+        case .done where !run.needsYou && run.blocked(on: pr):
+            let pill = PillDisplay.blockedAgent(run)
+            Button { state.present(.agent, for: pr) } label: {
+                StatusChip(symbol: pill.symbol, text: pill.text, tint: pill.tint.color, width: agentWidth(run), trailing: pill.trailing)
             }
             .buttonStyle(.plain)
         case .done where !run.needsYou:
@@ -1334,7 +1373,7 @@ enum ChipMetrics {
         let verdicts = CopilotVerdict.allCases.map(\.label)
         return fit(verdicts + verdicts.map { "\($0) · stale" } + [
             CopilotReview.absent.label, "copilot review pending", "requesting",
-            "agent finished", "agent failed", "fixhelp finished", "fixhelp failed", "fixhelp: 9 for you", "working elsewhere", "answering question", "question answered",
+            "agent finished", "agent failed", "fixhelp finished", "fixhelp failed", "fixhelp: 9 for you", "Autofix: blocked", "Fixhelp: blocked", "working elsewhere", "answering question", "question answered",
         ]) + 14
     }
 
@@ -1814,6 +1853,8 @@ struct AgentIssueRow: View {
     @ViewBuilder
     private var controls: some View {
         switch issue.status {
+        case .blocked:
+            EmptyView()
         case .proposal:
             HStack(spacing: 6) {
                 decisionButton("Accept", .accept, symbol: "checkmark")
@@ -1903,7 +1944,7 @@ struct AgentIssueRow: View {
         case .humanInput: return .purple
         case .proposal: return .blue
         case .complete: return .green
-        case .rejected: return .secondary
+        case .blocked, .rejected: return .secondary
         }
     }
 }

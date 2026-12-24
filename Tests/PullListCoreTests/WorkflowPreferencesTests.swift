@@ -324,9 +324,9 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
                                            prompt: "", startedAt: .now, updatedAt: .now,
                                            issues: [AgentIssue(id: 1, title: "Question", description: "", status: .humanInput)])
         #expect(state.pill(for: pr)?.opens == .agent)
-        #expect(WebPages.list(state.webRows()).contains("class=\"pill t-quick\""))
+        #expect(WebPages.list(state.webRows(), repositories: state.boardRepositories).contains("class=\"pill t-quick\""))
         state.boardColorScheme = .classic
-        #expect(WebPages.list(state.webRows()).contains("class=\"pill t-purple\""))
+        #expect(WebPages.list(state.webRows(), repositories: state.boardRepositories).contains("class=\"pill t-purple\""))
         state.boardColorScheme = .interactionBased
     }
 }

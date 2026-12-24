@@ -12,10 +12,33 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
     CLIRunner.Codespace(name: name, displayName: name, repository: repo, state: state, lastUsedAt: nil)
 }
 
+@Test func waitsForShutdownBeforeStartingATester() throws {
+    var states = ["ShuttingDown", "ShuttingDown", "Shutdown", "Available"]
+    var requests: [String] = []
+    let started = try CodespaceRunner.ensureStarted(space("dev", state: "Shutdown"), forTests: true, pollInterval: 0) { command, _ in
+        if command.hasSuffix("--jq .state") { return Data(states.removeFirst().utf8) }
+        #expect(states == ["Available"])
+        requests.append(command)
+        return Data()
+    }
+    #expect(started)
+    #expect(requests == ["gh api -X POST user/codespaces/dev/start"])
+}
+
+@Test func shutdownWaitDoesNotTakeOwnershipOfSomeoneElsesStart() throws {
+    var states = ["ShuttingDown", "Starting", "Available"]
+    let started = try CodespaceRunner.ensureStarted(space("dev", state: "ShuttingDown"), forTests: true, pollInterval: 0) { command, _ in
+        #expect(command.hasSuffix("--jq .state"))
+        return Data(states.removeFirst().utf8)
+    }
+    #expect(!started)
+}
+
 @Test func readinessTimeoutStopsOnlyCodespacesStartedForTests() {
     let post = "gh api -X POST user/codespaces/dev"
     for (state, forTests, expected) in [
         ("Shutdown", true, ["\(post)/start", "\(post)/stop"]),
+        ("ShuttingDown", true, []),
         ("Starting", true, []),
         ("Shutdown", false, ["\(post)/start"])
     ] {
