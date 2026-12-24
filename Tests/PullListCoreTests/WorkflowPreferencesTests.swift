@@ -67,12 +67,272 @@ private func withWorkflowStorage(_ body: (UserDefaults, URL) throws -> Void) thr
     #expect(!preferences.groupsTests(in: "unknown", with: "unknown"))
 }
 
-private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, stale: Bool = false) -> WorkItem {
+private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, stale: Bool = false,
+                          ready: Bool = false, head: String? = nil) -> WorkItem {
     WorkItem(id: "item", kind: kind, number: 1, title: "Item", repo: "team/repo", url: "",
-             isDraft: kind == .pullRequest, updatedAt: .now, checks: .none, review: .none, copilot: copilot,
+             isDraft: kind == .pullRequest && !ready, updatedAt: .now, checks: .none, review: ready ? .reviewRequired : .none, copilot: copilot,
              lastFeedbackAt: nil, mergeable: nil, lanes: [:], queueState: nil, queuePosition: nil,
-             headOid: nil, checksDeferred: false, headCommittedAt: .now,
+             headOid: head, checksDeferred: false, headCommittedAt: .now,
              copilotReviewedAt: stale ? .distantPast : nil, relations: [.assigned])
+}
+
+private func reviewItem(_ feedback: Set<String>, head: String = "abc") -> WorkItem {
+    var pr = workflowItem(.pullRequest, ready: true, head: head)
+    pr.baseRef = "main"
+    pr.headRef = "feature"
+    pr.isCrossRepository = false
+    pr.humanFeedback = feedback
+    return pr
+}
+
+@MainActor private func reviewing(_ pr: WorkItem, in state: AppState, lastRound: String? = nil) -> AgentRun {
+    var run = AgentRun(phase: .running, kind: .fixhelp, repo: pr.repo, headRef: "feature", baseRef: "main",
+                       prompt: "", startedAt: .now, updatedAt: .now, lastRoundInput: lastRound)
+    run.captureFeedback(for: pr, note: state.annotation(for: pr))
+    state.agentRuns[pr.key] = run
+    return run
+}
+
+@Test @MainActor func emptyFixhelpReviewAdvancesBothBoardsAfterRestartAndPush() async throws {
+    let pr = reviewItem(["first"])
+    let state = AppState(previewItems: [pr])
+    let run = reviewing(pr, in: state)
+    let restored = try JSONDecoder().decode(AgentRun.self, from: JSONEncoder().encode(run))
+    state.agentRuns[pr.key] = restored
+    await state.finish(key: pr.key, run: restored, content: #"{"issues":[]}"#)
+    #expect(state.step(for: pr)?.id == "needs-reviewer")
+    #expect(state.webRow(pr).pill?.perform == .markReviewRequested)
+
+    let pushed = reviewItem(["first"], head: "def")
+    let restarted = AppState(previewItems: [pushed])
+    let data = try JSONEncoder().encode(state.annotations)
+    restarted.annotations = try JSONDecoder().decode([String: Annotation].self, from: data)
+    #expect(restarted.step(for: pushed)?.id == "needs-reviewer")
+    #expect(restarted.webRow(pushed).pill?.perform == .markReviewRequested)
+}
+
+@Test @MainActor func fixhelpKeepsProposalsAndLeavesMidRunFeedbackForBothBoards() async {
+    let pr = reviewItem(["first", "second"])
+    let state = AppState(previewItems: [pr])
+    #expect(state.step(for: .review, of: pr)?.commentLabel == "2 comments")
+    #expect(state.webRow(pr).pill?.text == "2 comments")
+    let run = reviewing(pr, in: state)
+    let updated = reviewItem(["first", "reply"])
+    state.pullRequests = [updated]
+    await state.finish(key: pr.key, run: run, content: #"{"issues":[{"title":"Change it","status":"proposal"}]}"#)
+    #expect(state.step(for: updated)?.id == "autofix-needs-you")
+    #expect(state.agentRuns[pr.key]?.openIssues.first?.status == .proposal)
+    let apply = reviewing(updated, in: state, lastRound: "Accepted")
+    await state.finish(key: pr.key, run: apply, content: #"{"issues":[]}"#)
+    state.agentRuns[pr.key] = nil
+    #expect(state.step(for: .review, of: updated)?.commentLabel == "1 comment")
+    #expect(state.webRow(updated).pill?.text == "1 comment")
+    let next = reviewing(updated, in: state)
+    await state.finish(key: pr.key, run: next, content: #"{"issues":[]}"#)
+    #expect(state.step(for: updated)?.id == "needs-reviewer")
+    #expect(state.webRow(updated).pill?.perform == .markReviewRequested)
+}
+
+@Test @MainActor func resumedFixhelpReviewFailsOnNonzeroExitWithoutSnapshot() throws {
+    try withWorkflowStorage { _, directory in
+        let pr = reviewItem(["first"])
+        let state = AppState(previewItems: [pr])
+        let base = directory.appendingPathComponent("review").path
+        var run = reviewing(pr, in: state)
+        run.feedbackAtStart = nil
+        run.cliBase = base
+        state.agentRuns[pr.key] = try JSONDecoder().decode(AgentRun.self, from: JSONEncoder().encode(run))
+        let event = #"{"type":"assistant.message","data":{"content":"{\"issues\":[]}"}}"#
+        try event.write(toFile: base + ".jsonl", atomically: true, encoding: .utf8)
+        try "1".write(toFile: base + ".exit", atomically: true, encoding: .utf8)
+        state.checkCLIPlan(key: pr.key, base: base)
+        #expect(state.agentRuns[pr.key]?.phase == .failed)
+        #expect(state.step(for: .review, of: pr)?.commentLabel == "1 comment")
+    }
+}
+
+@Test @MainActor func failedAndDismissedFixhelpRunsDoNotConsumeFeedback() async {
+    let pr = reviewItem(["first"])
+    let state = AppState(previewItems: [pr])
+    let run = reviewing(pr, in: state)
+    await state.finish(key: pr.key, run: run, content: "interrupted")
+    #expect(state.step(for: pr)?.id == "autofix-failed")
+    #expect(state.step(for: .review, of: pr)?.commentLabel == "1 comment")
+    let malformed = reviewing(pr, in: state)
+    await state.finish(key: pr.key, run: malformed, content: #"{"issues":[{"title":"Done","status":"complete"},{"status":"proposal"}]}"#)
+    #expect(state.agentRuns[pr.key]?.phase == .failed)
+    #expect(state.step(for: .review, of: pr)?.commentLabel == "1 comment")
+    let interrupted = reviewing(pr, in: state)
+    state.agentRuns[pr.key] = nil
+    await state.finish(key: pr.key, run: interrupted, content: #"{"issues":[]}"#)
+    #expect(state.step(for: pr)?.commentLabel == "1 comment")
+}
+
+private func reviewThreads(next: GitHubClient.SearchRequest) async throws -> [GitHubClient.Response.ReviewThreads.Entry] {
+    let result = try await GitHubClient.search(filter: "author:@me") { query, variables in
+        if variables["q"] == nil { return try await next(query, variables) }
+        let first = """
+        {"data":{"results":{"issueCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"pr","reviewThreads":{
+          "nodes":[{"id":"old","isResolved":true}],"pageInfo":{"hasNextPage":true,"endCursor":"threads"}
+        }}]}}}
+        """
+        return (Data(first.utf8), [])
+    }
+    let page = try #require(result.pages.first)
+    return try #require(page.data.results.nodes[0]?.reviewThreads?.nodes)
+}
+
+@Test func reviewThreadsIncludeFeedbackFromLaterPages() async throws {
+    let threads = try await reviewThreads { _, variables in
+        #expect(variables["id"] as? String == "pr")
+        #expect(variables["after"] as? String == "threads")
+        let json = """
+        {"data":{"node":{"reviewThreads":{"nodes":[{"id":"new","isResolved":false,"comments":{
+          "pageInfo":{"hasNextPage":false},"nodes":[{"id":"root","createdAt":"2026-12-19T08:00:00Z","author":{"__typename":"User"}}]
+        }}],"pageInfo":{"hasNextPage":false}}}}}
+        """
+        return (Data(json.utf8), [])
+    }
+    #expect(threads.compactMap(\.feedbackVersion) == ["new:root:"])
+}
+
+private func paginatedReview() throws -> GitHubClient.Response.ReviewThreads {
+    let comments = (1...100).map { index in
+        #"{"id":"\#(index)","createdAt":"2026-12-19T08:00:00Z","author":{"__typename":"User","login":"reviewer"}}"#
+    }.joined(separator: ",")
+    let json = """
+    {"nodes":[{"id":"thread","isResolved":false,"comments":{
+      "nodes":[\(comments)],"pageInfo":{"hasNextPage":true,"endCursor":"comments"}
+    }}],"pageInfo":{"hasNextPage":true,"endCursor":"threads"}}
+    """
+    return try JSONDecoder().decode(GitHubClient.Response.ReviewThreads.self, from: Data(json.utf8))
+}
+
+@Test func laterReviewCommentsCanCloseAndReopenFeedback() async throws {
+    func version(edited: String) async throws -> String? {
+        var thread = try paginatedReview().nodes[0]
+        _ = try await thread.loadReplies { _, variables in
+            #expect(variables["id"] as? String == "thread")
+            #expect(variables["after"] as? String == "comments")
+            let json = """
+            {"data":{"node":{"comments":{"pageInfo":{"hasNextPage":false},"nodes":[
+              {"id":"101","createdAt":"2026-12-19T09:00:00Z","lastEditedAt":"\(edited)","author":{"__typename":"User","login":"reviewer"}},
+              {"id":"102","createdAt":"2026-12-19T10:00:00Z","body":"(copilot): done","author":{"__typename":"User","login":"author"}}
+            ]}}}}
+            """
+            return (Data(json.utf8), [])
+        }
+        return thread.feedbackVersion
+    }
+    let answered = try await version(edited: "2026-12-19T09:30:00Z")
+    let reopened = try await version(edited: "2026-12-19T11:00:00Z")
+    #expect(answered == nil)
+    #expect(reopened != nil)
+}
+
+@Test(arguments: ["null", "\"\"", "\"threads\""])
+func reviewThreadsRejectMissingOrRepeatedCursors(cursor: String) async throws {
+    var requests = 0
+    await #expect(throws: GitHubError.self) {
+        try await reviewThreads { _, _ in
+            requests += 1
+            try #require(requests == 1)
+            return (Data("""
+            {"data":{"node":{"reviewThreads":{"nodes":[{"id":"another"}],
+              "pageInfo":{"hasNextPage":true,"endCursor":\(cursor)}}}}}
+            """.utf8), [])
+        }
+    }
+    #expect(requests == 1)
+}
+
+@Test(arguments: ["null", "\"\"", "\"comments\""])
+func reviewCommentsRejectMissingOrRepeatedCursors(cursor: String) async throws {
+    var thread = try paginatedReview().nodes[0]
+    var requests = 0
+    await #expect(throws: GitHubError.self) {
+        try await thread.loadReplies { _, _ in
+            requests += 1
+            try #require(requests == 1)
+            return (Data("""
+            {"data":{"node":{"comments":{"nodes":[{"id":"101","createdAt":"2026-12-19T09:00:00Z"}],
+              "pageInfo":{"hasNextPage":true,"endCursor":\(cursor)}}}}}
+            """.utf8), [])
+        }
+    }
+    #expect(requests == 1)
+}
+
+@Test func failedReviewPagesDoNotReturnPartialFeedback() async throws {
+    var thread = try paginatedReview().nodes[0]
+    await #expect(throws: URLError.self) {
+        try await reviewThreads { _, _ in throw URLError(.timedOut) }
+    }
+    await #expect(throws: URLError.self) {
+        try await thread.loadReplies { _, _ in throw URLError(.timedOut) }
+    }
+}
+
+@Test(arguments: [
+    #""body":"(copilot): done","author":{"__typename":"User","login":"author"}"#,
+    #""body":"done","author":{"__typename":"Bot","login":"review-bot"}"#,
+    #""body":"done","author":{"__typename":"User","login":"Copilot"}"#,
+])
+func onlyHumanEditsAfterAnAgentReplyReopenFeedback(reply: String) throws {
+    func version(_ edited: String) throws -> String? {
+        let json = """
+        {"id":"thread","comments":{"pageInfo":{"hasNextPage":false},"nodes":[
+          {"id":"root","createdAt":"2026-12-19T08:00:00Z","lastEditedAt":"\(edited)","author":{"__typename":"User","login":"reviewer"}},
+          {"id":"reply","createdAt":"2026-12-19T10:00:00Z","lastEditedAt":"2026-12-19T12:00:00Z",
+           \(reply)}]}}
+        """
+        let thread = try JSONDecoder().decode(GitHubClient.Response.ReviewThreads.Entry.self, from: Data(json.utf8))
+        return thread.feedbackVersion
+    }
+    let before = try version("2026-12-19T09:00:00Z")
+    let after = try version("2026-12-19T11:00:00Z")
+    let again = try version("2026-12-19T13:00:00Z")
+    #expect(before == nil)
+    #expect(after != nil)
+    #expect(again != nil && again != after)
+}
+
+@Test @MainActor func fixhelpAutoTracksRepliesAndEditsInsteadOfCommits() throws {
+    func version(_ id: String, edited: String? = nil) throws -> String {
+        func edit(_ comment: String) -> String {
+            edited == comment ? #""2026-12-19T10:00:00Z""# : "null"
+        }
+        let json = """
+        {"id":"thread","comments":{"pageInfo":{"hasNextPage":false},"nodes":[
+          {"id":"root","createdAt":"2026-12-19T07:00:00Z","lastEditedAt":\(edit("root")),"author":{"__typename":"User","login":"author"}},
+          {"id":"middle","createdAt":"2026-12-19T08:00:00Z","lastEditedAt":\(edit("middle")),"author":{"__typename":"User","login":"reviewer"}},
+          {"id":"\(id)","createdAt":"2026-12-19T09:00:00Z","lastEditedAt":\(edit(id)),"author":{"__typename":"User","login":"reviewer"}}]}}
+        """
+        let thread = try JSONDecoder().decode(GitHubClient.Response.ReviewThreads.Entry.self, from: Data(json.utf8))
+        return try #require(thread.feedbackVersion)
+    }
+    let original = try version("one")
+    let reply = try version("two")
+    let pr = reviewItem([original])
+    let state = AppState(previewItems: [pr])
+    func stamp(_ item: WorkItem) throws -> String {
+        let step = try #require(state.step(for: item))
+        try #require(step.auto && step.id == "human-threads")
+        return step.autoStamp(for: item)
+    }
+    let first = try stamp(pr)
+    #expect(try stamp(reviewItem([original], head: "def")) == first)
+    state.annotations[pr.key] = Annotation()
+    state.annotations[pr.key]?.reviewedFeedback = [original]
+    let second = try stamp(reviewItem([reply]))
+    #expect(second != first)
+    state.annotations[pr.key]?.reviewedFeedback.insert(reply)
+    for comment in ["root", "middle", "two"] {
+        let edited = try version("two", edited: comment)
+        let updated = reviewItem([edited])
+        #expect(try stamp(updated) != second)
+        #expect(state.webRow(updated).pill?.text == "1 comment")
+    }
 }
 
 @Test func optionalRequestsDoNotBlockTheNextStep() {
@@ -312,7 +572,7 @@ private func workflowItem(_ kind: ItemKind, copilot: CopilotReview = .absent, st
 
 @Test @MainActor func startingFixhelpIsDistinctFromAnsweringAnAgent() {
     var pr = workflowItem(.pullRequest)
-    pr.humanThreads = 1
+    pr.humanFeedback = ["first"]
     pr.baseRef = "main"
     pr.headRef = "topic"
     pr.isCrossRepository = false

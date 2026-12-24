@@ -495,9 +495,14 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
     var isCrossRepository: Bool? = nil
     var mergeStateStatus: String? = nil
     var pendingWorkflowRuns: [Int]? = nil
-    var humanThreads: Int? = nil
+    var humanFeedback: Set<String>? = nil
     var reviewFeedback: Set<String>? = nil
     var failingChecks: Set<String>? = nil
+
+    func pendingFeedback(in note: Annotation) -> Set<String> {
+        let feedback = humanFeedback ?? []
+        return isDraft ? feedback : feedback.subtracting(note.reviewedFeedback)
+    }
 
     public var isIssue: Bool { kind == .issue }
 
@@ -563,6 +568,7 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
 public struct Annotation: Codable, Sendable {
     enum CodingKeys: String, CodingKey, CaseIterable {
         case emoji, priority, order, reviewRequestedAt, batchedForRollout, rollouts, lastSeenFeedbackAt, workingMarker, workingSince, workingElsewhere, autofixNotes
+        case reviewedFeedback
     }
 
     private struct AnyKey: CodingKey {
@@ -581,6 +587,7 @@ public struct Annotation: Codable, Sendable {
     var batchedForRollout = false
     var rollouts: [String: RolloutNote] = [:]
     var lastSeenFeedbackAt: Date?
+    var reviewedFeedback: Set<String> = []
     var workingMarker: String?
     var workingSince: Date?
     var workingElsewhere = false
@@ -608,6 +615,7 @@ public struct Annotation: Codable, Sendable {
         batchedForRollout = (try? container.decodeIfPresent(Bool.self, forKey: .batchedForRollout)) ?? false
         rollouts = (try? container.decodeIfPresent([String: RolloutNote].self, forKey: .rollouts)) ?? [:]
         lastSeenFeedbackAt = Annotation.lenientDate(container, .lastSeenFeedbackAt)
+        reviewedFeedback = (try? container.decode(Set<String>.self, forKey: .reviewedFeedback)) ?? []
         workingMarker = (try? container.decodeIfPresent(String.self, forKey: .workingMarker)).flatMap { $0 }
         workingSince = Annotation.lenientDate(container, .workingSince)
         workingElsewhere = (try? container.decodeIfPresent(Bool.self, forKey: .workingElsewhere)).flatMap { $0 } ?? false
@@ -630,6 +638,7 @@ public struct Annotation: Codable, Sendable {
         if batchedForRollout { try container.encode(true, forKey: .batchedForRollout) }
         if !rollouts.isEmpty { try container.encode(rollouts, forKey: .rollouts) }
         try container.encodeIfPresent(lastSeenFeedbackAt, forKey: .lastSeenFeedbackAt)
+        if !reviewedFeedback.isEmpty { try container.encode(reviewedFeedback.sorted(), forKey: .reviewedFeedback) }
         if workingElsewhere { try container.encode(true, forKey: .workingElsewhere) }
         if !autofixNotes.isEmpty { try container.encode(autofixNotes, forKey: .autofixNotes) }
         try container.encodeIfPresent(workingMarker, forKey: .workingMarker)

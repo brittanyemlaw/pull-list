@@ -224,8 +224,8 @@ private func pull(
             let json = """
             {"data":{"node":{"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[
               {"id":"thread","isResolved":false,"comments":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[
-                {"id":"root","author":{"login":"copilot-pull-request-reviewer","__typename":"Bot"}},
-                {"id":"older","lastEditedAt":"2026-12-19T12:00:00Z","author":{"login":"reviewer","__typename":"User"}}
+                {"id":"root","createdAt":"2026-12-19T08:00:00Z","author":{"login":"copilot-pull-request-reviewer","__typename":"Bot"}},
+                {"id":"older","createdAt":"2026-12-19T09:00:00Z","lastEditedAt":"2026-12-19T12:00:00Z","author":{"login":"reviewer","__typename":"User"}}
               ]}}
             ]}}}}
             """
@@ -235,8 +235,8 @@ private func pull(
         #expect(variables["after"] as? String == "next")
         let json = """
         {"data":{"node":{"comments":{"pageInfo":{"hasNextPage":false},"nodes":[
-          {"id":"agent","body":" (copilot): waiting","author":{"login":"owner","__typename":"User"}},
-          {"id":"reply","body":"Dependency merged","author":{"login":"owner","__typename":"User"}}
+          {"id":"agent","createdAt":"2026-12-19T10:00:00Z","body":" (copilot): waiting","author":{"login":"owner","__typename":"User"}},
+          {"id":"reply","createdAt":"2026-12-19T11:00:00Z","body":"Dependency merged","author":{"login":"owner","__typename":"User"}}
         ]}}}}
         """
         return (Data(json.utf8), [])
@@ -247,7 +247,7 @@ private func pull(
     #expect(threads.map(\.id) == ["first", "thread"])
     let thread = try #require(threads.last)
     #expect(thread.feedbackVersions == ["root:", "older:2026-12-19T12:00:00Z", "reply:"])
-    #expect(!thread.awaitsAgent)
+    #expect(thread.feedbackVersion == nil)
 }
 
 @Test func boardCombinesAllSearchPagesBeforeLinkingIssues() async throws {

@@ -203,6 +203,7 @@ struct AgentRun: Codable, Hashable, Sendable {
     var updatedAt: Date
     var progress: String?
     var issues: [AgentIssue]?
+    var feedbackAtStart: Set<String>?
     var workAtStart: FixWork?
     var pushedHead: String?
     var finalMessage: String?
@@ -238,6 +239,13 @@ struct AgentRun: Codable, Hashable, Sendable {
     var bodyNote: String?
     var resolvedThreads: Int?
     var resolveNote: String?
+
+    var isFixhelpReview: Bool { kind == .fixhelp && lastRoundInput == nil }
+
+    mutating func captureFeedback(for pr: WorkItem, note: Annotation) {
+        guard isFixhelpReview else { return }
+        feedbackAtStart = pr.pendingFeedback(in: note)
+    }
 
     var queuedLabel: String { "\((kind ?? .autofix).label) queued" }
 
@@ -704,16 +712,18 @@ enum AgentPrompt {
         for candidate in jsonCandidates(in: message).reversed() {
             guard let data = candidate.data(using: .utf8),
                   let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let raw = json["issues"] as? [[String: Any]]
+                  let entries = json["issues"]
             else { continue }
-            let issues = raw.enumerated().compactMap { index, entry -> AgentIssue? in
+            guard let raw = entries as? [[String: Any]] else { return nil }
+            var issues: [AgentIssue] = []
+            for (index, entry) in raw.enumerated() {
                 guard let title = entry["title"] as? String else { return nil }
                 let statusText = ((entry["status"] as? String) ?? "")
                     .lowercased()
                     .replacingOccurrences(of: "_", with: " ")
                     .trimmingCharacters(in: .whitespaces)
                 let status = AgentIssue.Status(rawValue: statusText) ?? .humanInput
-                return AgentIssue(id: index, title: title, description: (entry["description"] as? String) ?? "", status: status)
+                issues.append(AgentIssue(id: index, title: title, description: (entry["description"] as? String) ?? "", status: status))
             }
             return issues
         }

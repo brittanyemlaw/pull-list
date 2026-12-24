@@ -913,12 +913,11 @@ struct WorkItemRow: View {
     private var reviewChip: some View {
         if let step = state.step(for: .review, of: pr), ["test-codespace", "test-queued", "testing", "test-failed", "test-blocked", "test-interrupted"].contains(step.id) {
             testChip(step)
-        } else if state.step(for: .review, of: pr)?.action == .autofix, state.agentRuns[pr.key]?.isActive != true {
-            let count = pr.humanThreads ?? 0
+        } else if let label = state.step(for: .review, of: pr)?.commentLabel, state.agentRuns[pr.key]?.isActive != true {
             Button { state.perform(.autofix, on: pr) } label: {
                 StatusChip(
                     symbol: "text.bubble",
-                    text: "\(count) comment\(count == 1 ? "" : "s")",
+                    text: label,
                     tint: scheme.startFix.color,
                     width: ChipMetrics.review,
                     trailing: "play.fill",

@@ -284,9 +284,8 @@ extension AppState {
             return PillDisplay(symbol: "exclamationmark.triangle", text: "test blocked", tint: boardColorScheme.blockedTest, dashed: true, trailing: "arrow.clockwise", opens: .test)
         default: break
         }
-        if step?.action == .autofix {
-            let count = pr.humanThreads ?? 0
-            return PillDisplay(symbol: "text.bubble", text: "\(count) comment\(count == 1 ? "" : "s")", tint: boardColorScheme.startFix, dashed: true, trailing: "play.fill", perform: .autofix)
+        if let label = step?.commentLabel {
+            return PillDisplay(symbol: "text.bubble", text: label, tint: boardColorScheme.startFix, dashed: true, trailing: "play.fill", perform: .autofix)
         }
         let display = reviewDisplay(for: pr)
         let tint = boardColorScheme.review(display)

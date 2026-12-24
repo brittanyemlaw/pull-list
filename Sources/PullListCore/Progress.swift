@@ -33,6 +33,17 @@ struct Step: Equatable {
     var action: Action?
     var engage: Bool
     var auto: Bool
+    var feedback: Set<String> = []
+
+    var commentLabel: String? {
+        guard action == .autofix, !feedback.isEmpty else { return nil }
+        return "\(feedback.count) comment\(feedback.count == 1 ? "" : "s")"
+    }
+
+    func autoStamp(for pr: WorkItem) -> String {
+        let marker = pr.isDraft || feedback.isEmpty ? pr.progressMarker : feedback.sorted().joined(separator: ",")
+        return "\(id)@\(marker)"
+    }
 
     static func you(_ id: String, _ reason: String, pill: Pill? = nil, action: Action? = nil) -> Step {
         Step(id: id, reason: reason, pill: pill, action: action, engage: true, auto: false)
@@ -67,6 +78,7 @@ struct ProgressInput {
     var chat: ChatThread?
     var testable = false
     var unseenFeedback = false
+    var pendingFeedback: Set<String> = []
     var extra: String?
     var planApproved: Bool { run?.planApproved == true }
 }
@@ -105,7 +117,9 @@ enum Progression {
             return step.action == .plan ? step : .you(step.id, step.reason, pill: step.pill)
         }
         if agentic, step.auto, input.autofixCapped {
-            return .you(step.id, "\(step.reason). auto stopped after \(autofixCap) autofix runs in a row", pill: step.pill, action: step.action)
+            var capped = Step.you(step.id, "\(step.reason). auto stopped after \(autofixCap) autofix runs in a row", pill: step.pill, action: step.action)
+            capped.feedback = step.feedback
+            return capped
         }
         return step
     }
@@ -151,8 +165,11 @@ enum Progression {
             }
         }
 
-        if let count = pr.humanThreads, count > 0 {
-            steps.append(.click("human-threads", "\(count) open review thread\(count == 1 ? "" : "s") from people", pill: .review, action: .autofix))
+        let count = input.pendingFeedback.count
+        if count > 0 {
+            var step = Step.click("human-threads", "\(count) open review thread\(count == 1 ? "" : "s") from people", pill: .review, action: .autofix)
+            step.feedback = input.pendingFeedback
+            steps.append(step)
         }
 
         if input.review == .state(.changesRequested) {
