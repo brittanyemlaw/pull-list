@@ -1157,11 +1157,11 @@ public final class AppState {
 
     private var dispatching = false
     private var preparingTestCodespaces: Set<String> = []
-    private var fullTestCodespaces: [String: (checkedAt: Date, message: String)] = [:]
+    private var failedDiskChecks: [String: (checkedAt: Date, message: String)] = [:]
 
     // Share failed checks across the current queue, but let a newly requested test check again.
     func testCandidates(_ candidates: [CLIRunner.Codespace], since start: Date) -> [CLIRunner.Codespace] {
-        candidates.filter { (fullTestCodespaces[$0.name]?.checkedAt ?? .distantPast) < start }
+        candidates.filter { (failedDiskChecks[$0.name]?.checkedAt ?? .distantPast) < start }
     }
 
     /// The open pull requests whose head commit a codespace has checked out.
@@ -1226,7 +1226,7 @@ public final class AppState {
                 }
                 let candidates = testCandidates(testers, since: test.startedAt)
                 guard !candidates.isEmpty else {
-                    blockTest(key, message: testers.compactMap { fullTestCodespaces[$0.name]?.message }.joined(separator: "\n"))
+                    blockTest(key, message: testers.compactMap { failedDiskChecks[$0.name]?.message }.joined(separator: "\n"))
                     continue
                 }
                 let score = { (item: CLIRunner.Codespace) in members.reduce(0) { $0 + self.codespaceScore(item.name, for: $1) } }
@@ -1305,9 +1305,9 @@ public final class AppState {
                 }
             } catch {
                 var message = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
-                let lowDisk = error is CodespaceRunner.LowDiskSpace
-                if lowDisk { fullTestCodespaces[codespace] = (Date(), message) }
-                var retry = lowDisk && hasAlternative
+                let diskCheckFailed = error is CodespaceRunner.DiskCheckFailure
+                if diskCheckFailed { failedDiskChecks[codespace] = (Date(), message) }
+                var retry = diskCheckFailed && hasAlternative
                 if started {
                     do {
                         try await Task.detached { try CodespaceRunner.stopAfterFailedTestSetup(codespace) }.value
@@ -1323,7 +1323,7 @@ public final class AppState {
                         codespaceTests[member.key]?.status = .queued
                         codespaceTests[member.key]?.runningSince = nil
                         codespaceTests[member.key]?.codespace = nil
-                        codespaceTests[member.key]?.progress = "\(codespace) is low on disk space; waiting for another codespace"
+                        codespaceTests[member.key]?.progress = "disk check failed on \(codespace); waiting for another codespace"
                     }
                     if !isPreview { pollAgents() }
                     return
