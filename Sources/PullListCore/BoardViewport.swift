@@ -28,15 +28,19 @@ struct BoardOrder: Equatable {
         let first = table.rows(in: table.visibleRect).location
         guard origin.y > 0, old.ids.indices.contains(first), first < table.numberOfRows,
               let target = old.targetRow(for: first, in: new) else { return }
-        let clipped = origin.y - table.rect(ofRow: first).minY
-        let replacing = old.ids[first] != new.ids[target]
+        var clipped = origin.y - table.rect(ofRow: first).minY
+        let replacement = new.ids[target]
+        let replacing = old.ids[first] != replacement
+        if replacing, let previous = old.ids.firstIndex(of: replacement), previous < table.numberOfRows {
+            // After the diff, the destination can still report the deleted row's height.
+            clipped = min(clipped, max(0, table.rect(ofRow: previous).height - 1))
+        }
 
         // List applies its diff after onChange. Only correct an unchanged scroll origin.
         pending = Task { @MainActor [weak table] in
             guard !Task.isCancelled, let table, let window = table.window,
                   table.numberOfRows == new.ids.count, table.visibleRect.origin == origin else { return }
             if replacing {
-                // The table can still have the deleted item's height at this index.
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0
                     table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: target))
