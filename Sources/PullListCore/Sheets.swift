@@ -210,6 +210,16 @@ struct DetailSheetHost: View {
 }
 
 extension PillDisplay.Tint {
+    var chip: ChipColors {
+        ChipColors(color, accent: rgb.map { Color(nsColor: Self.sRGB($0.accent)) })
+    }
+
+    private static func sRGB(_ value: Int) -> NSColor {
+        NSColor(srgbRed: CGFloat(value >> 16) / 255,
+                green: CGFloat((value >> 8) & 255) / 255,
+                blue: CGFloat(value & 255) / 255, alpha: 1)
+    }
+
     var color: Color {
         switch self {
         case .red: return .red
@@ -227,9 +237,7 @@ extension PillDisplay.Tint {
             guard let rgb else { preconditionFailure("Missing board color for \(self)") }
             return Color(nsColor: NSColor(name: nil) { appearance in
                 let value = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? rgb.dark : rgb.light
-                return NSColor(srgbRed: CGFloat(value >> 16) / 255,
-                               green: CGFloat((value >> 8) & 255) / 255,
-                               blue: CGFloat(value & 255) / 255, alpha: 1)
+                return Self.sRGB(value)
             })
         }
     }

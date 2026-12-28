@@ -511,8 +511,13 @@ enum WebPages {
         guard let rgb = tint.rgb else { return nil }
         let light = String(format: "#%06x", rgb.light)
         let dark = String(format: "#%06x", rgb.dark)
+        let accent = String(format: "#%06x", rgb.accent)
         return """
         .t-\(tint.rawValue) { --c: \(light); --companion-opacity: 1; }
+        .pill.t-\(tint.rawValue) {
+            background: color-mix(in srgb, \(accent) var(--pill-fill, \(PillDisplay.Tint.fillPercent)%), transparent);
+            border-color: color-mix(in srgb, \(accent) var(--pill-border, 50%), transparent);
+        }
         @media (prefers-color-scheme: dark) { .t-\(tint.rawValue) { --c: \(dark); } }
         """
     }.joined(separator: "\n")
@@ -594,8 +599,8 @@ enum WebPages {
     .merge-confirm form { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
     button.pill, a.pill { font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; text-decoration: none; min-height: 32px; -webkit-tap-highlight-color: transparent; }
     button.pill:active, a.pill:active { filter: brightness(.85); }
-    .pill.dashed { border-style: dashed; border-color: color-mix(in srgb, var(--c) 45%, transparent); }
-    .pill.companion { opacity: var(--companion-opacity, .85); background: color-mix(in srgb, var(--c) 9%, transparent); }
+    .pill.dashed { --pill-border: 75%; border-style: dashed; border-color: color-mix(in srgb, var(--c) 45%, transparent); }
+    .pill.companion { --pill-fill: \(PillDisplay.Tint.companionFillPercent)%; opacity: var(--companion-opacity, .85); background: color-mix(in srgb, var(--c) 9%, transparent); }
     .pill .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .pill .icon { flex: none; width: 13px; height: 13px; fill: currentColor; }
     .pill .trail { display: inline-flex; opacity: .8; }
