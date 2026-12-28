@@ -48,7 +48,7 @@ struct AgentPromptTests {
     @Test func defaultsUseRepositoryContextAndActualBase() throws {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let pr = pullRequest("team/tool", base: "release/2", head: "fix/output")
-        for kind in AgentKind.allCases {
+        for kind in AgentKind.allCases where kind != .focus {
             let prompt = AgentPrompt.render(for: pr, kind: kind, defaults: defaults)
             #expect(prompt.hasPrefix(AgentPrompt.defaultGeneralPrompt + "\n\n"))
             #expect(prompt.contains(pr.url))

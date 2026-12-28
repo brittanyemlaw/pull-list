@@ -235,6 +235,7 @@ struct MacInterfaceTests {
     for name in ["Maps", "Trail maintenance", "Route planning", "Offline downloads"] {
         _ = try #require(state.createTab(name, copying: nil, includeNew: true))
     }
+    state.focus.key = "sample/atlas#40"
     for pr in state.pullRequests where pr.number == 41 || pr.number == 44 {
         state.agentRuns[pr.key] = blockedRun(pr, kind: pr.isDraft ? .autofix : .fixhelp)
     }

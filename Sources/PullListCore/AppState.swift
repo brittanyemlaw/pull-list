@@ -10,6 +10,8 @@ struct CodespaceSnapshot: Sendable {
 @MainActor
 @Observable
 public final class AppState {
+    let focus = Focus()
+    private var focusSettingsRevision = 0
     var pullRequests: [WorkItem] = [] {
         didSet { rememberRepositories() }
     }
@@ -198,6 +200,7 @@ public final class AppState {
             chats[key]?.base = nil
             chats[key]?.messages.append(.init(role: .error, text: CLIRunner.interrupted, date: Date()))
         }
+        observeFocus()
     }
 
     public func install(_ plugins: [any PullListPlugin]) {
@@ -311,7 +314,7 @@ public final class AppState {
         return pullRequests.compactMap { item -> BoardRepository? in
             let key = item.repo.lowercased()
             guard seen.insert(key).inserted else { return nil }
-            return BoardRepository(name: item.repo, visible: tab?.visible.contains(key) ?? !hiddenRepositories.contains(key))
+            return BoardRepository(name: item.repo, visible: isRepositoryVisible(item.repo, in: tab))
         }.sorted { $0.name.caseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
@@ -335,12 +338,14 @@ public final class AppState {
         }
     }
 
+    func isRepositoryVisible(_ name: String, in tab: BoardTab? = nil) -> Bool {
+        let key = name.lowercased()
+        return tab?.visible.contains(key) ?? !hiddenRepositories.contains(key)
+    }
+
     func boardRows(collapsed: Set<String> = [], search: String = "", in id: UUID? = nil) -> [BoardRow] {
         let tab = boardTab(id)
-        let visible = sorted.filter {
-            let key = $0.repo.lowercased()
-            return tab?.visible.contains(key) ?? !hiddenRepositories.contains(key)
-        }
+        let visible = sorted.filter { isRepositoryVisible($0.repo, in: tab) }
         return BoardRow.rows(visible, collapsed: collapsed, search: search, annotations: annotations)
     }
 
@@ -595,6 +600,7 @@ public final class AppState {
     }
 
     func signOut() {
+        focus.reset()
         Auth.signOut()
         signedIn = false
         pullRequests = []
@@ -692,15 +698,17 @@ public final class AppState {
         }
     }
 
+    func canAutoRun(_ step: Step, on pr: WorkItem) -> Bool {
+        guard autoMode, step.auto, let action = step.action, hasCodespaceRoute(for: action, on: pr) else { return false }
+        return autoFired[pr.key] != step.autoStamp(for: pr)
+    }
+
     func runAuto() {
         guard autoMode, signedIn else { return }
         var changed = false
         for pr in pullRequests {
-            guard let step = step(for: pr), step.auto, let action = step.action else { continue }
-            guard hasCodespaceRoute(for: action, on: pr) else { continue }
-            let stamp = step.autoStamp(for: pr)
-            guard autoFired[pr.key] != stamp else { continue }
-            autoFired[pr.key] = stamp
+            guard let step = step(for: pr), canAutoRun(step, on: pr), let action = step.action else { continue }
+            autoFired[pr.key] = step.autoStamp(for: pr)
             lastAuto[pr.key] = "auto: \(step.reason)"
             changed = true
             perform(action, on: pr, auto: true)
@@ -1553,7 +1561,7 @@ public final class AppState {
             }
             var started = false
             do {
-                started = try await Task.detached { try CodespaceRunner.ensureStarted(item, forTests: true) }.value
+                started = try await Task.detached { try await CodespaceRunner.ensureStarted(item, forTests: true) }.value
                 guard members.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
                 for member in members {
                     codespaceTests[member.key]?.progress = "checking disk space in \(codespace)"
@@ -2231,6 +2239,36 @@ public final class AppState {
         }
     }
 
+    var focusRequest: FocusRequest? {
+        guard signedIn, hasSyncedThisLaunch, UserDefaults.standard.bool(forKey: FocusRequest.enabledKey),
+              let scope = RepositoryScope(rawValue: UserDefaults.standard.string(forKey: FocusRequest.scopeKey) ?? "*") else { return nil }
+        let request = FocusRequest(state: self, scope: scope)
+        return request.items.isEmpty ? nil : request
+    }
+
+    func focusSettingsChanged() {
+        focusSettingsRevision &+= 1
+    }
+
+    private func observeFocus() {
+        let request = withObservationTracking {
+            _ = focusSettingsRevision
+            return focusRequest
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeFocus() }
+        }
+        updateFocus(request)
+    }
+
+    func updateFocus(_ request: FocusRequest?, retry: Bool = false) {
+        focus.update(request, retry: retry) { [weak self] request in
+            guard let self, self.focusRequest == request else { throw CancellationError() }
+            let answer = try await self.runFocus(request)
+            guard self.focusRequest == request else { throw CancellationError() }
+            return answer
+        }
+    }
+
     func webRows(in id: UUID? = nil) -> [BoardEntry<WebRow>] {
         boardRows(in: id).map { $0.map(webRow) }
     }
@@ -2252,7 +2290,7 @@ public final class AppState {
         return WebRow(
             key: pr.key, repo: pr.repo, number: pr.number, title: pr.title, url: pr.url,
             emoji: note.emoji, isIssue: pr.isIssue, priority: note.priority.rawValue,
-            pill: pill(for: pr), needsYou: current?.engage == true,
+            pill: pill(for: pr), needsYou: current?.engage == true, focused: focus.key == pr.key,
             lanes: pr.isIssue ? [] : visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } },
             mergeOffer: merging.contains(pr.id) ? nil : pr.mergeOffer,
             queueLabel: pr.inMergeQueue ? (pr.shipState == .none || pr.shipState == .ready ? "queued" : pr.shipState.label) : nil
