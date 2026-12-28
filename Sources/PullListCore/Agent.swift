@@ -507,6 +507,10 @@ enum AgentPrompt {
     This round makes only the proposals I accepted below: make those changes, post those replies, and list those threads in "resolve" and the description in "body" if I accepted them. Don't make anything I rejected or didn't respond to, and don't start anything new; if you find something else, propose it.
     """
 
+    static let autofixResolution = """
+    If the current PR head already addresses a bot's finding, verify the fix against the code, mark the finding "complete" and include the thread in "resolve", regardless of who fixed it or in which round. Don't make another commit, post a reply just to close it, or propose that I resolve it.
+    """
+
     static let autofixFollowUp = """
     This continues an earlier round on this branch; its findings are below with my response. Act on my response: make the changes I accepted, answer what I asked, and drop what I rejected. Your final JSON should list the qualifying findings again with their current status, including ones finished earlier.
     """
@@ -570,7 +574,7 @@ enum AgentPrompt {
 
     Inspect the actual implementation. Return the complete list of feature flags needed to roll out this PR, including existing gates. Reflect additions, renames and removals, not unapplied proposals. Use [] if none are needed.
 
-    status must be one of: "human input" (you need information or a decision from me), "proposal" (a change you drafted for me to accept or reject), "blocked" (waiting on an external dependency), "complete" (done and committed), "rejected" (you decided not to act on it; say why).
+    status must be one of: "human input" (you need information or a decision from me), "proposal" (a change you drafted for me to accept or reject), "blocked" (waiting on an external dependency), "complete" (done, with any code changes committed), "rejected" (you decided not to act on it; say why).
 
     Report external blockers even without a review comment or decision. Explain what's blocking progress and what needs to happen next. Link the blocking PR or name the check when known. Don't use "blocked" for a fixable failure, an agent execution error or a question for me. Reassess earlier blockers and drop any that cleared. Never list a still-blocked thread in "resolve".
 
@@ -578,7 +582,7 @@ enum AgentPrompt {
 
     Otherwise only include entries for review comments that give actual feedback on the change, and for anything that needs a decision from me, such as a merge conflict you couldn't resolve safely. Don't include entries for CI failures you fixed, merges or conflicts you resolved cleanly, or review comments that only summarize the change or note that a human should review it; just handle those. Use an empty issues list if nothing qualifies.
 
-    resolve lists the review threads started by bots, such as Copilot code review, that are finished: you fixed and pushed the change, or you replied explaining why you won't act on it. Identify each by its first comment's URL or its thread node ID. Pull List resolves these for me when you finish, so don't tell me to resolve them. Leave out threads started by people and threads that are waiting on a decision from me. Use an empty list if there are none.
+    "resolve" lists only finished threads started by bots such as Copilot code review: the fix is on the PR branch or you replied explaining why you won't act on it. Follow this round's approval instructions. Leave out threads started by people, outstanding concerns and anything waiting on my decision. Identify each thread by its first comment's URL or its thread node ID. Pull List resolves these for me; don't resolve them yourself or ask me to. Use an empty list if there are none.
 
     If the pull request description needs updating because of what you changed, add "body" with the complete new description in Markdown, keeping any parts that are still accurate, and "bodyChanges" with a short plain-language summary of what you changed in it and why. Pull List replaces the description with it for me when you finish, so don't try to edit the description yourself. Leave "body" out if the description doesn't need to change.
     """
@@ -647,7 +651,8 @@ enum AgentPrompt {
         if kind.isFix, let blockers, !blockers.isEmpty {
             parts.append("Reassess these earlier blockers. This is context, not approval:\n" + autofixState(blockers))
         }
-        let mode = kind == .fixhelp ? [lastRound?.isEmpty == false ? fixhelpApply : fixhelpReview] : []
+        let mode = kind == .fixhelp ? [lastRound?.isEmpty == false ? fixhelpApply : fixhelpReview]
+            : kind == .autofix ? [autofixResolution] : []
         let reply = kind.isFix ? ["Last reported rollout flags: \(flags?.description ?? "unknown")", contract]
             : kind == .plan ? [planContract] : kind == .build ? [buildContract] : []
         return (parts + standing + mode + reply).joined(separator: "\n\n")
