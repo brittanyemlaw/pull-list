@@ -179,7 +179,6 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     try #require(table(in: host)?.numberOfRows == count)
 }
 
-// Menu tracking runs a nested event loop and must not overlap WebKit snapshots.
 @Suite(.serialized) @MainActor
 struct MacInterfaceTests {
     @Test(arguments: [610, 800, 1180])
