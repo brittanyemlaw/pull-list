@@ -36,7 +36,21 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
         name == "one" ? 18 * 1024 * 1024 : nil
     }
     #expect(state.agentDiskUsage?.disk == .free(18 * 1024 * 1024))
-    #expect(state.agentDiskUsage?.help.contains("two: Check failed") == true)
+    let help = try #require(state.agentDiskUsage?.help)
+    #expect(help.contains("one: 18 GiB free"))
+    #expect(help.contains("two: Check failed"))
+    do {
+        let previous = UserDefaults.standard.object(forKey: "redacted")
+        defer { UserDefaults.standard.set(previous, forKey: "redacted") }
+        state.redacted = true
+        let masked = try #require(state.agentDiskUsage?.help)
+        #expect(masked == """
+        Agent disk space on /workspaces
+        ********: Stopped
+        ********: 18 GiB free
+        ********: Check failed
+        """)
+    }
     try await settings.discover { _ in [space("new")] }
     #expect(state.agentDiskUsage?.disk == .unavailable("Not checked"))
     #expect(settings.agentDisks.isEmpty)

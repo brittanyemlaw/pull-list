@@ -226,7 +226,7 @@ extension AppState {
                 reading = .unavailable(item.state == "Shutdown" ? "Stopped" : item.state)
             }
             readings.append(reading)
-            lines.append("\(name): \(reading.label)")
+            lines.append("\(Redactor.text(name, redacted)): \(reading.label)")
         }
         let lowest = readings.compactMap { reading -> Int? in
             guard case .free(let kib) = reading else { return nil }
