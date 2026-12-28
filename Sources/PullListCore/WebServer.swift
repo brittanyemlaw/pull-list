@@ -559,6 +559,7 @@ enum WebPages {
     li.dim { opacity: .55; }
     li.dim-content { --dim: .55; border-bottom-color: color-mix(in srgb, var(--line) 55%, transparent); }
     li.dim-content.you { border-left-color: color-mix(in srgb, var(--accent) 55%, transparent); background: rgba(130,80,223,calc(.07 * var(--dim))); }
+    li.dim-content.focus { border-left-color: color-mix(in srgb, #e87914 55%, transparent); background: rgba(232,121,20,calc(.13 * var(--dim))); }
     li.dim-content > :not(.pillcell, .more) { opacity: var(--dim); }
     .board > li { padding-left: calc(11px + min(var(--depth), 4) * 12px); }
     .board > li[hidden] { display: none; }
