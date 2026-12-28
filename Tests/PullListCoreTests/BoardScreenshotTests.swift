@@ -192,6 +192,10 @@ struct MacInterfaceTests {
         try await captureBoards()
     }
 
+    @Test func webBoardNavigationAndRefresh() async throws {
+        try await checkWebBoardNavigation()
+    }
+
     @Test func newIssueSheetAllowsEditingSuggestedRepository() async throws {
         _ = NSApplication.shared
         let visible = item(1, "Visible", .none, .none)
@@ -290,6 +294,124 @@ struct MacInterfaceTests {
     try await captureMacBoard(batch, in: directory, rollout: true)
 }
 
+@MainActor private func checkWebBoardNavigation() async throws {
+    _ = NSApplication.shared
+    let pr = item(42, String(repeating: "Keep downloaded maps available offline ", count: 5), .success, .none)
+    let state = AppState(previewItems: [pr])
+    state.chats[pr.key] = ChatThread(base: "chat")
+    state.codespaceTests[pr.key] = CodespaceTest(status: .running, startedAt: Date(), updatedAt: Date())
+    let row = state.webRow(pr)
+    let panel = WebItem(row: row, menu: [], notes: "", run: nil, test: nil, chat: state.chats[pr.key],
+                        canRunAgent: false, buildDisabled: false, pane: .chat, canChat: true)
+    let board = WebPages.list([
+        BoardEntry(id: "group", depth: 0, content: .heading("Maps")),
+        BoardEntry(id: "nested", depth: 1, content: .heading("Regions")),
+        BoardEntry(id: pr.key, depth: 2, content: .item(row, childCount: 0))
+    ], repositories: state.boardRepositories, rollout: [])
+    let html = board.replacingOccurrences(of: "\"/logo.svg\"", with: "\"data:,\"")
+        .replacingOccurrences(of: "<script src=\"/app.js\"></script>", with: """
+        <script>
+        Object.defineProperty(document, 'hidden', {value: false});
+        window.timers = {};
+        window.setInterval = (callback, delay) => timers[delay] = callback;
+        \(WebPages.script)
+        </script>
+        """)
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 390, height: 700), configuration: configuration)
+    _ = try #require(web.loadHTMLString(html, baseURL: URL(string: "https://board.invalid/")))
+    for _ in 0..<250 {
+        if !web.isLoading { break }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    try #require(!web.isLoading)
+    for width in [390, 768, 1180, 1600] {
+        web.setFrameSize(NSSize(width: width, height: 700))
+        let fits = try await web.callAsyncJavaScript("""
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const title = rect('.title'), pills = rect('.pillcell');
+        return location.pathname === '/' && innerWidth === width &&
+          document.documentElement.scrollWidth <= width &&
+          document.querySelectorAll('.pillcell .pill').length >= 2 &&
+          rect('.board').width === rect('.tabs').width && rect('.tabs').width === rect('header').width &&
+          rect('.board').width <= 1100 &&
+          (width < 800 ? pills.top >= title.bottom : title.width > 400 && pills.left >= title.right);
+        """, arguments: ["width": width], in: nil, contentWorld: .page)
+        #expect(fits as? Bool == true, "Board width \(width)")
+    }
+    let result = try await web.callAsyncJavaScript("""
+    const refresh = timers[\(AppState.boardRefreshSeconds * 1000)];
+    const poll = timers[3000];
+    const response = text => ({ok: true, url: location.href, text: async () => text});
+    const wait = () => new Promise(resolve => setTimeout(resolve, 300));
+    const repos = document.querySelector('.repos');
+    const link = document.querySelector('.board a[href*="pane=chat"]');
+    let release;
+    window.fetch = () => new Promise(resolve => release = resolve);
+    const pending = refresh();
+    repos.querySelector('summary').click();
+    release(response(''));
+    await pending;
+    if (!repos.isConnected || !repos.open) return 'lost picker';
+    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}));
+    if (repos.open || document.activeElement !== repos.querySelector('summary')) return 'picker focus';
+    document.activeElement.blur();
+    let intercepted;
+    window.addEventListener('click', e => { intercepted = e.defaultPrevented; e.preventDefault(); }, {once: true});
+    link.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, metaKey: true}));
+    if (intercepted !== false) return 'modified click';
+    const navigating = refresh();
+    link.focus();
+    release(response(''));
+    await navigating;
+    if (document.activeElement !== link) return 'lost keyboard focus';
+    link.blur();
+    release = null;
+    const updating = refresh();
+    window.fetch = async href => response(href.startsWith('/actions') ? actions : detail);
+    link.click();
+    await wait();
+    release(response(''));
+    await updating;
+    const layer = document.querySelector('.layer:modal');
+    if (!layer || layer.offsetWidth !== 740 || layer.getBoundingClientRect().right !== innerWidth ||
+        getComputedStyle(document.documentElement).overflowY !== 'hidden') return 'desktop panel';
+    link.focus();
+    if (document.activeElement !== layer.querySelector('.back')) return 'modal focus';
+    const previous = layer.querySelector('main');
+    await poll();
+    if (previous.isConnected) return 'idle panel did not refresh';
+    const box = layer.querySelector('textarea');
+    window.fetch = () => new Promise(resolve => release = resolve);
+    release = null;
+    const polling = poll();
+    box.value = 'unfinished';
+    release(response(detail));
+    await polling;
+    if (!box.isConnected || box.value !== 'unfinished') return 'lost draft';
+    window.fetch = async () => response(actions);
+    layer.querySelector('.more').click();
+    await wait();
+    const menu = document.querySelector('.layer:last-child .menu');
+    if (!menu || getComputedStyle(menu).columnCount !== 'auto') return 'actions';
+    menu.closest('.layer').querySelector('.back').click();
+    await wait();
+    if (document.activeElement !== layer.querySelector('.more') || !box.isConnected) return 'nested back';
+    return 'ok';
+    """, arguments: ["actions": WebPages.actions(panel), "detail": WebPages.detail(panel)], in: nil, contentWorld: .page)
+    try #require(result as? String == "ok", "\(String(describing: result))")
+    web.setFrameSize(NSSize(width: 390, height: 700))
+    let closed = try await web.callAsyncJavaScript("""
+    const layer = document.querySelector('.layer');
+    if (layer.offsetWidth !== 390 || layer.scrollWidth > 390) return false;
+    layer.dispatchEvent(new Event('cancel', {cancelable: true}));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    return !document.querySelector('.layer') && document.activeElement === document.querySelector('.board a[href*="pane=chat"]');
+    """, arguments: [:], in: nil, contentWorld: .page)
+    #expect(closed as? Bool == true)
+}
+
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false) async throws {
     // Serve the same assets from disk without starting a listener or pairing a device.
     let assets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -316,6 +438,12 @@ struct MacInterfaceTests {
         try #require(!web.isLoading)
         let rows = try await web.evaluateJavaScript("document.querySelectorAll('.\(rollout ? "rollout" : "board") > li').length")
         try #require(rows as? Int == (rollout ? 4 : state.pullRequests.count))
+        let ordered = try await web.evaluateJavaScript("""
+        [...document.querySelectorAll('main > ul > li')].every((row, i, rows) =>
+          !i || row.getBoundingClientRect().top >= rows[i - 1].getBoundingClientRect().bottom) &&
+          document.documentElement.scrollWidth <= innerWidth
+        """)
+        #expect(ordered as? Bool == true)
         if rollout {
             let fits = try await web.evaluateJavaScript("document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2")
             try #require(fits as? Bool == true)
