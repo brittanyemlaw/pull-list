@@ -196,6 +196,16 @@ enum CLIRunner {
         "shell(gh issue comment)", "shell(gh issue edit)", "shell(gh pr edit)", "shell(gh api)",
     ]
 
+    static func requireToolFreeCLI(_ output: Data?, on host: String) throws {
+        // Older versions treat an empty --available-tools list as all tools.
+        guard let output, let line = String(decoding: output, as: UTF8.self).split(whereSeparator: \.isNewline).first,
+              let version = line.wholeMatch(of: /(?:GitHub Copilot CLI )?v?([0-9]+)\.([0-9]+)\.([0-9]+)\.?/),
+              let major = Int(version.1), let minor = Int(version.2), let patch = Int(version.3),
+              (major, minor, patch) >= (1, 0, 115) else {
+            throw Failure(message: "Focus requires Copilot CLI 1.0.115 or newer on \(host). Check copilot --version and update the CLI.")
+        }
+    }
+
     static func permissions(readOnly: Bool, toolFree: Bool = false) -> [String] {
         if toolFree {
             return ["--no-custom-instructions", "--disable-builtin-mcps", "--available-tools=",
@@ -210,6 +220,10 @@ enum CLIRunner {
 
     static func start(prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false, toolFree: Bool = false) throws -> String {
         guard let executable else { throw Failure(message: "the copilot cli isn't installed") }
+        if toolFree {
+            try requireToolFreeCLI(shell("\(quoted(executable)) --version"), on: "this Mac")
+            try Task.checkCancellation()
+        }
         let base = folder.appendingPathComponent(UUID().uuidString).path
         var args = [executable, "-p", prompt, "--no-ask-user", "--output-format", "json"] + permissions(readOnly: readOnly, toolFree: toolFree)
         if let model { args += ["--model", model] }

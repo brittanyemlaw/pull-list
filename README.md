@@ -88,7 +88,7 @@ Open **Settings › Workflow** (`⌘,`) to choose which steps belong on your boa
 
 ### Copilot Focus
 
-Focus is off by default. It can suggest an unhighlighted item, like an issue you could start planning, or pick nothing. Look for the orange highlight on Mac and web, or an orange dot on a collapsed group. Other highlights keep their usual color. The choice stays in memory and never changes the order of the board.
+Focus is off by default. It requires Copilot CLI 1.0.115 or newer on the Mac or Codespace running it. It can suggest an unhighlighted item, like an issue you could start planning, or pick nothing. Look for the orange highlight on Mac and web, or an orange dot on a collapsed group. Other highlights keep their usual color. The choice stays in memory and never changes the order of the board.
 
 In **Settings › Agents › Focus**, set the scope to `*` (all repositories, the default), `owner`, or `owner/repo` and click **Apply**. Focus runs on this Mac by default. Codespace is available only if an enabled agent pool covers the whole scope. The most specific match wins. Without a match, Focus uses this Mac. **A run can start a stopped Codespace and incur charges.** Runs also count toward Copilot usage.
 

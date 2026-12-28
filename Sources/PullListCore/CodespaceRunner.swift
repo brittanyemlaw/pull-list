@@ -238,6 +238,10 @@ enum CodespaceRunner {
 
     /// Starts the copilot cli in the background in the codespace and returns a local base path for it.
     static func start(codespace: String, prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false, toolFree: Bool = false) throws -> String {
+        if toolFree {
+            try CLIRunner.requireToolFreeCLI(ssh(codespace, "copilot --version", timeout: 30), on: codespace)
+            try Task.checkCancellation()
+        }
         let id = UUID().uuidString
         let remoteBase = "\(root)/runs/\(id)"
         var args = ["copilot", "-p", "\"$(cat \(remoteBase).prompt)\"", "--no-ask-user", "--output-format", "json"]

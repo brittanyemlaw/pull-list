@@ -12,6 +12,16 @@ struct FocusTests {
                  copilotReviewedAt: nil, relations: [.assigned], parentID: parent, baseRef: "main")
     }
 
+    @Test func requiresCLIWithEmptyToolListSupport() throws {
+        try CLIRunner.requireToolFreeCLI(Data("GitHub Copilot CLI 1.0.115.\nRun 'copilot update' to check for updates.".utf8), on: "this Mac")
+        try CLIRunner.requireToolFreeCLI(Data("1.1.0".utf8), on: "dev")
+        for output in ["GitHub Copilot CLI 1.0.99.", "1.0.114", "1.0.115-rc.1", "unknown", ""] {
+            #expect(throws: CLIRunner.Failure.self) {
+                try CLIRunner.requireToolFreeCLI(Data(output.utf8), on: "dev")
+            }
+        }
+    }
+
     @Test func scopedSnapshotAndUnhighlightedChoice() async throws {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let scope = try #require(RepositoryScope(rawValue: "TEAM"))
