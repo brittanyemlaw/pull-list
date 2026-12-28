@@ -227,6 +227,18 @@ struct WebRow: Sendable {
     let needsYou: Bool
     var focused = false
     let lanes: [String]
+    var mergeOffer: MergeOffer? = nil
+    var queueLabel: String? = nil
+}
+
+extension MergeOffer {
+    func confirmedAction(_ form: [String: String]) -> MergeAction? {
+        guard form.count == 6, form["action"] == "merge", form["key"] == key,
+              form["id"] == id, form["head"] == head, form["base"] == base,
+              let method = form["method"], let action = MergeAction(rawValue: method),
+              actions.contains(action) else { return nil }
+        return action
+    }
 }
 
 struct WebContext: RequestContext, RemoteAddressRequestContext {
@@ -377,6 +389,12 @@ final class WebServer {
             let body = try await request.body.collect(upTo: 4096)
             let form = WebPages.form(String(buffer: body))
             let key = form["key"] ?? "", action = form["action"] ?? ""
+            if action == "merge" {
+                if let error = await AppState.shared.mergeFromWeb(form) {
+                    return html(WebPages.message(error), status: .conflict)
+                }
+                return redirect("/#\(WebPages.anchor(key))")
+            }
             if form.keys.contains(where: { $0 != "key" && $0 != "action" }) {
                 WebServer.log("act refused: extra fields on \(key)")
                 return redirect("/?refused=text")
@@ -488,6 +506,19 @@ enum WebPages {
         return fields
     }
 
+    private static let interactionColors = PillDisplay.Tint.allCases.compactMap { tint -> String? in
+        guard let rgb = tint.rgb else { return nil }
+        let light = String(format: "#%06x", rgb.light)
+        let dark = String(format: "#%06x", rgb.dark)
+        return """
+        .t-\(tint.rawValue) { --c: \(light); --companion-opacity: 1; }
+        @media (prefers-color-scheme: dark) { .t-\(tint.rawValue) { --c: \(dark); } }
+        """
+    }.joined(separator: "\n")
+
+    // Older tabs copy only header and main when opening a panel.
+    static let pillStyle = "<style>\(interactionColors)</style>"
+
     static let style = """
     <style>
     :root { color-scheme: light dark; --accent: #8250df; --line: rgba(128,128,128,.22); }
@@ -526,6 +557,9 @@ enum WebPages {
     .disclosure[aria-expanded=true] .focus-inside { display: none; }
     .focus-inside { background: #e87914; border-radius: 50%; width: 8px; height: 8px; }
     li.dim { opacity: .55; }
+    li.dim-content { --dim: .55; border-bottom-color: color-mix(in srgb, var(--line) 55%, transparent); }
+    li.dim-content.you { border-left-color: color-mix(in srgb, var(--accent) 55%, transparent); background: rgba(130,80,223,calc(.07 * var(--dim))); }
+    li.dim-content > :not(.pillcell, .more) { opacity: var(--dim); }
     .board > li { padding-left: calc(11px + min(var(--depth), 4) * 12px); }
     .board > li[hidden] { display: none; }
     .board .disclosure { display: flex; align-items: center; justify-content: center; gap: 3px; width: 38px; min-height: 38px; padding: 0; margin: 0 -2px; font-size: 13px; color: inherit; background: transparent; border: 0; }
@@ -543,10 +577,16 @@ enum WebPages {
     .pillcell { grid-area: pill; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
     .pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow: hidden; font-size: 13px; font-weight: 500; padding: 4px 10px; border-radius: 999px; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) 13%, transparent); border: 1px solid color-mix(in srgb, var(--c) 25%, transparent); }
     form.act { display: inline; margin: 0; }
+    .pill.merge { background: #1a7f37; color: white; }
+    .pill.queue { --c: CanvasText; }
+    .merge-confirm .pill { white-space: normal; }
+    dialog.merge-confirm { max-width: min(90vw, 28rem); border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
+    dialog.merge-confirm::backdrop { background: rgba(0,0,0,.4); }
+    .merge-confirm form { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
     button.pill, a.pill { font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; text-decoration: none; min-height: 32px; -webkit-tap-highlight-color: transparent; }
     button.pill:active, a.pill:active { filter: brightness(.85); }
     .pill.dashed { border-style: dashed; border-color: color-mix(in srgb, var(--c) 45%, transparent); }
-    .pill.companion { opacity: .85; background: color-mix(in srgb, var(--c) 9%, transparent); }
+    .pill.companion { opacity: var(--companion-opacity, .85); background: color-mix(in srgb, var(--c) 9%, transparent); }
     .pill .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .pill .icon { flex: none; width: 13px; height: 13px; fill: currentColor; }
     .pill .trail { display: inline-flex; opacity: .8; }
@@ -556,6 +596,9 @@ enum WebPages {
     .t-red { --c: #e5534b; } .t-orange { --c: #e0823d; } .t-yellow { --c: #c69026; } .t-green { --c: #3fb950; }
     .t-mint { --c: #2fbf9a; } .t-cyan { --c: #39c5cf; } .t-teal { --c: #20a7a0; } .t-blue { --c: #4493f8; }
     .t-indigo { --c: #6e6ee8; } .t-purple { --c: #a371f7; } .t-gray { --c: #8b949e; }
+    @media (prefers-color-scheme: light) {
+      a.pill.t-gray { color: #57606a; }
+    }
     @container (min-width: 560px) {
       li { grid-template-columns: 34px minmax(0, 1fr) auto 36px; grid-template-areas: "emoji main pill more"; align-items: center; }
       .title { -webkit-line-clamp: 1; }
@@ -569,7 +612,7 @@ enum WebPages {
       ul { columns: 2; column-gap: calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0)); }
       li { grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; }
     }
-    a.more { grid-area: more; align-self: start; display: flex; align-items: center; justify-content: center; width: 36px; height: 32px; border-radius: 8px; color: inherit; opacity: .6; text-decoration: none; font-size: 20px; line-height: 1; -webkit-tap-highlight-color: transparent; }
+    a.more { grid-area: more; align-self: start; display: flex; align-items: center; justify-content: center; width: 36px; height: 32px; border-radius: 8px; color: inherit; opacity: calc(.6 * var(--dim, 1)); text-decoration: none; font-size: 20px; line-height: 1; -webkit-tap-highlight-color: transparent; }
     a.more:active { background: var(--line); }
     @container (min-width: 560px) { a.more { align-self: center; } }
     .item { padding: 6px 16px 24px; }
@@ -680,6 +723,22 @@ enum WebPages {
         return "<span class=\"\(classes)\">\(label)</span>"
     }
 
+    static func mergeButton(_ offer: MergeOffer) -> String {
+        let buttons = offer.actions.map {
+            "<button class=\"pill merge\" type=\"submit\" name=\"method\" value=\"\($0.rawValue)\">\($0.label)</button>"
+        }.joined()
+        let title = "merge-\(query(offer.key))"
+        return """
+        <button class="pill merge" type="button" aria-label="Merge \(escape(offer.key))" aria-haspopup="dialog">Merge</button>\
+        <dialog class="merge-confirm" aria-labelledby="\(title)"><strong id="\(title)">\(escape(offer.prompt))</strong>
+        <form method="dialog"><button autofocus>Cancel</button></form>
+        <form method="post" action="/act">
+        <input type="hidden" name="action" value="merge"><input type="hidden" name="key" value="\(escape(offer.key))">
+        <input type="hidden" name="id" value="\(escape(offer.id))"><input type="hidden" name="head" value="\(escape(offer.head))">
+        <input type="hidden" name="base" value="\(escape(offer.base))">\(buttons)</form></dialog>
+        """
+    }
+
     static let script = """
     (() => {
       const onList = location.pathname === '/';
@@ -702,6 +761,7 @@ enum WebPages {
       if (onList) updateGroups();
 
       const swap = html => {
+        if (document.querySelector('dialog[open]')) return;
         const next = new DOMParser().parseFromString(html, 'text/html');
         const y = scrollY;
         document.body.replaceChildren(...next.body.childNodes);
@@ -781,7 +841,7 @@ enum WebPages {
         });
 
         setInterval(async () => {
-          if (document.hidden || top()) return;
+          if (document.hidden || top() || document.querySelector('dialog[open]')) return;
           try {
             const response = await fetch('/', { credentials: 'same-origin' });
             if (response.ok && new URL(response.url).pathname === '/') swap(await response.text());
@@ -815,6 +875,11 @@ enum WebPages {
       });
 
       document.addEventListener('click', e => {
+        const merge = e.target.closest('button.merge[type="button"]');
+        if (merge) {
+          merge.nextElementSibling.showModal();
+          return;
+        }
         const toggle = e.target.closest('button.disclosure');
         if (toggle) {
           if (toggle.getAttribute('aria-expanded') === 'true') localStorage.setItem(toggle.dataset.group, 'closed');
@@ -903,6 +968,7 @@ enum WebPages {
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="Canvas"><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>#\(row.number) · Pull List</title>\(style)</head><body>
         <header><a class="back" href="/">‹ Pull List</a></header>
         <main class="item page"><div class="top"><span class="emoji">\(escape(row.emoji))</span><h2>#\(row.number) \(escape(row.title))</h2></div>
+        \(pillStyle)
         <div class="meta">\(escape(row.repo))</div>
         <div class="pillcell">\(row.pill.map { pillCell($0, key: key, url: row.url) } ?? "")</div>
         <h3>Priority</h3><div class="prio">\(priorities)</div>
@@ -972,8 +1038,11 @@ enum WebPages {
                 row = item
                 childCount = count
             }
-            let classes = [row.needsYou ? "you" : nil, row.focused ? "focus" : nil, row.priority == "low" || row.priority == "blocked" ? "dim" : nil].compactMap { $0 }.joined(separator: " ")
+            let dimClass = row.pill?.tint.rgb == nil ? "dim" : "dim-content"
+            let classes = [row.needsYou ? "you" : nil, row.focused ? "focus" : nil, row.priority == "low" || row.priority == "blocked" ? dimClass : nil].compactMap { $0 }.joined(separator: " ")
             let lanes = row.lanes.map { " · \(escape($0))" }.joined()
+            let shipping = row.mergeOffer.map(mergeButton)
+                ?? row.queueLabel.map { "<span class=\"pill queue\">\(escape($0))</span>" } ?? ""
             let disclosure = childCount == 0 ? "" : """
             <button type="button" class="disclosure" data-group="collapsed:\(escape(row.key))" aria-expanded="true" aria-label="\(childCount) items under #\(row.number)\(hint)">\(dot)</button>
             """
@@ -981,12 +1050,14 @@ enum WebPages {
             <li id="\(anchor(row.key))" class="\(classes)" \(depth)><div class="emoji">\(escape(row.emoji))\(disclosure)</div><div class="main">\
             <a class="title\(row.priority == "high" ? " high" : "")" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num \(row.isIssue ? "issue" : "pr")">#\(row.number)</span>\(escape(row.title))</a>\
             <div class="meta">\(row.focused ? "Copilot Focus · " : "")\(escape(row.repo))\(row.isIssue ? " · issue" : "")\(row.priority == "normal" ? "" : " · \(escape(row.priority))")\(lanes)</div></div>\
-            <div class="pillcell">\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>\
+            <div class="pillcell">\(shipping)\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>\
             <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></li>
             """
         }.joined(separator: "\n")
+        // Open tabs replace only the body on refresh, including after an app update.
         return """
-        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="\(AppState.boardRefreshSeconds)"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title>\(style)</head><body>
+        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="\(AppState.boardRefreshSeconds)"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title></head><body>
+        \(style)\(pillStyle)
         <header class="board-header"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(autoControl(auto: auto, onAllowed: autoOnAllowed))\(poolHTML(pool))\(repositoryMenu(repositories))</header>
         <div id="ptr" aria-live="polite"></div>
         \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main>

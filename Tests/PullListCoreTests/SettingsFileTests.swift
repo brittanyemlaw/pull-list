@@ -28,6 +28,7 @@ import Testing
     defaults.set(["example"], forKey: "disabledPlugins")
     defaults.set(["org/docs"], forKey: "testsDisabledRepos")
     defaults.set("priority", forKey: "sortMode")
+    defaults.set("classic", forKey: BoardColorScheme.key)
     defaults.set(true, forKey: "redacted")
     let workflow = WorkflowPreferences(requestsCopilot: true, groupsEmojiTests: true, hiddenIssueTypes: "Epic")
     var draft = PoolDraft()
@@ -53,6 +54,7 @@ import Testing
     let settings = try SettingsFile.read(data)
     let codespaces = CodespacePools(defaults: defaults)
     _ = try settings.restore(defaults: defaults, codespaces: codespaces, lanesURL: url)
+    #expect(BoardColorScheme.load(from: defaults) == .classic)
     #expect(!defaults.bool(forKey: "autoMode"))
     #expect(!defaults.bool(forKey: WebServer.enabledKey))
     #expect(defaults.integer(forKey: WebServer.portKey) == 8080)
@@ -92,6 +94,29 @@ import Testing
     #expect(AgentDispatch.environment(for: .focus, defaults: defaults) == .cli)
     json["agents"] = Array(old.dropLast())
     #expect(throws: SettingsFile.Failure.self) { try SettingsFile.read(JSONSerialization.data(withJSONObject: json)) }
+}
+
+@Test @MainActor func boardColorsDefaultOnUpgradeAndRestoreOlderSettings() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer {
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: url)
+    }
+    #expect(AppState(previewItems: [], previewDefaults: defaults).boardColorScheme == .interactionBased)
+    defaults.set("priority", forKey: "sortMode")
+    let state = AppState(previewItems: [], previewDefaults: defaults)
+    #expect(state.boardColorScheme == .interactionBased)
+    state.boardColorScheme = .classic
+    #expect(AppState(previewItems: [], previewDefaults: defaults).boardColorScheme == .classic)
+
+    let data = try SettingsFile(defaults: defaults, workflow: .init(), pools: [], lanes: []).encoded()
+    var input = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    input.removeValue(forKey: "boardColorScheme")
+    let old = try SettingsFile.read(JSONSerialization.data(withJSONObject: input))
+    _ = try old.restore(defaults: defaults, codespaces: CodespacePools(defaults: defaults), lanesURL: url)
+    #expect(BoardColorScheme.load(from: defaults) == .interactionBased)
 }
 
 @Test @MainActor func emptySettingsClearOverridesAndIgnoreInjectedPreferences() throws {
@@ -153,7 +178,7 @@ import Testing
     defaults.set("keep", forKey: AgentPrompt.generalKey)
     defaults.set(true, forKey: "autoMode")
     let invalidFields: [String: Any] = [
-        "version": 99, "agents": [], "lanes": [["id": "one", "label": "One", "match": " "]]
+        "version": 99, "boardColorScheme": "unknown", "agents": [], "lanes": [["id": "one", "label": "One", "match": " "]]
     ]
     for (key, value) in invalidFields {
         var invalid = json

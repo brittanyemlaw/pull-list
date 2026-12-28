@@ -157,26 +157,11 @@ extension AppState {
             guard focusRequest == request else { throw CancellationError() }
             _ = try codespaceRouting.agent(in: pool, pinned: selected.name)
         }
-        return try await request.execute(in: focus.codespace)
-    }
-}
-
-private extension FocusRequest {
-    func execute(in codespace: String?) async throws -> String {
-        let prompt = try prompt()
-        try Task.checkCancellation()
-        let base: String
-        if let codespace {
-            base = try CodespaceRunner.start(codespace: codespace, prompt: prompt, directory: CodespaceRunner.root,
-                                             extraDirs: [], model: model, denied: [], toolFree: true)
-        } else {
-            base = try CLIRunner.start(prompt: prompt, directory: CLIRunner.folder.path, extraDirs: [],
-                                       model: model, denied: [], toolFree: true)
-        }
-        defer { CLIRunner.cleanUp(base) }
+        let base = try await request.start(in: focus.codespace)
+        defer { commands.cleanUp(base) }
         let deadline = ContinuousClock.now + .seconds(120)
         while !Task.isCancelled && ContinuousClock.now < deadline {
-            if codespace != nil { CodespaceRunner.sync(base) }
+            if focus.codespace != nil { await commands.sync(base) }
             if let result = CLIRunner.outcome(base) {
                 guard result.exitCode == 0 else {
                     let diagnostic = result.error.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -185,10 +170,23 @@ private extension FocusRequest {
                 }
                 return result.message
             }
-            try? await Task.sleep(for: .seconds(codespace == nil ? 1 : 4))
+            try? await Task.sleep(for: .seconds(focus.codespace == nil ? 1 : 4))
         }
-        CLIRunner.stop(base)
+        commands.stop(base)
         try Task.checkCancellation()
         throw CLIRunner.Failure(message: "Copilot didn't respond within two minutes.")
+    }
+}
+
+private extension FocusRequest {
+    func start(in codespace: String?) async throws -> String {
+        let prompt = try prompt()
+        try Task.checkCancellation()
+        if let codespace {
+            return try CodespaceRunner.start(codespace: codespace, prompt: prompt, directory: CodespaceRunner.root,
+                                              extraDirs: [], model: model, denied: [], toolFree: true)
+        }
+        return try CLIRunner.start(prompt: prompt, directory: CLIRunner.folder.path, extraDirs: [],
+                                    model: model, denied: [], toolFree: true)
     }
 }

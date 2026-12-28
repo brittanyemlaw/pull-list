@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import PullListCore
 
@@ -74,6 +75,148 @@ struct RolloutTests {
         #expect(state.annotations["team/docs#7"] == nil)
     }
 
+    private func remoteRun() throws -> String {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let remote = CodespaceRunner.Remote(codespace: "test", base: "/runs/example")
+        try JSONEncoder().encode(remote).write(to: URL(fileURLWithPath: base + ".remote"))
+        try Data().write(to: URL(fileURLWithPath: base + ".jsonl"))
+        return base
+    }
+
+    private struct DelayedCommand: Sendable {
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+
+        func block() {
+            started.signal()
+            #expect(release.wait(timeout: .now() + 30) == .success)
+        }
+
+        func waitForStart() async {
+            let entered = await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(returning: started.wait(timeout: .now() + 30) == .success)
+                }
+            }
+            #expect(entered)
+        }
+    }
+
+    @Test func refreshWhileRemoteBuildCleanupIsBlocked() async throws {
+        let base = try remoteRun()
+        let cleanup = DelayedCommand()
+        let state = AppState(previewItems: []) { _, script, _ in
+            #expect(script.hasPrefix("rm -f "))
+            cleanup.block()
+            return Data()
+        }
+        state.agentRuns[issue] = run()
+        state.agentRuns[issue]?.buildCLIBase = base
+        let line = try JSONSerialization.data(withJSONObject: ["type": "assistant.message", "data": ["content": report]])
+        try line.write(to: URL(fileURLWithPath: base + ".jsonl"))
+        try "0".write(toFile: base + ".exit", atomically: true, encoding: .utf8)
+        state.checkCLIBuild(key: issue, base: base)
+        await cleanup.waitForStart()
+        #expect(!state.commands.hasPendingCancellations)
+        #expect(state.agentRuns[issue]?.buildTaskURL == "https://github.com/team/app/pull/2")
+        await state.refresh { .init(account: "preview", items: [item(1)], details: [:], warnings: []) }
+        #expect(state.pullRequests.first?.key == issue)
+        cleanup.release.signal()
+        await state.commands.pending[base]?.value
+        #expect(CLIRunner.outcome(base) == nil)
+        #expect(CodespaceRunner.remote(base) == nil)
+    }
+
+    @Test func cancellationWaitsForSyncAndLeavesReplacementAlone() async throws {
+        let base = try remoteRun()
+        let syncing = DelayedCommand()
+        let stopping = DelayedCommand()
+        let events = OSAllocatedUnfairLock(initialState: [String]())
+        let state = AppState(previewItems: []) { _, script, _ in
+            if script.hasPrefix("B=") {
+                syncing.block()
+                events.withLock { $0.append("synced") }
+                return Data("dead\n0\n\n".utf8)
+            }
+            if script.hasPrefix("P=") {
+                #expect(CLIRunner.outcome(base)?.exitCode == 0)
+                stopping.block()
+                events.withLock { $0.append("stopped") }
+            } else if script.hasPrefix("rm -f ") {
+                events.withLock { $0.append("removed") }
+            }
+            return Data()
+        }
+        state.agentRuns[issue] = run()
+        state.agentRuns[issue]?.cliBase = base
+        let sync = Task { await state.commands.sync(base) }
+        await syncing.waitForStart()
+        #expect(!state.commands.hasPendingCancellations)
+        state.clearAgentRun(item(1))
+        #expect(state.agentRuns[issue] == nil)
+        #expect(state.commands.hasPendingCancellations)
+        let quit = Task { await state.commands.waitForCancellations() }
+        syncing.release.signal()
+        await stopping.waitForStart()
+        #expect(state.commands.hasPendingCancellations)
+        var replacement = run()
+        replacement.cliBase = "replacement"
+        state.agentRuns[issue] = replacement
+        stopping.release.signal()
+        await quit.value
+        #expect(!state.commands.hasPendingCancellations)
+        await sync.value
+        state.checkCLIPlan(key: issue, base: base)
+        #expect(state.agentRuns[issue] == replacement)
+        #expect(events.withLock { $0 } == ["synced", "stopped", "removed"])
+        for suffix in [".remote", ".pid", ".jsonl", ".log", ".exit"] {
+            #expect(!FileManager.default.fileExists(atPath: base + suffix))
+        }
+    }
+
+    @Test func clearingChatReusesPendingStop() async throws {
+        let base = try remoteRun()
+        let stopping = DelayedCommand()
+        let events = OSAllocatedUnfairLock(initialState: [String]())
+        let state = AppState(previewItems: []) { _, script, _ in
+            if script.hasPrefix("P=") {
+                if events.withLock({ $0.isEmpty }) { stopping.block() }
+                events.withLock { $0.append("stopped") }
+            } else if script.hasPrefix("rm -f ") {
+                events.withLock { $0.append("removed") }
+            }
+            return Data()
+        }
+        state.chats[issue] = ChatThread(base: base)
+        state.stopChat(item(1))
+        await stopping.waitForStart()
+        state.stopChat(item(1))
+        state.clearChat(item(1))
+        stopping.release.signal()
+        await state.commands.waitForCancellations()
+        #expect(events.withLock { $0 } == ["stopped", "removed"])
+        #expect(CodespaceRunner.remote(base) == nil)
+    }
+
+    @Test func stoppingRemoteChatKeepsFilesUntilClear() async throws {
+        let base = try remoteRun()
+        let stops = OSAllocatedUnfairLock(initialState: 0)
+        let state = AppState(previewItems: []) { _, script, _ in
+            if script.hasPrefix("P=") { stops.withLock { $0 += 1 } }
+            return Data()
+        }
+        state.chats[issue] = ChatThread(base: base)
+        state.stopChat(item(1))
+        await state.commands.pending[base]?.value
+        #expect(stops.withLock { $0 } == 1)
+        #expect(state.chats[issue]?.base == base)
+        #expect(CodespaceRunner.remote(base) != nil)
+        state.clearChat(item(1))
+        await state.commands.pending[base]?.value
+        #expect(state.chats[issue] == nil)
+        #expect(CodespaceRunner.remote(base) == nil)
+    }
+
     @Test func reportsWaitForVerifiedAccountAndApplyOnce() async throws {
         let state = AppState(previewItems: [])
         state.rolloutAccount = nil
@@ -132,7 +275,7 @@ struct RolloutTests {
         original.buildTaskID = "old"
         var replacement = run()
         replacement.buildTaskID = "new"
-        replacement.buildProgress = "running"
+        replacement.buildTaskState = "running"
         state.agentRuns[issue] = original
         await state.checkBuild(key: issue, run: original, task: { _, _ in
             state.agentRuns[issue] = replacement
@@ -141,11 +284,13 @@ struct RolloutTests {
         #expect(state.agentRuns[issue] == replacement)
 
         await state.checkBuild(key: issue, run: replacement, task: { _, id in
-            .init(id: id, html_url: nil, state: "completed",
+            .init(id: id, html_url: "https://github.com/task", state: "completed",
                   sessions: [.init(id: "session", state: "completed", created_at: nil)])
         }, reply: { _ in
+            #expect(state.buildTaskURL(for: replacement)?.absoluteString == "https://github.com/task")
             state.signedIn = false
             state.signedIn = true
+            #expect(state.buildTaskURL(for: replacement) == nil)
             throw URLError(.notConnectedToInternet)
         })
         #expect(state.signedIn)
@@ -162,9 +307,9 @@ struct RolloutTests {
         state.agentRuns[issue] = replacement
 
         let old = AgentClient.AgentTask(id: "old", html_url: "https://github.com/old", state: "queued", sessions: [])
-        state.finishCloudLaunch(key: issue, startedAt: original, kind: .build, result: .success(old))
+        state.finishCloudLaunch(key: issue, startedAt: original, result: .success(old))
         #expect(state.agentRuns[issue] == replacement)
-        state.finishCloudLaunch(key: issue, startedAt: original, kind: .build, result: .failure(URLError(.timedOut)))
+        state.finishCloudLaunch(key: issue, startedAt: original, result: .failure(URLError(.timedOut)))
         #expect(state.agentRuns[issue] == replacement)
     }
 

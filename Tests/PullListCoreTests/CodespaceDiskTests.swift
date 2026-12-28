@@ -113,6 +113,81 @@ import Testing
 private let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test", repository: "sample/atlas",
                                          state: "Available", lastUsedAt: nil)
 
+@Test @MainActor func lowDiskRetriesTheWholeStackOnAnotherTester() async throws {
+    let state = queuedStack()
+    let spare = CLIRunner.Codespace(name: "spare", displayName: "Spare", repository: testBox.repository,
+                                  state: "Available", lastUsedAt: nil)
+    let members = state.pullRequests
+    let first = state.launchTest(members, codespace: testBox, hasAlternative: true, ssh: { _, _, _ in
+        Data("low 63488".utf8)
+    }) { _, _ in
+        Issue.record("Launched on the full tester")
+        return "unexpected"
+    }
+    await first?.value
+    #expect(state.testCodespacesInUse.isEmpty)
+    for member in members {
+        let test = try #require(state.codespaceTests[member.key])
+        #expect(test.status == .queued)
+        #expect(test.stack == members.map(\.key))
+        #expect(test.codespace == nil)
+        #expect(test.runningSince == nil)
+        #expect(state.testCandidates([testBox, spare], since: test.startedAt).map(\.name) == [spare.name])
+    }
+
+    let second = state.launchTest(members, codespace: spare, ssh: { _, _, _ in Data("ready".utf8) }) { _, _ in
+        "spare-run"
+    }
+    await second?.value
+    #expect(state.testCodespacesInUse == [spare.name])
+    #expect(members.allSatisfy { state.codespaceTests[$0.key]?.base == "spare-run" })
+    #expect(state.testCandidates([testBox], since: Date().addingTimeInterval(1)).map(\.name) == [testBox.name])
+}
+
+@Test func missingDiskResponseRechecksSpaceWithoutRepeatingCleanup() throws {
+    let fixture = try DiskFixture()
+    defer { fixture.cleanUp() }
+    let tree = try fixture.testWorktree()
+    var attempts = 0
+    do {
+        try CodespaceRunner.ensureDiskSpace(in: testBox.name, forTests: true, retryDelay: 0) { _, script, _ in
+            attempts += 1
+            return attempts == 1 ? nil : try fixture.preflight(script)
+        }
+        Issue.record("Accepted a low disk reading")
+    } catch let failure as CodespaceRunner.DiskCheckFailure {
+        #expect(failure.localizedDescription.contains("4 MiB free"))
+        #expect(failure.localizedDescription.contains("Couldn't confirm cleanup"))
+    }
+    #expect(attempts == 2)
+    #expect(FileManager.default.fileExists(atPath: tree.path))
+}
+
+@Test func transientDiskProbeFailureRecoversOnTheSameTester() throws {
+    var attempts = 0
+    try CodespaceRunner.ensureDiskSpace(in: testBox.name, forTests: true, retryDelay: 0) { _, _, _ in
+        attempts += 1
+        return Data((attempts == 1 ? "invalid" : "ready").utf8)
+    }
+    #expect(attempts == 2)
+}
+
+@Test @MainActor func failedDiskProbeRequeuesTheStackForAnotherTester() async throws {
+    let state = queuedStack()
+    let task = state.launchTest(state.pullRequests, codespace: testBox, hasAlternative: true, ssh: { _, _, _ in nil }) { _, _ in
+        Issue.record("Launched without checking disk space")
+        return "unexpected"
+    }
+    await task?.value
+    for member in state.pullRequests {
+        let test = try #require(state.codespaceTests[member.key])
+        #expect(test.status == .queued)
+        #expect(test.codespace == nil)
+        #expect(test.stack == state.pullRequests.map(\.key))
+        #expect(state.testCandidates([testBox], since: test.startedAt).isEmpty)
+    }
+}
+
 @Test @MainActor func testerPreflightBlocksTheStackWhenCleanupIsNotEnough() async throws {
     let fixture = try DiskFixture()
     defer { fixture.cleanUp() }

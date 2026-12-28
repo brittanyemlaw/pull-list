@@ -28,6 +28,7 @@ struct SettingsFile: Codable {
     let disabledPlugins: [String]
     let testsDisabledRepos: [String]
     let sortMode: SortMode
+    let boardColorScheme: BoardColorScheme?
     let redacted: Bool
 
     @MainActor
@@ -44,6 +45,7 @@ struct SettingsFile: Codable {
         testsDisabledRepos = defaults.stringArray(forKey: "testsDisabledRepos") ?? []
         sortMode = defaults.string(forKey: "sortMode").flatMap(SortMode.init(rawValue:)) ?? .custom
         redacted = defaults.bool(forKey: "redacted")
+        boardColorScheme = .load(from: defaults)
         agents = AgentKind.allCases.map { kind in
             Agent(kind: kind, environment: AgentDispatch.environment(for: kind, defaults: defaults),
                   model: defaults.string(forKey: AgentDispatch.modelKey(kind)) ?? "",
@@ -126,6 +128,7 @@ struct SettingsFile: Codable {
         defaults.set(testsDisabledRepos.map { $0.lowercased() }, forKey: "testsDisabledRepos")
         defaults.set(sortMode.rawValue, forKey: "sortMode")
         defaults.set(redacted, forKey: "redacted")
+        defaults.set((boardColorScheme ?? .interactionBased).rawValue, forKey: BoardColorScheme.key)
         workflow.save(to: defaults)
         codespaces.store(pools, encoded: poolData)
         defaults.set(focusEnabled ?? false, forKey: FocusRequest.enabledKey)

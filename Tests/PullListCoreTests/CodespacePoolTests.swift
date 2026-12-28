@@ -26,10 +26,33 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
     await #expect(throws: CancellationError.self) { try await startup.value }
 }
 
+@Test func waitsForShutdownBeforeStartingATester() async throws {
+    var states = ["ShuttingDown", "ShuttingDown", "Shutdown", "Available"]
+    var requests: [String] = []
+    let started = try await CodespaceRunner.ensureStarted(space("dev", state: "Shutdown"), forTests: true, pollInterval: 0) { command, _ in
+        if command.hasSuffix("--jq .state") { return Data(states.removeFirst().utf8) }
+        #expect(states == ["Available"])
+        requests.append(command)
+        return Data()
+    }
+    #expect(started)
+    #expect(requests == ["gh api -X POST user/codespaces/dev/start"])
+}
+
+@Test func shutdownWaitDoesNotTakeOwnershipOfSomeoneElsesStart() async throws {
+    var states = ["ShuttingDown", "Starting", "Available"]
+    let started = try await CodespaceRunner.ensureStarted(space("dev", state: "ShuttingDown"), forTests: true, pollInterval: 0) { command, _ in
+        #expect(command.hasSuffix("--jq .state"))
+        return Data(states.removeFirst().utf8)
+    }
+    #expect(!started)
+}
+
 @Test func readinessTimeoutStopsOnlyCodespacesStartedForTests() async {
     let post = "gh api -X POST user/codespaces/dev"
     for (state, forTests, expected) in [
         ("Shutdown", true, ["\(post)/start", "\(post)/stop"]),
+        ("ShuttingDown", true, []),
         ("Starting", true, []),
         ("Shutdown", false, ["\(post)/start"])
     ] {

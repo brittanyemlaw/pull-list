@@ -4,6 +4,7 @@ import Foundation
 /// A run's files live in the codespace; Pull List keeps a local copy under the same base path, refreshed by `sync`, so the readers in CLIRunner work unchanged.
 enum CodespaceRunner {
     static let root = "/workspaces/.pull-list"
+    typealias SSH = @Sendable (String, String, TimeInterval) -> Data?
 
     struct Remote: Codable {
         let codespace: String
@@ -17,10 +18,10 @@ enum CodespaceRunner {
         return try? JSONDecoder().decode(Remote.self, from: data)
     }
 
-    /// Starts a stopped codespace and waits up to 5 minutes for it to be ready.
+    /// Waits for an in-progress shutdown before starting the Codespace.
     @discardableResult
     static func ensureStarted(_ codespace: CLIRunner.Codespace, forTests: Bool = false,
-                              readinessTimeout: TimeInterval = 300,
+                              readinessTimeout: TimeInterval = 300, pollInterval: TimeInterval = 10,
                               shell: (String, TimeInterval) -> Data? = CLIRunner.shell) async throws -> Bool {
         try Task.checkCancellation()
         if codespace.available { return false }
@@ -31,7 +32,17 @@ enum CodespaceRunner {
                 String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
-        let state = currentState() ?? codespace.state
+        var state = currentState() ?? codespace.state
+        if state == "ShuttingDown" {
+            let deadline = Date().addingTimeInterval(readinessTimeout)
+            while state == "ShuttingDown" {
+                guard Date() < deadline else {
+                    throw CLIRunner.Failure(message: "\(label) didn't finish shutting down within 5 minutes. Retry once it's stopped.")
+                }
+                try await Task.sleep(for: .seconds(pollInterval))
+                state = currentState() ?? state
+            }
+        }
         try Task.checkCancellation()
         if state == "Available" { return false }
         let started = state != "Starting"
@@ -40,7 +51,7 @@ enum CodespaceRunner {
         }
         let deadline = Date().addingTimeInterval(readinessTimeout)
         while Date() < deadline {
-            try await Task.sleep(for: .seconds(10))
+            try await Task.sleep(for: .seconds(pollInterval))
             if currentState() == "Available" { return started }
         }
         let timeout = "\(label) didn't start within 5 minutes."
@@ -259,7 +270,7 @@ enum CodespaceRunner {
 
     /// Copies new log output, the exit code and whether the process is alive from the codespace into the local base files. Returns false if the codespace couldn't be reached, in which case the run is left as it was.
     @discardableResult
-    static func sync(_ base: String) -> Bool {
+    static func sync(_ base: String, ssh: SSH = ssh) -> Bool {
         guard let remote = remote(base) else { return false }
         let offset = ((try? FileManager.default.attributesOfItem(atPath: base + ".jsonl"))?[.size] as? Int) ?? 0
         let script = """
@@ -269,7 +280,7 @@ enum CodespaceRunner {
         tail -c 4000 $B.log 2>/dev/null | base64 -w0; echo
         tail -c +\(offset + 1) $B.jsonl 2>/dev/null
         """
-        guard let output = ssh(remote.codespace, script, timeout: 60) else { return false }
+        guard let output = ssh(remote.codespace, script, 60) else { return false }
         var lines = output.split(separator: UInt8(ascii: "\n"), maxSplits: 3, omittingEmptySubsequences: false)
         guard lines.count >= 3 else { return false }
         let alive = String(decoding: lines.removeFirst(), as: UTF8.self) == "alive"
@@ -292,14 +303,14 @@ enum CodespaceRunner {
         (try? String(contentsOfFile: base + ".pid", encoding: .utf8)) == "remote"
     }
 
-    static func stop(_ base: String) {
+    static func stop(_ base: String, ssh: SSH = ssh) {
         guard let remote = remote(base) else { return }
-        _ = ssh(remote.codespace, "P=$(cat \(remote.base).pid 2>/dev/null) && pkill -TERM -s $P; kill $P 2>/dev/null; true", timeout: 60)
+        _ = ssh(remote.codespace, "P=$(cat \(remote.base).pid 2>/dev/null) && pkill -TERM -s $P; kill $P 2>/dev/null; true", 60)
     }
 
-    static func cleanUp(_ base: String) {
+    static func cleanUp(_ base: String, ssh: SSH = ssh) {
         guard let remote = remote(base) else { return }
-        _ = ssh(remote.codespace, "rm -f \(remote.base).prompt \(remote.base).jsonl \(remote.base).log \(remote.base).exit \(remote.base).pid", timeout: 60)
+        _ = ssh(remote.codespace, "rm -f \(remote.base).prompt \(remote.base).jsonl \(remote.base).log \(remote.base).exit \(remote.base).pid", 60)
         try? FileManager.default.removeItem(atPath: markerPath(base))
     }
 
