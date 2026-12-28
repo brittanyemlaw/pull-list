@@ -106,7 +106,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
             try #require(rows.indices.contains(row))
             let clipped = list.visibleRect.minY - list.rect(ofRow: row).minY
             #expect(rows[row].id == id && abs(clipped - expectedClip) <= 1,
-                    "\(phase), sample \(sample): expected \(id) clipped by \(expectedClip), got \(rows[row].id) clipped by \(clipped)")
+                    "\(phase), sample \(sample): expected \(id) clipped by \(expectedClip), got \(rows[row].id) clipped by \(clipped), row \(list.rect(ofRow: row))")
         }
     }
 
@@ -165,6 +165,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     try #require(deepClip > headingHeight)
     scroll(to: row, clipped: deepClip)
     try await check(items[41].id, "deeply clipped item", expectedClip: deepClip)
+    print("Board before deletion", width, list.visibleRect, list.rect(ofRow: row), list.rect(ofRow: row + 1))
     state.pullRequests.removeAll { $0.id == items[41].id }
     try await check(heading, "shorter replacement heading", expectedClip: headingHeight - 1)
 }

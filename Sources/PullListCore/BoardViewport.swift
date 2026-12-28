@@ -24,35 +24,31 @@ struct BoardOrder: Equatable {
         pending?.cancel()
         guard old.search == new.search, old.collapsed == new.collapsed,
               old.sort == new.sort, old.move == new.move, let table else { return }
-        var origin = table.visibleRect.origin
+        let origin = table.visibleRect.origin
         let first = table.rows(in: table.visibleRect).location
         guard origin.y > 0, old.ids.indices.contains(first), first < table.numberOfRows,
               let target = old.targetRow(for: first, in: new) else { return }
-        let firstRect = table.rect(ofRow: first)
-        var clipped = origin.y - firstRect.minY
+        var clipped = origin.y - table.rect(ofRow: first).minY
         let replacement = new.ids[target]
         let replacing = old.ids[first] != replacement
-        if replacing, target == first, let previous = old.ids.firstIndex(of: replacement),
-           previous < table.numberOfRows {
-            // Keep the successor visible even if List defers updating the row count or height.
-            let limit = max(0, table.rect(ofRow: previous).height - 1)
-            if clipped > limit {
-                clipped = limit
-                table.scroll(NSPoint(x: origin.x, y: firstRect.minY + clipped))
-                origin = table.visibleRect.origin
-            }
+        if replacing, let previous = old.ids.firstIndex(of: replacement), previous < table.numberOfRows {
+            print("Board anchor", old.ids[first], replacement, origin, clipped, table.rect(ofRow: previous), table.numberOfRows, new.ids.count)
+            clipped = min(clipped, max(0, table.rect(ofRow: previous).height - 1))
         }
 
         // List applies its diff after onChange. Only correct an unchanged scroll origin.
         pending = Task { @MainActor [weak table] in
-            guard !Task.isCancelled, let table, let window = table.window,
-                  table.numberOfRows == new.ids.count, table.visibleRect.origin == origin else { return }
+            guard !Task.isCancelled, let table, let window = table.window else { return }
+            window.layoutIfNeeded()
+            if replacing { print("Board layout", replacement, table.visibleRect, table.numberOfRows, table.rect(ofRow: target)) }
+            guard table.numberOfRows == new.ids.count, table.visibleRect.origin == origin else { return }
             if replacing {
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0
                     table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: target))
                 }
                 window.layoutIfNeeded()
+                print("Board measured", replacement, table.visibleRect, table.rect(ofRow: target), clipped)
                 guard !Task.isCancelled, table.numberOfRows == new.ids.count,
                       table.visibleRect.origin == origin else { return }
             }
