@@ -33,7 +33,7 @@ Use the same menu to rename or remove a custom tab. Removing a tab doesn’t rem
 
 Number badges are lightly tinted blue for issues and purple for PRs. Click a title to open it on GitHub. Right-click a row for actions specific to that PR or issue.
 
-Click **+** beside search in the Mac toolbar to create an issue in any GitHub.com repository where you can file issues. Type `owner/repo` or pick a repository from **Suggestions**. The dropdown lists up to ten repositories with the most PRs, issues, and sub-issues on your board, even when you filter it. Ties are alphabetical.
+Click **+** beside search in the Mac toolbar to create an issue in any GitHub.com repository where you can file issues. Start typing `owner/repo` for autocomplete or open the repository field's dropdown. It lists up to ten repositories with the most PRs, issues, and sub-issues on your board, even when you filter it. Ties are alphabetical.
 
 You can edit the repository after picking it. Enter a title and an optional description. **Assign to me** is checked by default. The popup links to the new issue even if GitHub doesn't allow self-assignment.
 
@@ -267,10 +267,10 @@ Compare matching PNGs side by side. Classic keeps the original filenames. Intera
 
 **For sheets and menus**, check the Mac job logs for interaction tests. The board screenshots don't show the New Issue sheet. Look for both cases in `gh run view "$run" --log`:
 
-- `newIssueSheetAllowsEditingSuggestedRepository` types `#1` into the board search and waits for two rows to drop to one. It picks the hidden repository, replaces it with an unlisted one, then checks that clearing the board hides the menu but keeps the typed value.
+- `newIssueSheetAllowsEditingSuggestedRepository` types `#1` into the board search and waits for two rows to drop to one. It checks prefix completion, picks the hidden repository, then types an unlisted one. Clearing the board should empty the dropdown without changing the text or selection.
 - `newIssueSheetSuggestsRepositoryInCollapsedGroup` checks that only the parent row is visible, then picks the repository used only by its hidden child. Search is off because searching expands groups.
 
-Both tests host the sheet separately with the same board state. They don't click **+**. To check that step manually, search for a number that hides one of the top ten repositories, click **+**, and pick that repository from **Suggestions**. Check that the field fills in without submitting.
+Both tests host the sheet separately with the same board state. To check the full flow manually, search for a number that hides one of the top ten repositories, click **+**, and type the start of that repository's `owner/repo`. Check that macOS completes it. Open the dropdown and check that the full list is still there. Press `Esc` to dismiss just the list. Reopen it, use the arrow keys and `Return` to pick a repository, then edit it. The sheet should stay open without submitting.
 
 Check for `passed` next to each test name. A `started` line alone doesn't confirm the result, even if the job is green. If a test only exists on the head, say so rather than treating its absence on the base as a failure.
 
