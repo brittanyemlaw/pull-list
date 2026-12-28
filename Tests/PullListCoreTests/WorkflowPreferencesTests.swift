@@ -404,6 +404,30 @@ func onlyHumanEditsAfterAnAgentReplyReopenFeedback(reply: String) throws {
     #expect(Progression.current(input)?.action == .unbatchForRollout)
 }
 
+@Test func interactionPillsKeepLabelContrast() throws {
+    typealias Tint = PillDisplay.Tint
+    func luminance(_ rgb: Int, over background: Double = 0, opacity: Double = 1) -> Double {
+        func linear(_ shift: Int) -> Double {
+            let channel = Double((rgb >> shift) & 255)
+            let value = (channel * opacity + background * (1 - opacity)) / 255
+            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+    }
+
+    for tint: Tint in [.quick, .sustained, .active, .waiting, .positive, .problem, .routine, .optional, .inactive, .failure] {
+        let rgb = try #require(tint.rgb)
+        for (label, surface) in [(rgb.light, 255.0), (rgb.light, 232.0), (rgb.dark, 30.0), (rgb.dark, 50.0)] {
+            for percent in [Tint.fillPercent, Tint.companionFillPercent] {
+                let foreground = luminance(label)
+                let fill = luminance(rgb.accent, over: surface, opacity: Double(percent) / 100)
+                let ratio = (max(foreground, fill) + 0.05) / (min(foreground, fill) + 0.05)
+                #expect(ratio >= 4.5, "\(tint) on \(surface) at \(percent)%")
+            }
+        }
+    }
+}
+
 @Test @MainActor func planColorsFollowApprovalAndBuildProgress() {
     var issue = workflowItem(.issue)
     let state = AppState(previewItems: [issue])
