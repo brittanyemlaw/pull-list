@@ -44,21 +44,12 @@ jobs:
         env:
           PULL_LIST_SCREENSHOTS: ${{ runner.temp }}/board
         run: |
-          run_tests() {
-            local log="$RUNNER_TEMP/swift-test.log"
-            swift test "$@" 2>&1 | tee "$log"
-            # The runner can exit zero before Swift Testing reports its result.
-            if ! grep -Eq 'Test run with [1-9][0-9]* tests? .*passed after' "$log"; then
-              echo "::error::Swift Testing did not report a passing run."
-              exit 1
-            fi
-          }
-          # Keep AppKit menu tracking in its own process, away from WebKit snapshots.
-          if grep -q 'func newIssueSheet' Tests/PullListCoreTests/BoardScreenshotTests.swift; then
-            run_tests --filter newIssueSheet
-            run_tests --skip newIssueSheet
-          else
-            run_tests
+          log="$RUNNER_TEMP/swift-test.log"
+          swift test 2>&1 | tee "$log"
+          # The runner can exit zero before Swift Testing reports its result.
+          if ! grep -Eq 'Test run with [1-9][0-9]* tests? .*passed after' "$log"; then
+            echo "::error::Swift Testing did not report a passing run."
+            exit 1
           fi
       - name: Check screenshots
         if: ${{ !cancelled() }}
