@@ -42,7 +42,8 @@ struct FocusRequest: Equatable, Sendable {
         instructions = general + "\n\n" + AgentPrompt.current(.focus, defaults: defaults)
         auto = state.autoMode
         let scoped = state.pullRequests.filter {
-            RepositoryScope.bestMatch(for: $0.repo, in: [scope], scope: \.self) != nil
+            state.isRepositoryVisible($0.repo) &&
+                RepositoryScope.bestMatch(for: $0.repo, in: [scope], scope: \.self) != nil
         }
         let keys = Dictionary(uniqueKeysWithValues: scoped.map { ($0.id, $0.key) })
         items = scoped.sorted { $0.key < $1.key }.map { pr in

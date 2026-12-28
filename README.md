@@ -92,7 +92,7 @@ Focus is off by default. It requires Copilot CLI 1.0.115 or newer on the Mac or 
 
 In **Settings › Agents › Focus**, set the scope to `*` (all repositories, the default), `owner`, or `owner/repo` and click **Apply**. Focus runs on this Mac by default. Codespace is available only if an enabled agent pool covers the whole scope. The most specific match wins. Without a match, Focus uses this Mac. **A run can start a stopped Codespace and incur charges.** Runs also count toward Copilot usage.
 
-After the first successful refresh, Focus sends Copilot the general and Focus prompts plus in-scope titles, item keys, priorities, dates, relationships, attention and workflow steps. It doesn't send bodies, discussions, notes or transcripts. It runs without tools or a checkout and takes no action on GitHub. Search and collapsed groups don't limit what it sees.
+After the first successful refresh, Focus sends Copilot the general and Focus prompts plus in-scope titles, item keys, priorities, dates, relationships, attention and workflow steps. It doesn't send bodies, discussions, notes or transcripts. It runs without tools or a checkout and takes no action on GitHub. Focus skips repositories you hide on the board. Search and collapsed groups don't limit what it sees.
 
 Focus asks again when those details or its settings change, including local changes between refreshes. An unchanged refresh doesn't cost another request. If a run fails, use **Retry Focus** on the Mac after fixing the problem. Settings exports include the Focus toggle and scope; older files leave it off.
 

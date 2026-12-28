@@ -83,6 +83,26 @@ struct FocusTests {
         #expect(state.focus.key == nil)
     }
 
+    @Test func focusFollowsRepositoryVisibility() throws {
+        let parent = item(1, repo: "Team/Web")
+        let child = item(2, parent: parent.id)
+        let state = AppState(previewItems: [parent, child])
+        let scope = try #require(RepositoryScope(rawValue: "*"))
+        func snapshot() -> FocusRequest { FocusRequest(state: state, scope: scope) }
+        let original = snapshot()
+
+        state.setRepository("team/web", visible: false)
+        let filtered = snapshot()
+        #expect(filtered.items.map(\.key) == [child.key])
+        #expect(filtered.items.first?.parent == nil)
+        #expect(throws: CLIRunner.Failure.self) { try filtered.choice(parent.key) }
+
+        state.setRepository(child.repo, visible: false)
+        #expect(snapshot().items.isEmpty)
+        state.showAllRepositories()
+        #expect(snapshot() == original)
+    }
+
     @Test func pendingActionsMatchTheirPullRequests() throws {
         let review = item(1, issue: false)
         let rerun = item(2, issue: false)

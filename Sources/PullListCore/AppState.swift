@@ -256,8 +256,12 @@ public final class AppState {
         hiddenRepositories.removeAll()
     }
 
+    func isRepositoryVisible(_ name: String) -> Bool {
+        !hiddenRepositories.contains(name.lowercased())
+    }
+
     func boardRows(collapsed: Set<String> = [], search: String = "") -> [BoardRow] {
-        let visible = sorted.filter { !hiddenRepositories.contains($0.repo.lowercased()) }
+        let visible = sorted.filter { isRepositoryVisible($0.repo) }
         return BoardRow.rows(visible, collapsed: collapsed, search: search, annotations: annotations)
     }
 
