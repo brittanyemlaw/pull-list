@@ -1062,11 +1062,11 @@ enum WebPages {
         """
         let controls = selected ? "" : autoControl(auto: auto, onAllowed: autoOnAllowed) + poolHTML(pool) + repositoryMenu(repositories)
         let empty = repositories.isEmpty ? "<p>Nothing open</p>" : "<p>All repositories hidden</p>\(showAll)"
-        let selected = rows.first {
+        let focusedRow = rows.first {
             if case .item(let row, _) = $0.content { return row.focused }
             return false
         }
-        let ancestors = selected.map { BoardEntry<WebRow>.ancestors(of: $0.id, in: rows) } ?? []
+        let ancestors = focusedRow.map { BoardEntry<WebRow>.ancestors(of: $0.id, in: rows) } ?? []
         let items = rows.map { entry -> String in
             let containsFocus = ancestors.contains(entry.id)
             let hint = containsFocus ? ", contains Copilot Focus" : ""
