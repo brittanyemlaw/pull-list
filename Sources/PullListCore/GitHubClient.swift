@@ -164,7 +164,7 @@ enum GitHubClient {
         id isResolved
         comments(first: 10) {
           pageInfo { hasNextPage endCursor }
-          nodes { id lastEditedAt body author { login __typename } }
+          nodes { id createdAt lastEditedAt body author { login __typename } }
         }
       }
     }
@@ -232,7 +232,7 @@ enum GitHubClient {
                     }
                 ),
                 lastFeedbackAt: lastFeedback(on: node, viewer: viewer),
-                humanThreads: (node.reviewThreads?.nodes ?? []).filter(\.awaitsAgent).count,
+                humanFeedback: Set((node.reviewThreads?.nodes ?? []).compactMap(\.feedbackVersion)),
                 reviewFeedback: Set((node.reviewThreads?.nodes ?? []).flatMap(\.feedbackVersions)),
                 mergeable: node.mergeable,
                 mergeStateStatus: complete ? node.mergeStateStatus : nil,
@@ -564,7 +564,7 @@ enum GitHubClient {
         let review: ReviewState
         let copilot: CopilotReview
         let lastFeedbackAt: Date?
-        let humanThreads: Int
+        let humanFeedback: Set<String>
         let reviewFeedback: Set<String>
         let mergeable: String?
         let mergeStateStatus: String?
@@ -605,7 +605,7 @@ enum GitHubClient {
             item.isCrossRepository = isCrossRepository
             item.mergeStateStatus = mergeStateStatus
             item.mergeOptions = mergeOptions
-            item.humanThreads = humanThreads
+            item.humanFeedback = humanFeedback
             item.reviewFeedback = reviewFeedback
             return item
         }
@@ -663,7 +663,7 @@ enum GitHubClient {
       node(id: $id) { ... on PullRequestReviewThread {
         comments(first: 100, after: $after) {
           pageInfo { hasNextPage endCursor }
-          nodes { id lastEditedAt body author { login __typename } }
+          nodes { id createdAt lastEditedAt body author { login __typename } }
         }
       } }
     }
@@ -1418,6 +1418,7 @@ enum GitHubClient {
                 struct Comments: Decodable {
                     struct Comment: Decodable {
                         let id: String
+                        let createdAt: String
                         let lastEditedAt: String?
                         let author: Author?
                         let body: String?
@@ -1464,10 +1465,16 @@ enum GitHubClient {
                     }
                 }
 
-                var awaitsAgent: Bool {
+                var feedbackVersion: String? {
                     guard isResolved != true, let nodes = comments?.nodes,
-                          nodes.first?.human == true, let last = nodes.last else { return false }
-                    return last.human && (nodes.count == 1 || !last.agentTagged)
+                          let root = nodes.first, root.human, let last = nodes.last else { return nil }
+                    let agentReplied = !last.human || (last.id != root.id && last.agentTagged)
+                    var version = agentReplied ? id : "\(id):\(last.id):\(last.lastEditedAt ?? "")"
+                    for comment in nodes.dropLast() where comment.human && (comment.id == root.id || !comment.agentTagged) {
+                        guard let edit = comment.lastEditedAt, !agentReplied || edit > last.createdAt else { continue }
+                        version += ":\(comment.id):\(edit)"
+                    }
+                    return version == id ? nil : version
                 }
             }
             var pageInfo: PageInfo

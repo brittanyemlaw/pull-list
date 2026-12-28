@@ -271,10 +271,11 @@ struct MacInterfaceTests {
             board.boardColorScheme = scheme
             let prefix = (scheme == .interactionBased ? "interaction-based-" : "") + name
             try await captureWebBoard(board, in: directory, prefix: prefix)
-            try await captureMacBoard(board, in: directory, prefix: prefix + "board")
+            try await captureMacBoard(board, in: directory, name: prefix + "board")
         }
     }
     try captureCodespaceSettings(in: directory)
+
     let pool = CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: "*")),
                              source: .repository("sample/dev"), tests: true, agents: true, reservation: .automatic)
     state.codespaces.save([pool])
@@ -282,7 +283,24 @@ struct MacInterfaceTests {
         [.init(name: "agents", displayName: "Agents", repository: "sample/dev", state: "Available", lastUsedAt: nil),
          .init(name: "tests", displayName: "Tests", repository: "sample/dev", state: "Shutdown", lastUsedAt: nil)]
     }, disk: { _ in 8 * 1024 * 1024 })
-    try await captureMacBoard(state, in: directory, prefix: "board-low")
+    try await captureMacBoard(state, in: directory, name: "board-low")
+
+    let batch = AppState(previewItems: [
+        item(40, "Make offline maps available on the trail", .none, .none, issue: true),
+        item(43, "Filter saved routes by difficulty", .none, .none, issue: true),
+        item(44, "Use metric distances in route summaries", .none, .none, issue: true),
+        item(45, "Add a keyboard shortcut to recenter the map", .none, .none, issue: true),
+    ])
+    batch.workflow.rolloutBatching = true
+    for issue in batch.pullRequests { batch.perform(.batchForRollout, on: issue) }
+    for (number, flags) in [(40, ["offline_maps", "saved_routes"]), (43, ["saved_routes"]), (44, [])] {
+        let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/\(number + 100)", "featureFlags": flags]))
+        batch.annotations.record([report], issue: "sample/atlas#\(number)", account: "preview")
+    }
+    batch.pullRequests.removeLast()
+    await batch.refreshBatch { _ in throw URLError(.timedOut) }?.value
+    try await captureWebBoard(batch, in: directory, rollout: true)
+    try await captureMacBoard(batch, in: directory, name: "rollout", rollout: true)
 }
 
 @MainActor private func tooltipText(in view: NSView) throws -> [String] {
@@ -390,12 +408,13 @@ func agentDiskTooltip() async {
     NSApp.run()
 }
 
-@MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String) async throws {
+@MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false) async throws {
     // Serve the same assets from disk without starting a listener or pairing a device.
     let assets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: assets) }
-    let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false)
+    let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
+                             rollout: state.rolloutRows, showingRollout: rollout)
         .replacingOccurrences(of: "\"/logo.svg\"", with: "\"logo.svg\"")
         .replacingOccurrences(of: "\"/app.js\"", with: "\"app.js\"")
     let page = assets.appendingPathComponent("web.html")
@@ -413,9 +432,12 @@ func agentDiskTooltip() async {
             try await Task.sleep(for: .milliseconds(20))
         }
         try #require(!web.isLoading)
-        let rows = try await web.evaluateJavaScript("document.querySelectorAll('.board > li').length")
-        try #require(rows as? Int == state.pullRequests.count)
-        if let low = state.pullRequests.first(where: { state.annotation(for: $0).priority == .low }) {
+        let rows = try await web.evaluateJavaScript("document.querySelectorAll('.\(rollout ? "rollout" : "board") > li').length")
+        try #require(rows as? Int == (rollout ? 4 : state.pullRequests.count))
+        if rollout {
+            let fits = try await web.evaluateJavaScript("document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2")
+            try #require(fits as? Bool == true)
+        } else if let low = state.pullRequests.first(where: { state.annotation(for: $0).priority == .low }) {
             let opacity = try await web.evaluateJavaScript("""
             (() => {
                 const next = new DOMParser().parseFromString(document.documentElement.outerHTML, 'text/html');
@@ -432,7 +454,8 @@ func agentDiskTooltip() async {
         let image = try await web.takeSnapshot(configuration: nil)
         let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
-        try png.write(to: directory.appendingPathComponent("\(prefix)web-\(width).png"))
+        try png.write(to: directory.appendingPathComponent("\(prefix)\(rollout ? "rollout-" : "")web-\(width).png"))
+        if rollout { continue }
         if state.pullRequests.contains(where: { $0.number == 42 }) {
             let cancelled = try await web.evaluateJavaScript("""
             (() => {
@@ -474,18 +497,19 @@ func agentDiskTooltip() async {
     }
 }
 
-@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, prefix: String) async throws {
+@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false) async throws {
+    let expected = rollout ? 4 : state.pullRequests.count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
-            let frame = NSRect(x: 0, y: 0, width: width, height: height)
+            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 565 : height)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = try #require(NSAppearance(named: appearance))
-            let host = NSHostingView(rootView: ContentView(state: state).background(Color(nsColor: .windowBackgroundColor)))
+            let host = NSHostingView(rootView: ContentView(state: state, showingRollout: rollout).background(Color(nsColor: .windowBackgroundColor)))
             window.contentView = host
             window.setContentSize(frame.size)
 
-            try await waitForRows(state.pullRequests.count, in: host, window: window)
-            try capture(host, in: window, to: directory.appendingPathComponent("\(prefix)-\(size)-\(theme).png"))
+            try await waitForRows(expected, in: host, window: window)
+            try capture(host, in: window, to: directory.appendingPathComponent("\(name)-\(size)-\(theme).png"))
         }
     }
 }
