@@ -2,6 +2,42 @@ import Foundation
 import Testing
 @testable import PullListCore
 
+@MainActor @Test func savedTabsRememberAbsentRepositoriesAcrossPolicyChanges() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(["sample/atlas"], forKey: "hiddenRepositories")
+    let first = item(1, "Map", .success, .none, repo: "Sample/Atlas")
+    let second = item(2, "Trail", .none, .none, repo: "a/routes")
+    let third = item(3, "Lake", .none, .none, repo: "b/lakes")
+    let mac = AppState(previewItems: [first], previewDefaults: defaults)
+    #expect(mac.createTab("  ", copying: nil, includeNew: true) == nil)
+    let fixed = try #require(mac.createTab("Maps", copying: nil, includeNew: false))
+    #expect(mac.boardRows(in: fixed).isEmpty)
+    mac.setRepository(first.repo, visible: true, in: fixed)
+    let growing = try #require(mac.createTab("All", copying: fixed, includeNew: true))
+    mac.pullRequests = [second]
+    #expect(mac.webRows(in: growing).map(\.id) == ["2"])
+    #expect(mac.webRows(in: fixed).isEmpty)
+    mac.pullRequests = []
+    mac.setIncludeNew(true, in: fixed)
+    mac.setIncludeNew(false, in: growing)
+    mac.renameTab(fixed, to: " New maps ")
+
+    let relaunched = AppState(previewItems: [first, second, third], previewDefaults: defaults)
+    #expect(relaunched.boardTab(fixed)?.name == "New maps")
+    #expect(Set(relaunched.webRows(in: fixed).map(\.id)) == ["1", "3"])
+    #expect(Set(relaunched.webRows(in: growing).map(\.id)) == ["1", "2"])
+    #expect(Set(relaunched.boardRows().map(\.id)) == ["2", "3"])
+    relaunched.showAllRepositories(in: growing)
+    relaunched.pullRequests.append(item(4, "Peak", .none, .none, repo: "c/peaks"))
+    #expect(Set(relaunched.boardRows(in: growing).map(\.id)) == ["1", "2", "3"])
+    relaunched.signedIn = false
+    let next = AppState(previewItems: [first], previewDefaults: defaults)
+    #expect(next.boardTabs.isEmpty)
+    #expect(next.boardRows().count == 1)
+}
+
 @MainActor @Test func repositorySelectionSurvivesRefreshAndRelaunchUntilSignOut() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))

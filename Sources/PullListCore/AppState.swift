@@ -10,7 +10,9 @@ struct CodespaceSnapshot: Sendable {
 @MainActor
 @Observable
 public final class AppState {
-    var pullRequests: [WorkItem] = []
+    var pullRequests: [WorkItem] = [] {
+        didSet { rememberRepositories() }
+    }
     var annotations: [String: Annotation] = [:]
     var rolloutAccount: String?
     private(set) var verifiedBatch: Set<String> = []
@@ -21,6 +23,19 @@ public final class AppState {
     private let boardDefaults: UserDefaults?
     private var hiddenRepositories: Set<String> {
         didSet { boardDefaults?.set(hiddenRepositories.sorted(), forKey: "hiddenRepositories") }
+    }
+    private var knownRepositories: Set<String> = [] {
+        didSet { boardDefaults?.set(knownRepositories.sorted(), forKey: "knownRepositories") }
+    }
+    private(set) var boardTabs: [BoardTab] = [] {
+        didSet {
+            guard let boardDefaults else { return }
+            do {
+                boardDefaults.set(try JSONEncoder().encode(boardTabs), forKey: "boardTabs")
+            } catch {
+                errorMessage = "Couldn't save board tabs: \(error.localizedDescription)"
+            }
+        }
     }
     var sortMode: SortMode = .custom {
         didSet { UserDefaults.standard.set(sortMode.rawValue, forKey: "sortMode") }
@@ -60,7 +75,11 @@ public final class AppState {
     private var refreshAfterMerge = false
     var signedIn: Bool {
         didSet {
-            if !signedIn { showAllRepositories() }
+            if !signedIn {
+                showAllRepositories()
+                boardTabs = []
+                knownRepositories = []
+            }
             isLoading = false
             cancelBatchCheck()
             verifiedBatch.removeAll()
@@ -118,7 +137,16 @@ public final class AppState {
         let defaults = previewItems == nil ? UserDefaults.standard : previewDefaults
         boardDefaults = defaults
         if let defaults { boardColorScheme = .load(from: defaults) }
-        hiddenRepositories = Set(defaults?.stringArray(forKey: "hiddenRepositories") ?? [])
+        let hidden = Set((defaults?.stringArray(forKey: "hiddenRepositories") ?? []).map { $0.lowercased() })
+        hiddenRepositories = hidden
+        knownRepositories = Set(defaults?.stringArray(forKey: "knownRepositories") ?? []).union(hidden)
+        if let data = defaults?.data(forKey: "boardTabs") {
+            do {
+                boardTabs = try JSONDecoder().decode([BoardTab].self, from: data)
+            } catch {
+                errorMessage = "Couldn't load board tabs: \(error.localizedDescription)"
+            }
+        }
 
         if let previewItems {
             rolloutAccount = "preview"
@@ -126,6 +154,7 @@ public final class AppState {
             workflow = WorkflowPreferences()
             codespaces = CodespacePools(defaults: previewDefaults ?? .standard, loadSaved: false)
             pullRequests = previewItems
+            rememberRepositories()
             return
         }
 
@@ -232,29 +261,86 @@ public final class AppState {
         UserDefaults.standard.set(recentEmoji, forKey: "recentEmoji")
     }
 
-    var boardRepositories: [BoardRepository] {
+    private func rememberRepositories() {
+        guard signedIn else { return }
+        let added = Set(pullRequests.map { $0.repo.lowercased() }).subtracting(knownRepositories)
+        guard !added.isEmpty else { return }
+        for index in boardTabs.indices where boardTabs[index].includeNew {
+            boardTabs[index].visible.formUnion(added)
+        }
+        knownRepositories.formUnion(added)
+    }
+
+    func boardTab(_ id: UUID?) -> BoardTab? {
+        boardTabs.first { $0.id == id }
+    }
+
+    func createTab(_ name: String, copying source: UUID?, includeNew: Bool) -> UUID? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard signedIn, !name.isEmpty, source == nil || boardTab(source) != nil else { return nil }
+        let visible = boardTab(source)?.visible ?? knownRepositories.subtracting(hiddenRepositories)
+        let id = UUID()
+        boardTabs.append(BoardTab(id: id, name: name, includeNew: includeNew, visible: visible))
+        return id
+    }
+
+    @discardableResult
+    func renameTab(_ id: UUID, to name: String) -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let index = boardTabs.firstIndex(where: { $0.id == id }) else { return false }
+        boardTabs[index].name = name
+        return true
+    }
+
+    func removeTab(_ id: UUID) {
+        boardTabs.removeAll { $0.id == id }
+    }
+
+    @discardableResult
+    func setIncludeNew(_ include: Bool, in id: UUID) -> Bool {
+        guard let index = boardTabs.firstIndex(where: { $0.id == id }) else { return false }
+        boardTabs[index].includeNew = include
+        return true
+    }
+
+    var boardRepositories: [BoardRepository] { repositories(in: nil) }
+
+    func repositories(in id: UUID?) -> [BoardRepository] {
+        let tab = boardTab(id)
         var seen = Set<String>()
         return pullRequests.compactMap { item -> BoardRepository? in
             let key = item.repo.lowercased()
             guard seen.insert(key).inserted else { return nil }
-            return BoardRepository(name: item.repo, visible: !hiddenRepositories.contains(key))
+            return BoardRepository(name: item.repo, visible: tab?.visible.contains(key) ?? !hiddenRepositories.contains(key))
         }.sorted { $0.name.caseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     @discardableResult
-    func setRepository(_ name: String, visible: Bool) -> Bool {
+    func setRepository(_ name: String, visible: Bool, in id: UUID? = nil) -> Bool {
         let key = name.lowercased()
         guard pullRequests.contains(where: { $0.repo.lowercased() == key }) else { return false }
-        if visible { hiddenRepositories.remove(key) } else { hiddenRepositories.insert(key) }
+        if let id {
+            guard let index = boardTabs.firstIndex(where: { $0.id == id }) else { return false }
+            if visible { boardTabs[index].visible.insert(key) } else { boardTabs[index].visible.remove(key) }
+        } else if visible { hiddenRepositories.remove(key) } else { hiddenRepositories.insert(key) }
         return true
     }
 
-    func showAllRepositories() {
-        hiddenRepositories.removeAll()
+    func showAllRepositories(in id: UUID? = nil) {
+        if let id {
+            guard let index = boardTabs.firstIndex(where: { $0.id == id }) else { return }
+            boardTabs[index].visible = knownRepositories
+        } else {
+            hiddenRepositories.removeAll()
+        }
     }
 
-    func boardRows(collapsed: Set<String> = [], search: String = "") -> [BoardRow] {
-        let visible = sorted.filter { !hiddenRepositories.contains($0.repo.lowercased()) }
+    func boardRows(collapsed: Set<String> = [], search: String = "", in id: UUID? = nil) -> [BoardRow] {
+        let tab = boardTab(id)
+        let visible = sorted.filter {
+            let key = $0.repo.lowercased()
+            return tab?.visible.contains(key) ?? !hiddenRepositories.contains(key)
+        }
         return BoardRow.rows(visible, collapsed: collapsed, search: search, annotations: annotations)
     }
 
@@ -2145,18 +2231,19 @@ public final class AppState {
         }
     }
 
-    func webRows() -> [BoardEntry<WebRow>] {
-        boardRows().map { $0.map(webRow) }
+    func webRows(in id: UUID? = nil) -> [BoardEntry<WebRow>] {
+        boardRows(in: id).map { $0.map(webRow) }
     }
 
-    func filterFromWeb(_ fields: [String: String]) -> Bool {
+    func filterFromWeb(_ fields: [String: String], in id: UUID? = nil) -> Bool {
+        guard id == nil || boardTab(id) != nil else { return false }
         if fields == ["show": "all"] {
-            showAllRepositories()
+            showAllRepositories(in: id)
             return true
         }
         guard fields.count == 2, let repo = fields["repo"], let visible = fields["visible"],
               visible == "0" || visible == "1" else { return false }
-        return setRepository(repo, visible: visible == "1")
+        return setRepository(repo, visible: visible == "1", in: id)
     }
 
     func webRow(_ pr: WorkItem) -> WebRow {
