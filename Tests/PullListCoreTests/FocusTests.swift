@@ -4,8 +4,8 @@ import Testing
 
 @MainActor
 struct FocusTests {
-    private func item(_ number: Int, repo: String = "team/api", parent: String? = nil, issue: Bool = true) -> WorkItem {
-        WorkItem(id: String(number), kind: issue ? .issue : .pullRequest, number: number, title: "Task \(number)",
+    private func item(_ number: Int, repo: String = "team/api", parent: String? = nil, issue: Bool = true, title: String? = nil) -> WorkItem {
+        WorkItem(id: String(number), kind: issue ? .issue : .pullRequest, number: number, title: title ?? "Task \(number)",
                  repo: repo, url: "https://example.org/\(number)", isDraft: !issue, updatedAt: Date(timeIntervalSince1970: 100),
                  checks: .none, review: .none, copilot: .absent, lastFeedbackAt: nil, mergeable: nil, lanes: [:],
                  queueState: nil, queuePosition: nil, headOid: nil, checksDeferred: false, headCommittedAt: nil,
@@ -23,7 +23,8 @@ struct FocusTests {
     }
 
     @Test func oversizedBoardReachesCLIThroughStdin() throws {
-        let state = AppState(previewItems: (1...1200).map { item($0) })
+        let title = String(repeating: "Long issue title ", count: 15)
+        let state = AppState(previewItems: (1...800).map { item($0, title: title) })
         let scope = try #require(RepositoryScope(rawValue: "team"))
         let prompt = try FocusRequest(state: state, scope: scope).prompt()
         #expect(prompt.utf8.count > 262_144)
