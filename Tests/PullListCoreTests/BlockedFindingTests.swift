@@ -17,7 +17,7 @@ struct BlockedFindingTests {
                  review: .none, copilot: .absent, lastFeedbackAt: nil, mergeable: nil, lanes: [:],
                  queueState: nil, queuePosition: nil, headOid: head, checksDeferred: false,
                  headCommittedAt: nil, copilotReviewedAt: nil, relations: [], baseRef: "main",
-                 headRef: "feature", isCrossRepository: false, humanThreads: 1, reviewFeedback: ["first"])
+                 headRef: "feature", isCrossRepository: false, humanFeedback: ["first"], reviewFeedback: ["first"])
     }
 
     @Test(arguments: [AgentKind.autofix, .fixhelp])
