@@ -1,5 +1,10 @@
 import SwiftUI
 
+struct BoardRepository: Sendable {
+    let name: String
+    let visible: Bool
+}
+
 struct BoardEntry<Item: Sendable>: Identifiable, Sendable {
     enum Content: Sendable {
         case item(Item, childCount: Int)

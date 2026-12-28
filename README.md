@@ -23,6 +23,10 @@ The board works without Copilot, Codespaces, the GitHub CLI, or local clones of 
 
 ## Read the board
 
+Use the filter beside Sort on the Mac or **Repos** on the web to choose which repositories you see. The Mac saves your selection and shares it with paired devices. Other browsers catch up on reload or within two minutes. New repositories start visible. **Show All** or signing out clears the filter.
+
+**Hiding a repository doesn’t pause Auto.** Pull List still refreshes hidden work and runs eligible steps.
+
 Number badges are lightly tinted blue for issues and purple for PRs. Click a title to open it on GitHub. Right-click a row for actions specific to that PR or issue.
 
 Click **+** in the Mac app to create an issue in any GitHub.com repository where you can file issues. Type `owner/repo` or pick a repository from **Suggestions**. The dropdown lists up to ten repositories with the most PRs, issues, and sub-issues on your board, even when you filter it. Ties are alphabetical.
