@@ -30,20 +30,7 @@ struct NewIssueSheet: View {
                 }
             } else {
                 Text("New Issue").font(.title2.weight(.semibold))
-                HStack {
-                    TextField("Repository (owner/repo)", text: $repository)
-                    let suggestions = state.issueRepositorySuggestions
-                    if !suggestions.isEmpty {
-                        Menu("Suggestions") {
-                            ForEach(suggestions, id: \.self) { repo in
-                                Button(repo) { repository = repo }
-                            }
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                        .help("Repositories with the most work on your board")
-                    }
-                }
+                RepositoryField(repository: $repository, suggestions: state.issueRepositorySuggestions)
                 TextField("Title", text: $title)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Description (optional)").foregroundStyle(.secondary)
@@ -88,6 +75,57 @@ struct NewIssueSheet: View {
             errorMessage = "Sign in to GitHub again to create an issue."
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct RepositoryField: NSViewRepresentable {
+    @Binding var repository: String
+    let suggestions: [String]
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(repository: $repository)
+    }
+
+    func makeNSView(context: Context) -> NSComboBox {
+        let field = NSComboBox()
+        field.placeholderString = "Repository (owner/repo)"
+        field.setAccessibilityLabel("Repository")
+        field.isEditable = true
+        field.completes = true
+        field.delegate = context.coordinator
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateNSView(_ field: NSComboBox, context: Context) {
+        field.isEnabled = context.environment.isEnabled
+        if field.objectValues as? [String] != suggestions {
+            field.removeAllItems()
+            field.addItems(withObjectValues: suggestions)
+        }
+        if field.stringValue != repository {
+            field.stringValue = repository
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject, NSComboBoxDelegate {
+        let repository: Binding<String>
+
+        init(repository: Binding<String>) {
+            self.repository = repository
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSComboBox else { return }
+            repository.wrappedValue = field.stringValue
+        }
+
+        func comboBoxSelectionDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSComboBox, field.indexOfSelectedItem >= 0,
+                  let selection = field.objectValueOfSelectedItem as? String else { return }
+            repository.wrappedValue = selection
         }
     }
 }

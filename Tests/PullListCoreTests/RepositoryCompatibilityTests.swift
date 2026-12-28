@@ -67,28 +67,32 @@ func checkNewIssueSheet(state: AppState, repository: String, search: String? = n
     try await waitForLayout { controls(NSTableView.self, in: board).first?.numberOfRows == 1 }
 
     window.contentView = host
-    try await waitForLayout { !controls(NSPopUpButton.self, in: host).isEmpty }
-    let popup = try #require(controls(NSPopUpButton.self, in: host).first)
-    // SwiftUI populates the menu on click. End tracking without waiting for user input.
-    RunLoop.main.add(Timer(timeInterval: 0.2, repeats: false) { _ in
-        MainActor.assumeIsolated { popup.menu?.cancelTracking() }
-    }, forMode: .common)
-    popup.performClick(nil)
-    let menu = try #require(popup.menu)
-    let index = try #require(menu.items.firstIndex { $0.title == repository })
-    menu.performActionForItem(at: index)
-
-    let field = try #require(controls(NSTextField.self, in: host).first {
-        $0.placeholderString == "Repository (owner/repo)"
-    })
+    try await waitForLayout { !controls(NSComboBox.self, in: host).isEmpty }
+    let field = try #require(controls(NSComboBox.self, in: host).first)
+    let cell = try #require(field.cell as? NSComboBoxCell)
+    #expect(field.completes)
+    #expect(cell.completedString(String(repository.dropLast())) == repository)
+    try replaceText(in: field, with: "other", window: window)
+    #expect(field.objectValues as? [String] == state.issueRepositorySuggestions)
+    field.selectItem(withObjectValue: repository)
     try await waitForLayout { field.stringValue == repository }
     #expect(controls(NSTableView.self, in: board).first?.numberOfRows == 1)
-    try replaceText(in: field, with: "other/unlisted", window: window)
+
+    try #require(window.makeFirstResponder(field))
+    let editor = try #require(field.currentEditor() as? NSTextView)
+    editor.selectAll(nil)
+    editor.insertText("other/unlisted", replacementRange: editor.selectedRange())
+    let selection = NSRange(location: 6, length: 8)
+    editor.setSelectedRange(selection)
 
     state.pullRequests = []
-    try await waitForLayout { controls(NSPopUpButton.self, in: host).isEmpty }
-    #expect(field.isDescendant(of: host))
-    #expect(field.stringValue == "other/unlisted")
+    try await waitForLayout { field.numberOfItems == 0 }
+    #expect(field.currentEditor() === editor)
+    #expect(editor.string == "other/unlisted")
+    #expect(editor.selectedRange() == selection)
+    editor.insertText("manual", replacementRange: editor.selectedRange())
+    window.makeFirstResponder(nil)
+    #expect(field.stringValue == "other/manual")
 }
 
 @MainActor
