@@ -839,6 +839,7 @@ enum WebPages {
           document.body.append(layer);
           link.focus({ preventScroll: true });
           layer.showModal();
+          layer.querySelector('.back').focus({ preventScroll: true });
           layer.getBoundingClientRect();
           layer.style.transition = 'transform .22s ease-out';
           layer.style.transform = '';
@@ -882,7 +883,7 @@ enum WebPages {
         });
 
         const busy = () => document.hidden || opening || start !== null ||
-          document.querySelector('dialog[open], .repos[open], :focus-visible');
+          document.activeElement !== document.body || document.querySelector('dialog[open], .repos[open]');
         setInterval(async () => {
           if (busy()) return;
           const board = document.querySelector('main');
