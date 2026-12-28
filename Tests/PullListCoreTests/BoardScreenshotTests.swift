@@ -180,7 +180,6 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     try #require(table(in: host)?.numberOfRows == count)
 }
 
-// Menu tracking runs a nested event loop and must not overlap WebKit snapshots.
 @Suite(.serialized) @MainActor
 struct MacInterfaceTests {
     @Test(arguments: [610, 800, 1180])
@@ -271,6 +270,7 @@ struct MacInterfaceTests {
             board.boardColorScheme = scheme
             let prefix = (scheme == .interactionBased ? "interaction-based-" : "") + name
             try await captureWebBoard(board, in: directory, prefix: prefix)
+            try await captureWebBoard(board, in: directory, prefix: prefix + "dark-", appearance: .darkAqua)
             try await captureMacBoard(board, in: directory, name: prefix + "board")
         }
     }
@@ -408,7 +408,8 @@ func agentDiskTooltip() async {
     NSApp.run()
 }
 
-@MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false) async throws {
+@MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
+                                        appearance: NSAppearance.Name = .aqua) async throws {
     // Serve the same assets from disk without starting a listener or pairing a device.
     let assets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
@@ -425,13 +426,15 @@ func agentDiskTooltip() async {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: configuration)
-        web.appearance = NSAppearance(named: .aqua)
+        web.appearance = try #require(NSAppearance(named: appearance))
         _ = try #require(web.loadFileURL(page, allowingReadAccessTo: assets))
         for _ in 0..<250 {
             if !web.isLoading { break }
             try await Task.sleep(for: .milliseconds(20))
         }
         try #require(!web.isLoading)
+        let dark = try await web.evaluateJavaScript("matchMedia('(prefers-color-scheme: dark)').matches")
+        #expect(dark as? Bool == (appearance == .darkAqua))
         let rows = try await web.evaluateJavaScript("document.querySelectorAll('.\(rollout ? "rollout" : "board") > li').length")
         try #require(rows as? Int == (rollout ? 4 : state.pullRequests.count))
         if rollout {
