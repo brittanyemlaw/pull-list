@@ -375,7 +375,8 @@ struct MacInterfaceTests {
     release(response(''));
     await updating;
     const layer = document.querySelector('.layer:modal');
-    if (!layer || layer.offsetWidth !== 740 || layer.getBoundingClientRect().right !== innerWidth ||
+    // Offscreen WebKit can pause the slide-in transform. Check the final layout box.
+    if (!layer || layer.offsetWidth !== 740 || layer.offsetLeft + layer.offsetWidth !== innerWidth ||
         getComputedStyle(document.documentElement).overflowY !== 'hidden') return 'desktop panel';
     link.focus();
     if (document.activeElement !== layer.querySelector('.back')) return 'modal focus';
