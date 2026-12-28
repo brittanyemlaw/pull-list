@@ -160,12 +160,13 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     let rows = BoardRow.rows(state.sorted, annotations: state.annotations)
     let row = try #require(rows.firstIndex { $0.id == items[41].id })
     try #require(rows[row + 1].id == heading)
-    let headingHeight = list.rect(ofRow: row + 1).height
     let deepClip = list.rect(ofRow: row).height - 2
-    try #require(deepClip > headingHeight)
     scroll(to: row, clipped: deepClip)
     try await check(items[41].id, "deeply clipped item", expectedClip: deepClip)
-    print("Board before deletion", width, list.visibleRect, list.rect(ofRow: row), list.rect(ofRow: row + 1))
+    // AppKit estimates row heights until the heading scrolls into view.
+    try #require(list.rows(in: list.visibleRect).contains(row + 1))
+    let headingHeight = list.rect(ofRow: row + 1).height
+    try #require(deepClip > headingHeight)
     state.pullRequests.removeAll { $0.id == items[41].id }
     try await check(heading, "shorter replacement heading", expectedClip: headingHeight - 1)
 }
