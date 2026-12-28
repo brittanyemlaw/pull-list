@@ -437,6 +437,31 @@ enum ItemKind: String, Codable, Hashable {
     case issue
 }
 
+struct FixWork: Codable, Hashable, Sendable {
+    let failures: Set<String>
+    let failing: Bool
+    let feedback: Set<String>
+    let lastFeedbackAt: Date?
+    let copilotFindings: Bool
+
+    init(_ pr: WorkItem) {
+        failures = pr.failingChecks ?? []
+        failing = pr.checks == .failure || pr.checks == .error
+        feedback = pr.reviewFeedback ?? []
+        lastFeedbackAt = pr.lastFeedbackAt
+        copilotFindings = pr.copilot.verdict?.wantsAction == true
+    }
+
+    func matches(_ pr: WorkItem) -> Bool {
+        let current = FixWork(pr)
+        guard current.feedback.isSubset(of: feedback),
+              (current.lastFeedbackAt ?? .distantPast) <= (lastFeedbackAt ?? .distantPast),
+              !current.copilotFindings || copilotFindings else { return false }
+        if current.failing { return failing && current.failures == failures }
+        return !failing || pr.checksDeferred || pr.checks == .pending || pr.checks == .expected || pr.checks == .unknown
+    }
+}
+
 public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     let kind: ItemKind
@@ -469,8 +494,11 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
     var headRef: String? = nil
     var isCrossRepository: Bool? = nil
     var mergeStateStatus: String? = nil
+    var mergeOptions: [MergeAction]? = nil
     var pendingWorkflowRuns: [Int]? = nil
     var humanThreads: Int? = nil
+    var reviewFeedback: Set<String>? = nil
+    var failingChecks: Set<String>? = nil
 
     public var isIssue: Bool { kind == .issue }
 
@@ -532,6 +560,37 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
     }
 
     var inMergeQueue: Bool { queueState?.isEmpty == false }
+
+    var mergeOffer: MergeOffer? {
+        guard readyToShip, !inMergeQueue, !id.isEmpty, !repo.isEmpty,
+              ["CLEAN", "HAS_HOOKS", "UNSTABLE"].contains(mergeStateStatus ?? ""),
+              let headOid, !headOid.isEmpty, let baseRef, !baseRef.isEmpty,
+              let mergeOptions, !mergeOptions.isEmpty else { return nil }
+        return MergeOffer(id: id, key: key, head: headOid, base: baseRef, actions: mergeOptions)
+    }
+}
+
+enum MergeAction: String, Codable, Sendable {
+    case queue = "QUEUE", merge = "MERGE", squash = "SQUASH", rebase = "REBASE"
+
+    var label: String {
+        switch self {
+        case .queue: "Add to merge queue"
+        case .merge: "Merge now (merge commit)"
+        case .squash: "Merge now (squash)"
+        case .rebase: "Merge now (rebase)"
+        }
+    }
+}
+
+struct MergeOffer: Equatable, Sendable {
+    let id: String
+    let key: String
+    let head: String
+    let base: String
+    let actions: [MergeAction]
+
+    var prompt: String { "Merge \(key) into \(base)?" }
 }
 public struct Annotation: Codable, Sendable {
     enum CodingKeys: String, CodingKey, CaseIterable {

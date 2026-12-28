@@ -197,6 +197,7 @@ extension WebPages {
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="Canvas"><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>#\(row.number) · Pull List</title>\(style)</head><body>
         <header><a class="back" href="/">‹ Pull List</a><a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></header>
         <main class="item page"\(polling ? " data-poll" : "")><div class="top"><span class="emoji">\(escape(row.emoji))</span><h2>#\(row.number) \(escape(row.title))</h2></div>
+        \(pillStyle)
         <div class="meta">\(escape(row.repo))</div>
         <div class="pillcell">\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>
         \(sections)</main><script src="/app.js"></script></body></html>
@@ -239,6 +240,8 @@ extension WebPages {
             var controls = ""
             let id = issue.id
             switch issue.status {
+            case .blocked:
+                break
             case .proposal:
                 controls = "<div class=\"choices\">\(choice("d_\(id)", "accept", "Accept"))\(choice("d_\(id)", "reject", "Reject"))\(choice("d_\(id)", "explain", "Explain Simpler"))</div><textarea name=\"t_\(id)\" placeholder=\"If rejecting, what should happen instead?\"></textarea>"
             case .humanInput:

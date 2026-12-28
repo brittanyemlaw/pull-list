@@ -84,14 +84,22 @@ enum GitHubClient {
         nodes { ...prFields }
       }
     }
+    """ + pullFragment
+
+    private static let pullFragment = """
     fragment prFields on PullRequest {
       id
+      state
       number
       title
       url
       isDraft
       updatedAt
-      repository { nameWithOwner }
+      repository {
+        nameWithOwner viewerPermission viewerDefaultMergeMethod
+        mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+      }
+      isMergeQueueEnabled
       reviewDecision
       mergeable
       mergeStateStatus
@@ -101,13 +109,17 @@ enum GitHubClient {
       mergeQueueEntry { state position }
       baseRef {
         name
-        branchProtectionRule { requiresApprovingReviews requiresStatusChecks requiredStatusCheckContexts }
-        refUpdateRule { requiredApprovingReviewCount requiresCodeOwnerReviews requiredStatusCheckContexts }
+        branchProtectionRule { requiresApprovingReviews requiresStatusChecks requiredStatusCheckContexts requiresLinearHistory }
+        refUpdateRule { requiredApprovingReviewCount requiresCodeOwnerReviews requiredStatusCheckContexts requiresLinearHistory }
+        rules(first: 100) {
+          pageInfo { hasNextPage }
+          nodes { type parameters { ... on PullRequestParameters { allowedMergeMethods } } }
+        }
       }
       reviewRequests(first: 25) {
         nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } } }
       }
-      reviewThreads(first: 50) { nodes { isResolved comments(first: 1) { totalCount nodes { author { login __typename } } } latest: comments(last: 1) { nodes { body author { login __typename } } } } }
+      reviewThreads(first: 50) { ...reviewThreadPage }
       reviews(last: 25) {
         nodes { state submittedAt body author { login __typename } }
       }
@@ -135,6 +147,27 @@ enum GitHubClient {
           } } }
       }
     }
+    """ + reviewThreadFragment
+
+    private static let reviewThreadsQuery = """
+    query($id: ID!, $after: String!) {
+      node(id: $id) { ... on PullRequest {
+        reviewThreads(first: 50, after: $after) { ...reviewThreadPage }
+      } }
+    }
+    """ + reviewThreadFragment
+
+    private static let reviewThreadFragment = """
+    fragment reviewThreadPage on PullRequestReviewThreadConnection {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id isResolved
+        comments(first: 10) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id lastEditedAt body author { login __typename } }
+        }
+      }
+    }
     """
 
     struct Fetched {
@@ -142,6 +175,168 @@ enum GitHubClient {
         let items: [WorkItem]
         let details: [String: IssueDetail]
         let warnings: [String]
+    }
+
+    private static func absorb(_ nodes: [Response.Node?], as relation: Relation, viewer: String?, lanes: [LaneSpec],
+                               into byID: inout [String: Partial], completeAt: (Int) -> Bool) {
+        for (index, result) in nodes.enumerated() {
+            guard let node = result else { continue }
+            guard let id = node.id, let number = node.number else { continue }
+            if byID[id] != nil {
+                byID[id]?.relations.insert(relation)
+                continue
+            }
+            let rollup = node.commits?.nodes.first?.commit.statusCheckRollup
+            let contextNodes = (rollup?.head?.nodes ?? []) + (rollup?.tail?.nodes ?? [])
+            let contexts = contextNodes.compactMap { raw -> CheckContext? in
+                guard let name = raw.name ?? raw.context else { return nil }
+                return CheckContext(
+                    name: name,
+                    status: raw.status,
+                    conclusion: raw.conclusion ?? raw.state,
+                    url: nil
+                )
+            }
+            let complete = completeAt(index)
+            let statusContexts = (node.commits?.nodes.first?.commit.status?.contexts ?? [])
+                .compactMap { raw -> CheckContext? in
+                    guard let name = raw.context else { return nil }
+                    return CheckContext(name: name, status: nil, conclusion: raw.state, url: raw.targetUrl)
+                }
+            var seenNames = Set<String>()
+            let allContexts = (statusContexts + contexts).filter { seenNames.insert($0.name).inserted }
+            var laneResults: [String: LaneResult] = [:]
+            for spec in lanes {
+                laneResults[spec.id] = ChecksSummary.lane(spec, allContexts)
+            }
+            let reviews = (node.reviews?.nodes ?? []).reversed().map {
+                (login: $0.author?.login, state: $0.state, body: $0.body)
+            }
+            let pending = (node.reviewRequests?.nodes ?? []).map { $0.requestedReviewer?.login }
+            let repo = node.repository?.nameWithOwner ?? ""
+
+            byID[id] = Partial(
+                id: id,
+                number: number,
+                title: node.title ?? "",
+                repo: repo,
+                url: node.url ?? "",
+                isDraft: node.isDraft ?? true,
+                updatedAt: node.updatedAt ?? .distantPast,
+                review: node.reviewState(complete: complete),
+                copilot: CopilotReview.classify(
+                    submittedReviews: reviews,
+                    pendingReviewers: pending,
+                    threads: (node.reviewThreads?.nodes ?? []).map {
+                        (login: $0.comments?.nodes.first?.author?.login, resolved: $0.isResolved ?? false)
+                    }
+                ),
+                lastFeedbackAt: lastFeedback(on: node, viewer: viewer),
+                humanThreads: (node.reviewThreads?.nodes ?? []).filter(\.awaitsAgent).count,
+                reviewFeedback: Set((node.reviewThreads?.nodes ?? []).flatMap(\.feedbackVersions)),
+                mergeable: node.mergeable,
+                mergeStateStatus: complete ? node.mergeStateStatus : nil,
+                mergeOptions: complete ? node.mergeOptions : nil,
+                lanes: laneResults,
+                queueState: node.mergeQueueEntry?.state,
+                queuePosition: node.mergeQueueEntry?.position,
+                githubCheckState: rollup?.state,
+                contextsTruncated: !complete || !node.hasCompleteChecks,
+                headOid: node.headRefOid,
+                headCommittedAt: lastCodeChange(on: node),
+                copilotReviewedAt: (node.reviews?.nodes ?? [])
+                    .filter { CopilotReview.isCopilot($0.author?.login) }
+                    .compactMap(\.submittedAt).max(),
+                contexts: allContexts,
+                required: node.baseRef?.requiredChecks ?? [],
+                branch: node.baseRef?.name,
+                headRef: node.headRefName,
+                isCrossRepository: node.isCrossRepository,
+                relations: [relation]
+            )
+        }
+    }
+
+    static func mergeOffer(id: String, lanes: [LaneSpec]) async throws -> MergeOffer? {
+        struct Result: Decodable {
+            struct Payload: Decodable { let node: Response.Node? }
+            let data: Payload
+        }
+        let result = try await API.graphql("query($id: ID!) { node(id: $id) { ...prFields } }" + pullFragment,
+                                           variables: ["id": id])
+        if let error = result.warnings.first { throw GitHubError(message: error) }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard var node = try decoder.decode(Result.self, from: result.data).data.node,
+              node.id == id, node.mergeOptions != nil else { return nil }
+        let warnings = try await node.loadReviewThreads(request: API.graphql)
+        if let error = warnings.first { throw GitHubError(message: error) }
+        var pulls: [String: Partial] = [:]
+        absorb([node], as: .authored, viewer: nil, lanes: lanes, into: &pulls) { _ in true }
+        return await resolve(pulls, lanes: lanes, parents: [:]).first?.mergeOffer
+    }
+
+    static func mergeRecorded(_ offer: MergeOffer, action: MergeAction) async throws -> Bool {
+        struct Result: Decodable {
+            struct Pull: Decodable {
+                let merged: Bool
+                let isInMergeQueue: Bool
+                let headRefOid: String
+                let baseRefName: String
+            }
+            struct Payload: Decodable { let node: Pull? }
+            let data: Payload
+        }
+        let reply = try await API.graphql("""
+        query($id: ID!) {
+          node(id: $id) { ... on PullRequest { merged isInMergeQueue headRefOid baseRefName } }
+        }
+        """, variables: ["id": offer.id])
+        if let error = reply.warnings.first { throw GitHubError(message: error) }
+        guard let pr = try JSONDecoder().decode(Result.self, from: reply.data).data.node,
+              pr.headRefOid == offer.head, pr.baseRefName == offer.base else { return false }
+        return pr.merged || (action == .queue && pr.isInMergeQueue)
+    }
+
+    static func submitMerge(_ offer: MergeOffer, action: MergeAction,
+                            send: (String, [String: String]) async throws -> Data = {
+                                try await API.rest("POST", "graphql", json: ["query": $0, "variables": ["input": $1]])
+                            }) async throws {
+        guard offer.actions.contains(action) else { throw GitHubError(message: "Merge method no longer available.") }
+        var input = ["pullRequestId": offer.id, "expectedHeadOid": offer.head]
+        let mutation: String
+        if action == .queue {
+            mutation = """
+            mutation($input: EnqueuePullRequestInput!) {
+              result: enqueuePullRequest(input: $input) { mergeQueueEntry { id pullRequest { id } } }
+            }
+            """
+        } else {
+            input["mergeMethod"] = action.rawValue
+            mutation = """
+            mutation($input: MergePullRequestInput!) {
+              result: mergePullRequest(input: $input) { pullRequest { id merged } }
+            }
+            """
+        }
+        struct Reply: Decodable {
+            struct Failure: Decodable { let message: String }
+            struct Pull: Decodable { let id: String; let merged: Bool? }
+            struct Entry: Decodable { let id: String; let pullRequest: Pull }
+            struct Result: Decodable { let mergeQueueEntry: Entry?; let pullRequest: Pull? }
+            struct Payload: Decodable { let result: Result? }
+            let errors: [Failure]?
+            let data: Payload?
+        }
+        // Writes must not use the empty-response retry in API.graphql.
+        let data = try await send(mutation, input)
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
+        if let error = reply.errors?.first { throw GitHubError(message: error.message) }
+        let result = reply.data?.result
+        if action == .queue {
+            if let entry = result?.mergeQueueEntry, !entry.id.isEmpty, entry.pullRequest.id == offer.id { return }
+        } else if let pull = result?.pullRequest, pull.id == offer.id, pull.merged == true { return }
+        throw GitHubError(message: "GitHub didn't confirm the merge request.")
     }
 
     typealias SearchRequest = (String, [String: Any]) async throws -> (data: Data, warnings: [String])
@@ -164,90 +359,11 @@ enum GitHubClient {
         let issueResponse = try await issueTask
 
         let viewer = authored.pages.first?.data.viewer?.login ?? issueResponse.pages.first?.data.viewer?.login
+        let pages = authored.pages.map { ($0, Relation.authored) } + assigned.pages.map { ($0, Relation.assigned) }
         var byID: [String: Partial] = [:]
-
-        func absorb(_ response: Response, as relation: Relation) {
-            for (index, result) in response.data.results.nodes.enumerated() {
-                guard let node = result else { continue }
-                guard let id = node.id, let number = node.number else { continue }
-                if byID[id] != nil {
-                    byID[id]?.relations.insert(relation)
-                    continue
-                }
-                let rollup = node.commits?.nodes.first?.commit.statusCheckRollup
-                let contextNodes = (rollup?.head?.nodes ?? []) + (rollup?.tail?.nodes ?? [])
-                let contexts = contextNodes.compactMap { raw -> CheckContext? in
-                    guard let name = raw.name ?? raw.context else { return nil }
-                    return CheckContext(
-                        name: name,
-                        status: raw.status,
-                        conclusion: raw.conclusion ?? raw.state,
-                        url: nil
-                    )
-                }
-                let complete = response.isComplete(at: index)
-                let statusContexts = (node.commits?.nodes.first?.commit.status?.contexts ?? [])
-                    .compactMap { raw -> CheckContext? in
-                        guard let name = raw.context else { return nil }
-                        return CheckContext(name: name, status: nil, conclusion: raw.state, url: raw.targetUrl)
-                    }
-                var seenNames = Set<String>()
-                let allContexts = (statusContexts + contexts).filter { seenNames.insert($0.name).inserted }
-                var laneResults: [String: LaneResult] = [:]
-                for spec in lanes {
-                    laneResults[spec.id] = ChecksSummary.lane(spec, allContexts)
-                }
-                let reviews = (node.reviews?.nodes ?? []).reversed().map {
-                    (login: $0.author?.login, state: $0.state, body: $0.body)
-                }
-                let pending = (node.reviewRequests?.nodes ?? []).map { $0.requestedReviewer?.login }
-                let repo = node.repository?.nameWithOwner ?? ""
-
-                byID[id] = Partial(
-                    id: id,
-                    number: number,
-                    title: node.title ?? "",
-                    repo: repo,
-                    url: node.url ?? "",
-                    isDraft: node.isDraft ?? true,
-                    updatedAt: node.updatedAt ?? .distantPast,
-                    review: node.reviewState(complete: complete),
-                    copilot: CopilotReview.classify(
-                        submittedReviews: reviews,
-                        pendingReviewers: pending,
-                        threads: (node.reviewThreads?.nodes ?? []).map {
-                            (login: $0.comments?.nodes.first?.author?.login, resolved: $0.isResolved ?? false)
-                        }
-                    ),
-                    lastFeedbackAt: lastFeedback(on: node, viewer: viewer),
-                    humanThreads: (node.reviewThreads?.nodes ?? []).filter(\.awaitsAgent).count,
-                    mergeable: node.mergeable,
-                    mergeStateStatus: complete ? node.mergeStateStatus : nil,
-                    lanes: laneResults,
-                    queueState: node.mergeQueueEntry?.state,
-                    queuePosition: node.mergeQueueEntry?.position,
-                    githubCheckState: rollup?.state,
-                    contextsTruncated: !complete || !node.hasCompleteChecks,
-                    headOid: node.headRefOid,
-                    headCommittedAt: lastCodeChange(on: node),
-                    copilotReviewedAt: (node.reviews?.nodes ?? [])
-                        .filter { CopilotReview.isCopilot($0.author?.login) }
-                        .compactMap(\.submittedAt).max(),
-                    contexts: allContexts,
-                    required: node.baseRef?.requiredChecks ?? [],
-                    branch: node.baseRef?.name,
-                    headRef: node.headRefName,
-                    isCrossRepository: node.isCrossRepository,
-                    relations: [relation]
-                )
-            }
+        for (page, relation) in pages {
+            absorb(page.data.results.nodes, as: relation, viewer: viewer, lanes: lanes, into: &byID, completeAt: page.isComplete)
         }
-
-        for page in authored.pages { absorb(page, as: .authored) }
-        for page in assigned.pages { absorb(page, as: .assigned) }
-
-        let gaps = Set(byID.values.compactMap(\.rulesetKey))
-        let ruleset = await rulesetChecks(for: gaps)
 
         var seenIssues = Set<String>()
         let assignedNodes = issueResponse.pages.flatMap(\.data.results.nodes).compactMap { node -> Response.IssueNode? in
@@ -311,6 +427,17 @@ enum GitHubClient {
                 subTasks: node.subTaskLines
             ))
         })
+        var warnings: [String] = []
+        for message in authored.warnings + assigned.warnings + issueResponse.warnings where !warnings.contains(message) {
+            warnings.append(message)
+        }
+        let pulls = await resolve(byID, lanes: lanes, parents: issueForPull)
+        let account = authored.pages.first?.data.viewer?.id ?? issueResponse.pages.first?.data.viewer?.id
+        return Fetched(account: account, items: pulls + issues, details: details, warnings: warnings)
+    }
+
+    private static func resolve(_ byID: [String: Partial], lanes: [LaneSpec], parents: [String: String]) async -> [WorkItem] {
+        let ruleset = await rulesetChecks(for: Set(byID.values.compactMap(\.rulesetKey)))
         var requiredByID: [String: Set<String>] = [:]
         var wanted: [CheckRunKey] = []
         for partial in byID.values {
@@ -353,15 +480,13 @@ enum GitHubClient {
                 confirmedEmpty: requiredByID[partial.id]?.isEmpty == true,
                 excluding: lanes
             )
-            let plan = ChecksSummary.rerunPlan(
-                ChecksSummary.requiredFailures(
-                    contexts,
-                    required: required.isEmpty ? Set(contexts.map(\.name)) : required,
-                    excluding: lanes
-                )
-            )
             var item = partial.build(checks: verdict.state, deferred: verdict.deferred)
             if verdict.state == .failure || verdict.state == .error {
+                let failures = ChecksSummary.requiredFailures(
+                    contexts, required: required.isEmpty ? Set(contexts.map(\.name)) : required, excluding: lanes
+                )
+                item.failingChecks = Set(failures.map(\.name))
+                let plan = ChecksSummary.rerunPlan(failures)
                 item.rerunTargets = plan.targets
                 item.checksRetried = plan.retried
             }
@@ -373,19 +498,14 @@ enum GitHubClient {
             return item
         }
 
-        var warnings: [String] = []
-        for message in authored.warnings + assigned.warnings + issueResponse.warnings where !warnings.contains(message) {
-            warnings.append(message)
-        }
         let waiting = await workflowsAwaitingApproval(repos: Set(pulls.map(\.repo)).subtracting([""]))
-        let gated = pulls.map { pull -> WorkItem in
+        return pulls.map { pull -> WorkItem in
             var item = pull
-            item.parentID = issueForPull[item.id]
-            if let sha = item.headOid, let ids = waiting["\(item.repo)#\(sha)"] { item.pendingWorkflowRuns = ids }
+            item.parentID = parents[item.id]
+            if let sha = item.headOid { item.pendingWorkflowRuns = waiting.runs["\(item.repo)#\(sha)"] }
+            if !waiting.complete.contains(item.repo) { item.mergeOptions = nil }
             return item
         }
-        let account = authored.pages.first?.data.viewer?.id ?? issueResponse.pages.first?.data.viewer?.id
-        return Fetched(account: account, items: gated + issues, details: details, warnings: warnings)
     }
 
     private static func rulesetChecks(for keys: Set<String>) async -> [String: Set<String>] {
@@ -445,8 +565,10 @@ enum GitHubClient {
         let copilot: CopilotReview
         let lastFeedbackAt: Date?
         let humanThreads: Int
+        let reviewFeedback: Set<String>
         let mergeable: String?
         let mergeStateStatus: String?
+        let mergeOptions: [MergeAction]?
         let lanes: [String: LaneResult]
         let queueState: String?
         let queuePosition: Int?
@@ -482,14 +604,22 @@ enum GitHubClient {
             item.headRef = headRef
             item.isCrossRepository = isCrossRepository
             item.mergeStateStatus = mergeStateStatus
+            item.mergeOptions = mergeOptions
             item.humanThreads = humanThreads
+            item.reviewFeedback = reviewFeedback
             return item
         }
     }
 
     static func search(filter: String, request: SearchRequest) async throws -> (pages: [Response], warnings: [String]) {
         // Fetching checks and review threads for a full board can exceed GitHub's query timeout.
-        try await search(filter: filter, query: query, pageSize: 5, results: \Response.data.results, request: request)
+        var (pages, warnings) = try await search(filter: filter, query: query, pageSize: 5, results: \Response.data.results, request: request)
+        for page in pages.indices {
+            for index in pages[page].data.results.nodes.indices {
+                warnings += try await pages[page].data.results.nodes[index]?.loadReviewThreads(request: request) ?? []
+            }
+        }
+        return (pages, warnings)
     }
 
     private static func search<Page: Decodable, Item: Decodable>(
@@ -528,6 +658,33 @@ enum GitHubClient {
         return (pages, warnings)
     }
 
+    private static let reviewCommentsQuery = """
+    query($id: ID!, $after: String!) {
+      node(id: $id) { ... on PullRequestReviewThread {
+        comments(first: 100, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id lastEditedAt body author { login __typename } }
+        }
+      } }
+    }
+    """
+
+    private struct ReviewThreadsPage: Decodable {
+        struct Payload: Decodable {
+            struct Pull: Decodable { let reviewThreads: Response.ReviewThreads }
+            let node: Pull
+        }
+        let data: Payload
+    }
+
+    private struct ReviewCommentsPage: Decodable {
+        struct Payload: Decodable {
+            struct Thread: Decodable { let comments: Response.ReviewThreads.Entry.Comments }
+            let node: Thread
+        }
+        let data: Payload
+    }
+
     private static func childIDs(_ assigned: [Response.IssueNode], viewer: String?) -> [String] {
         let mine = Set(assigned.compactMap(\.id))
         let me = (viewer ?? "").lowercased()
@@ -556,25 +713,33 @@ enum GitHubClient {
         return children
     }
 
-    private static func workflowsAwaitingApproval(repos: Set<String>) async -> [String: [Int]] {
-        await withTaskGroup(of: [String: [Int]].self) { group in
+    private static func workflowsAwaitingApproval(repos: Set<String>) async -> (runs: [String: [Int]], complete: Set<String>) {
+        await withTaskGroup(of: (String?, [String: [Int]]).self) { group in
             for repo in repos {
                 group.addTask {
                     guard let data = try? await API.rest("GET", "repos/\(repo)/actions/runs?status=action_required&per_page=100"),
                           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                           let runs = json["workflow_runs"] as? [[String: Any]]
-                    else { return [:] }
+                    else { return (nil, [:]) }
+                    var complete = (json["total_count"] as? Int) == runs.count
                     var found: [String: [Int]] = [:]
                     for run in runs {
-                        guard let sha = run["head_sha"] as? String, let id = run["id"] as? Int else { continue }
+                        guard let sha = run["head_sha"] as? String, let id = run["id"] as? Int else {
+                            complete = false
+                            continue
+                        }
                         found["\(repo)#\(sha)", default: []].append(id)
                     }
-                    return found
+                    return (complete ? repo : nil, found)
                 }
             }
             var merged: [String: [Int]] = [:]
-            for await part in group { merged.merge(part) { $0 + $1 } }
-            return merged
+            var complete = Set<String>()
+            for await (repo, part) in group {
+                if let repo { complete.insert(repo) }
+                merged.merge(part) { $0 + $1 }
+            }
+            return (merged, complete)
         }
     }
 
@@ -907,7 +1072,7 @@ enum GitHubClient {
 
         struct Payload: Decodable {
             let viewer: Viewer?
-            let results: Search<Node>
+            var results: Search<Node>
         }
 
         struct IssueNode: Decodable {
@@ -1023,17 +1188,52 @@ enum GitHubClient {
             }
         }
         struct Viewer: Decodable { let id: String?; let login: String? }
+        struct PageInfo: Decodable {
+            let hasNextPage: Bool
+            let endCursor: String?
+        }
         struct Search<Item: Decodable>: Decodable {
-            struct PageInfo: Decodable {
-                let hasNextPage: Bool
-                let endCursor: String?
-            }
             let issueCount: Int
             let pageInfo: PageInfo
-            let nodes: [Item?]
+            var nodes: [Item?]
         }
         struct Node: Decodable {
-            struct Repo: Decodable { let nameWithOwner: String }
+            struct Repo: Decodable {
+                let nameWithOwner: String
+                let viewerPermission: String?
+                let viewerDefaultMergeMethod: String?
+                let mergeCommitAllowed: Bool?
+                let squashMergeAllowed: Bool?
+                let rebaseMergeAllowed: Bool?
+            }
+            let state: String?
+            let isMergeQueueEnabled: Bool?
+            var mergeOptions: [MergeAction]? {
+                guard state == "OPEN", let repository,
+                      ["WRITE", "MAINTAIN", "ADMIN"].contains(repository.viewerPermission ?? ""),
+                      $mergeQueueEntry, mergeQueueEntry == nil, let isMergeQueueEnabled,
+                      hasCompleteChecks, reviews != nil, reviewRequests != nil, reviewThreads != nil else { return nil }
+                if isMergeQueueEnabled { return [.queue] }
+                guard let merge = repository.mergeCommitAllowed, let squash = repository.squashMergeAllowed,
+                      let rebase = repository.rebaseMergeAllowed, let baseRef,
+                      let rules = baseRef.rules, !rules.pageInfo.hasNextPage else { return nil }
+                var allowed: [MergeAction] = [merge ? .merge : nil, squash ? .squash : nil, rebase ? .rebase : nil].compactMap { $0 }
+                if baseRef.branchProtectionRule?.requiresLinearHistory == true ||
+                    baseRef.refUpdateRule?.requiresLinearHistory == true ||
+                    rules.nodes.contains(where: { $0.type == "REQUIRED_LINEAR_HISTORY" }) {
+                    allowed.removeAll { $0 == .merge }
+                }
+                for rule in rules.nodes where rule.type == "PULL_REQUEST" {
+                    guard let parameters = rule.parameters else { return nil }
+                    if let methods = parameters.allowedMergeMethods {
+                        allowed.removeAll { !methods.contains($0.rawValue) }
+                    }
+                }
+                if let preferred = allowed.first(where: { $0.rawValue == repository.viewerDefaultMergeMethod }) {
+                    return [preferred]
+                }
+                return allowed
+            }
             struct Commits: Decodable {
                 struct Entry: Decodable {
                     struct Commit: Decodable {
@@ -1083,14 +1283,36 @@ enum GitHubClient {
             let headRefOid: String?
             let headRefName: String?
             let isCrossRepository: Bool?
-            let mergeQueueEntry: QueueEntry?
+            @Reported var mergeQueueEntry: QueueEntry?
             let baseRef: BaseRef?
             let commits: Commits?
             let recent: Recent?
             let reviewRequests: ReviewRequests?
             let reviews: Reviews?
-            let reviewThreads: ReviewThreads?
+            var reviewThreads: ReviewThreads?
             let comments: Comments?
+
+            mutating func loadReviewThreads(request: SearchRequest) async throws -> [String] {
+                guard var threads = reviewThreads else { return [] }
+                var warnings: [String] = []
+                var seen = Set<String>()
+                while threads.pageInfo.hasNextPage {
+                    guard let id, let cursor = threads.pageInfo.endCursor,
+                          !cursor.isEmpty, seen.insert(cursor).inserted else {
+                        throw GitHubError(message: "github couldn't load the next page of review threads")
+                    }
+                    let next = try await request(reviewThreadsQuery, ["id": id, "after": cursor])
+                    warnings += next.warnings
+                    let more = try JSONDecoder().decode(ReviewThreadsPage.self, from: next.data).data.node.reviewThreads
+                    threads.nodes += more.nodes
+                    threads.pageInfo = more.pageInfo
+                }
+                for i in threads.nodes.indices {
+                    warnings += try await threads.nodes[i].loadReplies(request: request)
+                }
+                reviewThreads = threads
+                return warnings
+            }
 
             func reviewState(complete: Bool) -> ReviewState {
                 if let reviewDecision {
@@ -1141,7 +1363,17 @@ enum GitHubClient {
         }
 
         struct BaseRef: Decodable {
+            struct Rules: Decodable {
+                struct Rule: Decodable {
+                    struct Parameters: Decodable { let allowedMergeMethods: [String]? }
+                    let type: String
+                    let parameters: Parameters?
+                }
+                let pageInfo: PageInfo
+                let nodes: [Rule]
+            }
             struct Protection: Decodable {
+                let requiresLinearHistory: Bool?
                 let requiresApprovingReviews: Bool?
                 let requiresStatusChecks: Bool?
                 @Reported var requiredApprovingReviewCount: Int?
@@ -1149,6 +1381,7 @@ enum GitHubClient {
                 @Reported var requiredStatusCheckContexts: [String]?
             }
             let name: String?
+            let rules: Rules?
             @Reported var branchProtectionRule: Protection?
             @Reported var refUpdateRule: Protection?
 
@@ -1182,30 +1415,63 @@ enum GitHubClient {
 
         struct ReviewThreads: Decodable {
             struct Entry: Decodable {
-                struct First: Decodable {
+                struct Comments: Decodable {
                     struct Comment: Decodable {
+                        let id: String
+                        let lastEditedAt: String?
                         let author: Author?
                         let body: String?
+
+                        var human: Bool {
+                            author?.__typename == "User" && !CopilotReview.isCopilot(author?.login)
+                        }
+
+                        var agentTagged: Bool {
+                            (body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("(copilot")
+                        }
                     }
-                    let nodes: [Comment]
-                    let totalCount: Int?
+                    var nodes: [Comment]
+                    var pageInfo: PageInfo
                 }
+                let id: String
                 let isResolved: Bool?
-                let comments: First?
-                let latest: First?
+                var comments: Comments?
+
+                mutating func loadReplies(request: SearchRequest) async throws -> [String] {
+                    guard isResolved != true, var comments, comments.pageInfo.hasNextPage else { return [] }
+                    var warnings: [String] = []
+                    var seen = Set<String>()
+                    while comments.pageInfo.hasNextPage {
+                        guard let cursor = comments.pageInfo.endCursor, !cursor.isEmpty, seen.insert(cursor).inserted else {
+                            throw GitHubError(message: "github couldn't load the next page of review comments")
+                        }
+                        let next = try await request(reviewCommentsQuery, ["id": id, "after": cursor])
+                        warnings += next.warnings
+                        let more = try JSONDecoder().decode(ReviewCommentsPage.self, from: next.data).data.node.comments
+                        comments.nodes += more.nodes
+                        comments.pageInfo = more.pageInfo
+                    }
+                    self.comments = comments
+                    return warnings
+                }
+
+                var feedbackVersions: [String] {
+                    guard isResolved != true, let comments else { return [] }
+                    return comments.nodes.enumerated().compactMap { index, comment in
+                        guard index == 0 || !comment.agentTagged,
+                              comment.human || CopilotReview.isCopilot(comment.author?.login) else { return nil }
+                        return "\(comment.id):\(comment.lastEditedAt ?? "")"
+                    }
+                }
 
                 var awaitsAgent: Bool {
-                    func human(_ author: Author?) -> Bool {
-                        guard let author, author.__typename == "User" else { return false }
-                        return !CopilotReview.isCopilot(author.login)
-                    }
-                    let last = latest?.nodes.first
-                    let reply = (comments?.totalCount ?? 1) > 1
-                    let tagged = reply && (last?.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("(copilot")
-                    return isResolved != true && human(comments?.nodes.first?.author) && human(last?.author) && !tagged
+                    guard isResolved != true, let nodes = comments?.nodes,
+                          nodes.first?.human == true, let last = nodes.last else { return false }
+                    return last.human && (nodes.count == 1 || !last.agentTagged)
                 }
             }
-            let nodes: [Entry]
+            var pageInfo: PageInfo
+            var nodes: [Entry]
         }
 
         struct Reviews: Decodable {
@@ -1225,6 +1491,6 @@ enum GitHubClient {
             }
             let nodes: [Entry]
         }
-        let data: Payload
+        var data: Payload
     }
 }
