@@ -22,6 +22,25 @@ struct FocusTests {
         }
     }
 
+    @Test func oversizedBoardReachesCLIThroughStdin() throws {
+        let state = AppState(previewItems: (1...1200).map { item($0) })
+        let scope = try #require(RepositoryScope(rawValue: "team"))
+        let prompt = try FocusRequest(state: state, scope: scope).prompt()
+        #expect(prompt.utf8.count > 262_144)
+        let input = try CLIRunner.PromptInput(prompt, toolFree: true)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/cat")
+        process.arguments = input.arguments
+        process.standardInput = try #require(input.stdin)
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        let received = try output.fileHandleForReading.readToEnd()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        #expect(received == Data(prompt.utf8))
+    }
+
     @Test func scopedSnapshotAndUnhighlightedChoice() async throws {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let scope = try #require(RepositoryScope(rawValue: "TEAM"))

@@ -218,6 +218,28 @@ enum CLIRunner {
         return ["--allow-all-tools", "--allow-all-paths"]
     }
 
+    struct PromptInput {
+        let arguments: [String]
+        let stdin: FileHandle?
+
+        init(_ prompt: String, toolFree: Bool) throws {
+            guard toolFree else {
+                arguments = ["-p", prompt]
+                stdin = nil
+                return
+            }
+            // An unlinked file avoids both argv limits and blocking on a full pipe before launch.
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try Data().write(to: url, options: .withoutOverwriting)
+            let file = try FileHandle(forUpdating: url)
+            try FileManager.default.removeItem(at: url)
+            try file.write(contentsOf: Data(prompt.utf8))
+            try file.seek(toOffset: 0)
+            arguments = []
+            stdin = file
+        }
+    }
+
     static func start(prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false, toolFree: Bool = false) throws -> String {
         guard let executable else { throw Failure(message: "the copilot cli isn't installed") }
         if toolFree {
@@ -225,7 +247,9 @@ enum CLIRunner {
             try Task.checkCancellation()
         }
         let base = folder.appendingPathComponent(UUID().uuidString).path
-        var args = [executable, "-p", prompt, "--no-ask-user", "--output-format", "json"] + permissions(readOnly: readOnly, toolFree: toolFree)
+        let input = try PromptInput(prompt, toolFree: toolFree)
+        var args = [executable] + input.arguments + ["--no-ask-user", "--output-format", "json"]
+        args += permissions(readOnly: readOnly, toolFree: toolFree)
         if let model { args += ["--model", model] }
         if let resume { args += ["--resume", resume] }
         for dir in extraDirs { args += ["--add-dir", dir] }
@@ -234,6 +258,7 @@ enum CLIRunner {
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", "\"$@\" >\"$PL_BASE.jsonl\" 2>\"$PL_BASE.log\"; echo $? >\"$PL_BASE.exit\"", "sh"] + args
         process.currentDirectoryURL = URL(fileURLWithPath: directory)
+        if let stdin = input.stdin { process.standardInput = stdin }
         var env = cleanEnvironment
         env["PL_BASE"] = base
         process.environment = env
