@@ -71,19 +71,22 @@ struct PillDisplay: Sendable, Equatable {
         case red, orange, yellow, green, mint, cyan, teal, blue, indigo, purple, gray
         case quick, sustained, active, waiting, positive, problem, routine, optional, inactive, failure
 
-        // Foregrounds sit on a translucent wash of the same color on both boards.
-        var rgb: (light: Int, dark: Int)? {
+        static let fillPercent = 20
+        static let companionFillPercent = 15
+
+        // Keep labels readable independently of the fill and outline.
+        var rgb: (light: Int, dark: Int, accent: Int)? {
             switch self {
-            case .quick: return (0x685000, 0xffdb52)
-            case .sustained: return (0x90008d, 0xff91fa)
-            case .active: return (0x50218f, 0xc4a5ff)
-            case .waiting: return (0x004f9e, 0x8ac5ff)
-            case .positive: return (0x075d28, 0x74df95)
-            case .problem: return (0x903900, 0xffaf6a)
-            case .routine: return (0x982054, 0xffa3c1)
-            case .optional: return (0x005c59, 0x66ded6)
-            case .inactive: return (0x474f59, 0xc0c7cf)
-            case .failure: return (0xa3151c, 0xff9892)
+            case .quick: return (0x705300, 0xffdf00, 0xffd000)
+            case .sustained: return (0x900094, 0xff79ff, 0xf000ff)
+            case .active: return (0x5d11ba, 0xc09aff, 0x8c36ff)
+            case .waiting: return (0x0052af, 0x62baff, 0x008aff)
+            case .positive: return (0x006426, 0x39e566, 0x00c83c)
+            case .problem: return (0x9c3400, 0xffa340, 0xff7000)
+            case .routine: return (0xa0004a, 0xff7eaf, 0xff0060)
+            case .optional: return (0x006260, 0x20e4e0, 0x00cfce)
+            case .inactive: return (0x474f59, 0xc0c7cf, 0x858c96)
+            case .failure: return (0xa70012, 0xff8982, 0xff1818)
             default: return nil
             }
         }
