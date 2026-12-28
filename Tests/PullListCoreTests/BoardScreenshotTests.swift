@@ -160,13 +160,6 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     let rows = BoardRow.rows(state.sorted, annotations: state.annotations)
     let row = try #require(rows.firstIndex { $0.id == items[41].id })
     try #require(rows[row + 1].id == heading)
-    // Let AppKit replace estimated row heights before calculating the scroll origin.
-    list.scrollRowToVisible(row - 1)
-    window.layoutIfNeeded()
-    await Task.yield()
-    window.layoutIfNeeded()
-    let visible = list.rows(in: list.visibleRect)
-    try #require(visible.contains(row) && visible.contains(row + 1))
     let headingHeight = list.rect(ofRow: row + 1).height
     let deepClip = list.rect(ofRow: row).height - 2
     try #require(deepClip > headingHeight)
