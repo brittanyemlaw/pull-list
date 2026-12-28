@@ -233,6 +233,9 @@ struct MacInterfaceTests {
         item(45, "Add a keyboard shortcut to recenter the map", .success, .none, draft: true),
     ])
 
+    for name in ["Maps", "Trail maintenance", "Route planning", "Offline downloads"] {
+        _ = try #require(state.createTab(name, copying: nil, includeNew: true))
+    }
     for pr in state.pullRequests where pr.number == 41 || pr.number == 44 {
         state.agentRuns[pr.key] = blockedRun(pr, kind: pr.isDraft ? .autofix : .fixhelp)
     }
@@ -296,7 +299,7 @@ struct MacInterfaceTests {
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: assets) }
     let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
-                             rollout: state.rolloutRows, showingRollout: rollout)
+                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
         .replacingOccurrences(of: "\"/logo.svg\"", with: "\"logo.svg\"")
         .replacingOccurrences(of: "\"/app.js\"", with: "\"app.js\"")
     let page = assets.appendingPathComponent("web.html")
@@ -338,6 +341,24 @@ struct MacInterfaceTests {
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         try png.write(to: directory.appendingPathComponent("\(prefix)\(rollout ? "rollout-" : "")web-\(width).png"))
         if rollout { continue }
+        let creation = try await web.evaluateJavaScript("""
+        (() => {
+          const plus = document.querySelector('.tabs summary');
+          if (plus.getBoundingClientRect().right > innerWidth || document.documentElement.scrollWidth > innerWidth) return null;
+          plus.click();
+          const form = document.querySelector('.tabs details[open] form');
+          form.elements.name.value = 'Routes';
+          const fields = new URLSearchParams(new FormData(form)).toString();
+          plus.click();
+          return fields;
+        })()
+        """)
+        let fieldsForTab = WebPages.form(try #require(creation as? String))
+        let preview = AppState(previewItems: state.pullRequests)
+        let location = preview.editTabFromWeb(fieldsForTab, target: nil)
+        let created = try #require(preview.boardTabs.first)
+        #expect(location == "/?tab=\(created.id)")
+        #expect(created.includeNew && created.name == "Routes")
         if state.pullRequests.contains(where: { $0.number == 42 }) {
             let cancelled = try await web.evaluateJavaScript("""
             (() => {
@@ -366,6 +387,9 @@ struct MacInterfaceTests {
         """)
         let fields = WebPages.form(try #require(submission as? String))
         #expect(fields == ["repo": "sample/atlas", "visible": "0"])
+        #expect(preview.filterFromWeb(fields, in: created.id))
+        #expect(preview.boardRows(in: created.id).isEmpty)
+        #expect(!preview.boardRows().isEmpty)
         let dialogs = ["a-b/c#42", "a/b-c#42"].enumerated().map { index, key in
             WebPages.mergeButton(MergeOffer(id: "\(index)", key: key, head: "abc", base: "main", actions: [.squash]))
         }.joined()

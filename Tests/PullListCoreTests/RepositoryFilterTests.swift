@@ -111,7 +111,42 @@ import Testing
     #expect(state.webRows().count == 2)
 }
 
-@MainActor @Test func filteredMovePreservesHiddenSlotsAndAutoEligibility() {
+@MainActor @Test func browserEditsFollowTabIdentityNotTheLastViewOpened() throws {
+    let pr = item(1, "Map", .success, .none)
+    let mac = AppState(previewItems: [pr])
+    let path = mac.editTabFromWeb(["op": "create", "name": "Maps & trails"], target: nil)
+    let tab = try #require(mac.boardTabs.first)
+    let id = tab.id.uuidString
+    #expect(path == "/?tab=\(id)")
+    let other = try #require(mac.createTab("Other", copying: nil, includeNew: true))
+    let page = WebPages.list(mac.webRows(in: tab.id), repositories: mac.repositories(in: tab.id),
+                             boardTabs: mac.boardTabs, tabID: tab.id)
+    #expect(page.contains("aria-current=\"page\">Maps &amp; trails"))
+    #expect(page.contains("action=\"/repositories?tab=\(id)\""))
+    #expect(page.contains("action=\"/auto?tab=\(id)\""))
+    #expect(page.contains("href=\"/actions?tab=\(id)&amp;key="))
+    #expect(WebPages.tabPath("/?stale=1#row", tab.id) == "/?stale=1&tab=\(id)#row")
+    let redacted = WebPages.list([], repositories: [], boardTabs: mac.boardTabs, tabID: tab.id, redacted: true)
+    #expect(!redacted.contains("trails"))
+    #expect(!redacted.contains("Other"))
+
+    mac.setRepository(pr.repo, visible: false, in: tab.id)
+    #expect(mac.editTabFromWeb(["op": "include", "include": "1"], target: id) == path)
+    #expect(mac.editTabFromWeb(["op": "rename", "name": "New"], target: id) == path)
+    #expect(mac.boardTab(tab.id)?.includeNew == true)
+    #expect(mac.boardTab(tab.id)?.name == "New")
+    #expect(mac.webRows(in: tab.id).isEmpty)
+    #expect(mac.webRows(in: other).count == 1)
+    #expect(mac.editTabFromWeb(["op": "remove"], target: id) == "/")
+    #expect(!mac.filterFromWeb(["repo": pr.repo, "visible": "0"], in: tab.id))
+    #expect(mac.editTabFromWeb(["op": "rename", "name": "Stale"], target: id) == "/?stale=1")
+    #expect(mac.editTabFromWeb(["op": "create", "name": "Stale"], target: id) == "/?stale=1")
+    #expect(mac.boardTabs.map(\.name) == ["Other"])
+    #expect(mac.boardRows().count == 1)
+    #expect(mac.webRows(in: tab.id).count == 1)
+}
+
+@MainActor @Test func filteredMovePreservesHiddenSlotsAndAutoEligibility() throws {
     let first = item(1, "Map", .success, .none)
     var hidden = item(2, "Trail", .failure, .none, repo: "a/routes")
     hidden.rerunTargets = [RerunTarget(kind: .workflowRun, id: 42)]
@@ -119,13 +154,14 @@ import Testing
     let state = AppState(previewItems: [first, hidden, last])
     state.annotations[hidden.key] = Annotation(order: 1)
     state.annotations[first.key] = Annotation(order: 0)
-    state.setRepository(hidden.repo, visible: false)
+    let tab = try #require(state.createTab("Visible", copying: nil, includeNew: true))
+    state.setRepository(hidden.repo, visible: false, in: tab)
     #expect(state.pullRequests == [first, hidden, last])
     #expect(state.step(for: hidden)?.auto == true)
     #expect(state.step(for: hidden)?.action == .rerunChecks)
     var ordered = state.sorted
-    BoardRow.move(&ordered, visible: state.boardRows(), from: IndexSet(integer: 0), to: 2)
+    BoardRow.move(&ordered, visible: state.boardRows(in: tab), from: IndexSet(integer: 0), to: 2)
     #expect(ordered == [last, hidden, first])
-    state.showAllRepositories()
+    #expect(state.boardRows(in: tab).map(\.id) == ["1", "3"])
     #expect(state.boardRows().map(\.id) == ["1", "2", "3"])
 }

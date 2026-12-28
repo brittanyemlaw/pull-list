@@ -353,17 +353,21 @@ final class WebServer {
                 return redirect("/pair")
             }
             let showingRollout = request.uri.queryParameters["rollout"] != nil
-            let (rows, repositories, auto, pool, autoOnAllowed, rollout) = await MainActor.run {
+            let id = tabID(request)
+            let (rows, repositories, tabs, redacted, auto, pool, autoOnAllowed, rollout, error) = await MainActor.run {
                 let state = AppState.shared
-                return (state.webRows(), state.boardRepositories, state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows)
+                return (state.webRows(in: id), state.repositories(in: id), state.boardTabs, state.redacted,
+                        state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows, state.errorMessage)
             }
-            let error = await MainActor.run { AppState.shared.errorMessage }
+            if request.uri.queryParameters["tab"] != nil && !tabs.contains(where: { $0.id == id }) {
+                return redirect("/?stale=1")
+            }
             let refused = request.uri.queryParameters["refused"].map(String.init)
             let notice: String? = refused == "auto" ? AppState.autoOnRefusal
                 : refused != nil ? AppState.macTextRefusal
                 : request.uri.queryParameters["stale"] != nil ? "That had already changed, so nothing was done. Here's the current list." : error
             return html(WebPages.list(rows, repositories: repositories, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice,
-                                      rollout: rollout, showingRollout: showingRollout))
+                                      rollout: rollout, showingRollout: showingRollout, boardTabs: tabs, tabID: id, redacted: redacted))
         }
         router.get("/pair") { _, _ -> Response in
             html(WebPages.pair(error: nil))
@@ -392,17 +396,17 @@ final class WebServer {
             let key = form["key"] ?? "", action = form["action"] ?? ""
             if action == "merge" {
                 if let error = await AppState.shared.mergeFromWeb(form) {
-                    return html(WebPages.message(error), status: .conflict)
+                    return html(WebPages.inTab(WebPages.message(error), tabID(request)), status: .conflict)
                 }
-                return redirect("/#\(WebPages.anchor(key))")
+                return redirect("/#\(WebPages.anchor(key))", from: request)
             }
             if form.keys.contains(where: { $0 != "key" && $0 != "action" }) {
                 WebServer.log("act refused: extra fields on \(key)")
-                return redirect("/?refused=text")
+                return redirect("/?refused=text", from: request)
             }
             let done = await MainActor.run { AppState.shared.performFromWeb(key: key, action: action) }
             WebServer.log("act \(action) on \(key): \(done ? "done" : "stale")")
-            return redirect(done ? "/#\(WebPages.anchor(key))" : "/?stale=1")
+            return redirect(done ? "/#\(WebPages.anchor(key))" : "/?stale=1", from: request)
         }
         router.get("/item") { request, _ -> Response in
             guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
@@ -411,16 +415,16 @@ final class WebServer {
             let key = request.uri.queryParameters["key"].map(String.init) ?? ""
             let pane = request.uri.queryParameters["pane"].flatMap { DetailSheet(rawValue: String($0)) }
                 ?? (request.uri.queryParameters["chat"] != nil ? .chat : nil)
-            guard let item = await MainActor.run(body: { AppState.shared.webItem(key: key, pane: pane) }) else { return redirect("/?stale=1") }
-            return html(WebPages.detail(item))
+            guard let item = await MainActor.run(body: { AppState.shared.webItem(key: key, pane: pane) }) else { return redirect("/?stale=1", from: request) }
+            return html(WebPages.inTab(WebPages.detail(item), tabID(request)))
         }
         router.get("/actions") { request, _ -> Response in
             guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
                 return redirect("/pair")
             }
             let key = request.uri.queryParameters["key"].map(String.init) ?? ""
-            guard let item = await MainActor.run(body: { AppState.shared.webItem(key: key) }) else { return redirect("/?stale=1") }
-            return html(WebPages.actions(item))
+            guard let item = await MainActor.run(body: { AppState.shared.webItem(key: key) }) else { return redirect("/?stale=1", from: request) }
+            return html(WebPages.inTab(WebPages.actions(item), tabID(request)))
         }
         router.post("/panel") { request, _ -> Response in
             if let refusal = await refuse(request) { return refusal }
@@ -429,7 +433,7 @@ final class WebServer {
             let key = fields["key"] ?? ""
             let next = await MainActor.run { AppState.shared.panelFromWeb(key: key, fields: fields) }
             WebServer.log("panel \(fields["cmd"] ?? "") on \(key): \(next.map { $0.hasPrefix("/?refused") ? "refused" : "done" } ?? "stale")")
-            return redirect(next ?? "/?stale=1")
+            return redirect(next ?? "/?stale=1", from: request)
         }
         router.post("/menu") { request, _ -> Response in
             if let refusal = await refuse(request) { return refusal }
@@ -438,14 +442,23 @@ final class WebServer {
             let key = form["key"] ?? "", command = form["cmd"] ?? ""
             let next = await MainActor.run { AppState.shared.runFromWeb(key: key, command: command, fields: form) }
             WebServer.log("menu \(command) on \(key): \(next.map { $0.hasPrefix("/?refused") ? "refused" : "done" } ?? "stale")")
-            return redirect(next ?? "/?stale=1")
+            return redirect(next ?? "/?stale=1", from: request)
+        }
+        router.post("/tabs") { request, _ -> Response in
+            if let refusal = await refuse(request) { return refusal }
+            let body = try await request.body.collect(upTo: 4096)
+            let fields = WebPages.form(String(buffer: body))
+            let target = request.uri.queryParameters["tab"].map(String.init)
+            return redirect(await AppState.shared.editTabFromWeb(fields, target: target))
         }
         router.post("/repositories") { request, _ -> Response in
             if let refusal = await refuse(request) { return refusal }
             let body = try await request.body.collect(upTo: 1024)
             let fields = WebPages.form(String(buffer: body))
-            let applied = await MainActor.run { AppState.shared.filterFromWeb(fields) }
-            return redirect(applied ? "/" : "/?stale=1")
+            let id = tabID(request)
+            if request.uri.queryParameters["tab"] != nil && id == nil { return redirect("/?stale=1") }
+            let applied = await AppState.shared.filterFromWeb(fields, in: id)
+            return redirect(applied ? "/" : "/?stale=1", from: request)
         }
         router.post("/auto") { request, _ -> Response in
             if let refusal = await refuse(request) { return refusal }
@@ -453,11 +466,11 @@ final class WebServer {
             let on = WebPages.form(String(buffer: body))["on"] == "1"
             if on, !(await MainActor.run { AppState.shared.webCanTurnAutoOn }) {
                 WebServer.log("auto on refused from the web")
-                return redirect("/?refused=auto")
+                return redirect("/?refused=auto", from: request)
             }
             await MainActor.run { AppState.shared.autoMode = on }
             WebServer.log("auto turned \(on ? "on" : "off") from the web")
-            return redirect("/")
+            return redirect("/", from: request)
         }
         router.get("/logo.svg") { _, _ -> Response in
             Response(status: .ok, headers: [.contentType: "image/svg+xml", .cacheControl: "max-age=86400"], body: .init(byteBuffer: ByteBuffer(string: WebLogo.svg())))
@@ -482,12 +495,60 @@ final class WebServer {
         Response(status: status, headers: [.contentType: "text/html; charset=utf-8"], body: .init(byteBuffer: ByteBuffer(string: page)))
     }
 
-    nonisolated private static func redirect(_ path: String) -> Response {
-        Response(status: .seeOther, headers: [.location: path])
+    nonisolated private static func tabID(_ request: Request) -> UUID? {
+        request.uri.queryParameters["tab"].flatMap { UUID(uuidString: String($0)) }
+    }
+
+    nonisolated private static func redirect(_ path: String, from request: Request? = nil) -> Response {
+        let location = WebPages.tabPath(path, request.flatMap(tabID))
+        return Response(status: .seeOther, headers: [.location: location])
+    }
+}
+
+extension AppState {
+    func editTabFromWeb(_ fields: [String: String], target: String?) -> String {
+        let id = target.flatMap(UUID.init(uuidString:))
+        let stale = "/?stale=1"
+        guard target == nil || boardTab(id) != nil else { return stale }
+        switch fields["op"] {
+        case "create":
+            guard let name = fields["name"],
+                  fields.count == 2 || (fields.count == 3 && fields["include"] == "1"),
+                  let created = createTab(name, copying: id, includeNew: fields["include"] == "1") else { return stale }
+            return WebPages.tabPath("/", created)
+        case "rename":
+            guard let id, fields.count == 2, let name = fields["name"], renameTab(id, to: name) else { return stale }
+        case "include":
+            guard let id, fields.count == 2, let value = fields["include"], value == "0" || value == "1",
+                  setIncludeNew(value == "1", in: id) else { return stale }
+        case "remove":
+            guard let id, fields.count == 1 else { return stale }
+            removeTab(id)
+            return "/"
+        default:
+            return stale
+        }
+        return WebPages.tabPath("/", id)
     }
 }
 
 enum WebPages {
+    static func tabPath(_ path: String, _ id: UUID?) -> String {
+        guard let id, var url = URLComponents(string: path) else { return path }
+        url.percentEncodedQuery = (url.percentEncodedQuery.map { $0 + "&" } ?? "") + "tab=\(id)"
+        return url.string ?? path
+    }
+
+    // Carry the view in local URLs, outside the strictly validated action payloads.
+    static func inTab(_ html: String, _ id: UUID?) -> String {
+        guard let id else { return html }
+        return html
+            .replacingOccurrences(of: #"action="(/(?:auto|menu|panel|act|repositories|tabs))""#,
+                                  with: "action=\"$1?tab=\(id)\"", options: .regularExpression)
+            .replacingOccurrences(of: #"href="(/(?:item|actions))\?"#, with: "href=\"$1?tab=\(id)&amp;", options: .regularExpression)
+            .replacingOccurrences(of: "href=\"/\"", with: "href=\"/?tab=\(id)\"")
+    }
+
     static func escape(_ text: String) -> String {
         text.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
@@ -551,8 +612,14 @@ enum WebPages {
     button.auto.on { background: #e0823d; border-color: #e0823d; color: white; }
     header button { min-height: 36px; }
     main { container-type: inline-size; padding: 0 0 24px; }
-    .tabs { display: flex; gap: 16px; border-bottom: 1px solid var(--line); padding-inline: 14px; }
-    .tabs a { padding: 10px 4px; text-decoration: none; color: inherit; }
+    .tabs { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); padding-inline: 14px; }
+    .tabs section { display: flex; gap: 16px; overflow-x: auto; }
+    .tabs a { flex: none; max-width: 60vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 10px 4px; text-decoration: none; color: inherit; }
+    .tabs summary { cursor: pointer; list-style: none; padding: 6px 10px; font-size: 22px; }
+    .tabs summary::-webkit-details-marker { display: none; }
+    .tabs details form { position: absolute; right: 8px; z-index: 2; width: min(320px, 95%); background: Canvas; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+    .tab-editor { display: grid; gap: 8px; }
+    .tab-editor input:not([type=checkbox]) { min-width: 0; font-size: 16px; padding: 8px; }
     .tabs a[aria-current] { border-bottom: 3px solid var(--accent); font-weight: 600; }
     .rollout li { display: flex; flex-wrap: wrap; align-items: flex-start; padding: 14px; gap: 12px; }
     .rollout section { flex: 1 1 230px; min-width: 0; overflow-wrap: anywhere; }
@@ -767,7 +834,13 @@ enum WebPages {
           if (collapsed) hiddenBelow = depth;
         }
       };
-      if (onList) updateGroups();
+      const currentTab = () => document.querySelector('.tabs a[aria-current]');
+      const showTab = () => {
+        const link = currentTab();
+        if (!link) return;
+        link.parentElement.scrollLeft = link.offsetLeft - link.parentElement.offsetWidth / 2 + link.offsetWidth / 2;
+      };
+      if (onList) { updateGroups(); showTab(); }
 
       const swap = html => {
         if (document.querySelector('dialog[open]')) return;
@@ -775,6 +848,8 @@ enum WebPages {
         const y = scrollY;
         document.body.replaceChildren(...next.body.childNodes);
         updateGroups();
+        showTab();
+        if (currentTab()) history.replaceState(null, '', currentTab().href);
         scrollTo(0, y);
       };
 
@@ -850,10 +925,13 @@ enum WebPages {
         });
 
         setInterval(async () => {
-          if (document.hidden || top() || document.querySelector('dialog[open]')) return;
+          if (document.hidden || top() || document.querySelector('dialog[open], .tabs details[open], .repos[open]')) return;
           try {
-            const response = await fetch(new URLSearchParams(location.search).has('rollout') ? '/?rollout=1' : '/', { credentials: 'same-origin' });
-            if (response.ok && new URL(response.url).pathname === '/') swap(await response.text());
+            const link = currentTab();
+            const response = await fetch(link?.href || '/', { credentials: 'same-origin' });
+            const html = await response.text();
+            if (response.ok && new URL(response.url).pathname === '/' && link === currentTab()
+                && !top() && !document.querySelector('.tabs details[open], .repos[open]')) swap(html);
           } catch (e) {}
         }, \(AppState.boardRefreshSeconds * 1000));
       }
@@ -900,7 +978,7 @@ enum WebPages {
         if (back) {
           e.preventDefault();
           const layer = back.closest('.layer');
-          if (layer) close(layer); else location.replace('/');
+          if (layer) close(layer); else location.replace(back.href);
           return;
         }
         const link = e.target.closest('a[href^="/item"], a[href^="/actions"]');
@@ -1032,7 +1110,18 @@ enum WebPages {
     <form class="act" method="post" action="/repositories"><input type="hidden" name="show" value="all"><button>Show All</button></form>
     """
 
-    private static func repositoryMenu(_ repositories: [BoardRepository]) -> String {
+    private static func repositoryMenu(_ repositories: [BoardRepository], tab: BoardTab?, redacted: Bool) -> String {
+        let settings = tab.map { tab in
+            """
+            <form method="post" action="/tabs"><input type="hidden" name="op" value="include">
+            <input type="hidden" name="include" value="\(tab.includeNew ? "0" : "1")">
+            <button aria-pressed="\(tab.includeNew)">Include new repositories</button></form>
+            <form class="tab-editor" method="post" action="/tabs"><input type="hidden" name="op" value="rename">
+            <input type="\(redacted ? "password" : "text")" name="name" aria-label="Tab name" value="\(redacted ? "" : escape(tab.name))" required maxlength="120">
+            <button>Rename Tab</button></form>
+            <form method="post" action="/tabs"><input type="hidden" name="op" value="remove"><button>Remove Tab</button></form>
+            """
+        } ?? ""
         let filtered = repositories.contains { !$0.visible }
         let options = repositories.map { repo in
             """
@@ -1044,18 +1133,30 @@ enum WebPages {
         }.joined()
         return """
         <details class="repos\(filtered ? " filtered" : "")"><summary>\(filtered ? "Repos (filtered)" : "Repos")</summary>
-        <div><p>Hiding repositories doesn’t pause Auto.</p>\(showAll)\(options)</div></details>
+        <div><p>Hiding repositories doesn’t pause Auto.</p>\(settings)\(showAll)\(options)</div></details>
         """
     }
 
     static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil,
-                     rollout: [RolloutRow]? = nil, showingRollout: Bool = false) -> String {
+                     rollout: [RolloutRow]? = nil, showingRollout: Bool = false, boardTabs: [BoardTab] = [],
+                     tabID: UUID? = nil, redacted: Bool = false) -> String {
         let selected = showingRollout && rollout != nil
         let current = " aria-current=\"page\""
-        let tabs = rollout == nil ? "" : """
-        <nav class="tabs" aria-label="View"><a href="/"\(selected ? "" : current)>Board</a><a href="/?rollout=1"\(selected ? current : "")>Rollout</a></nav>
+        let active = boardTabs.first { $0.id == tabID }
+        let custom = boardTabs.map { tab in
+            "<a href=\"/?tab=\(tab.id)\"\(!selected && active?.id == tab.id ? current : "")>\(escape(Redactor.text(tab.name, redacted)))</a>"
+        }.joined()
+        let batch = rollout == nil ? "" : "<a href=\"\(escape(tabPath("/?rollout=1", active?.id)))\"\(selected ? current : "")>Rollout</a>"
+        let tabs = """
+        <nav class="tabs" aria-label="View"><section><a href="/"\(!selected && active == nil ? current : "")>Board</a>\(custom)\(batch)</section>
+        <details><summary aria-label="New Board Tab">+</summary>
+        <form class="tab-editor" method="post" action="\(tabPath("/tabs", active?.id))">
+        <input type="hidden" name="op" value="create">
+        <input type="\(redacted ? "password" : "text")" name="name" aria-label="Tab name" placeholder="Tab name" required maxlength="120">
+        <label><input type="checkbox" name="include" value="1"\((active?.includeNew ?? true) ? " checked" : "")> Include new repositories</label>
+        <button>Create Tab</button></form></details></nav>
         """
-        let controls = selected ? "" : autoControl(auto: auto, onAllowed: autoOnAllowed) + poolHTML(pool) + repositoryMenu(repositories)
+        let controls = selected ? "" : autoControl(auto: auto, onAllowed: autoOnAllowed) + poolHTML(pool) + repositoryMenu(repositories, tab: active, redacted: redacted)
         let empty = repositories.isEmpty ? "<p>Nothing open</p>" : "<p>All repositories hidden</p>\(showAll)"
         let items = rows.map { entry -> String in
             let depth = "data-depth=\"\(entry.depth)\" style=\"--depth:\(entry.depth)\""
@@ -1095,10 +1196,10 @@ enum WebPages {
         return """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="\(AppState.boardRefreshSeconds)"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title></head><body>
         \(style)\(pillStyle)
-        <header class="board-header"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(controls)</header>\(tabs)
+        <header class="board-header"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(inTab(controls, active?.id))</header>\(tabs)
         <div id="ptr" aria-live="polite"></div>
         \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main>
-        \(selected ? checklist(rollout ?? []) : board)</main><script src="/app.js"></script></body></html>
+        \(selected ? inTab(checklist(rollout ?? []), active?.id) : inTab(board, active?.id))</main><script src="/app.js"></script></body></html>
         """
     }
 }
