@@ -24,16 +24,23 @@ struct BoardOrder: Equatable {
         pending?.cancel()
         guard old.search == new.search, old.collapsed == new.collapsed,
               old.sort == new.sort, old.move == new.move, let table else { return }
-        let origin = table.visibleRect.origin
+        var origin = table.visibleRect.origin
         let first = table.rows(in: table.visibleRect).location
         guard origin.y > 0, old.ids.indices.contains(first), first < table.numberOfRows,
               let target = old.targetRow(for: first, in: new) else { return }
-        var clipped = origin.y - table.rect(ofRow: first).minY
+        let firstRect = table.rect(ofRow: first)
+        var clipped = origin.y - firstRect.minY
         let replacement = new.ids[target]
         let replacing = old.ids[first] != replacement
-        if replacing, let previous = old.ids.firstIndex(of: replacement), previous < table.numberOfRows {
-            // After the diff, the destination can still report the deleted row's height.
-            clipped = min(clipped, max(0, table.rect(ofRow: previous).height - 1))
+        if replacing, target == first, let previous = old.ids.firstIndex(of: replacement),
+           previous < table.numberOfRows {
+            // Keep the successor visible even if List defers updating the row count or height.
+            let limit = max(0, table.rect(ofRow: previous).height - 1)
+            if clipped > limit {
+                clipped = limit
+                table.scroll(NSPoint(x: origin.x, y: firstRect.minY + clipped))
+                origin = table.visibleRect.origin
+            }
         }
 
         // List applies its diff after onChange. Only correct an unchanged scroll origin.
