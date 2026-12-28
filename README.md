@@ -96,6 +96,14 @@ After the first successful refresh, Focus sends Copilot the general and Focus pr
 
 Focus asks again when those details or its settings change, including local changes between refreshes. An unchanged refresh doesn't cost another request. If a run fails, use **Retry Focus** on the Mac after fixing the problem. Settings exports include the Focus toggle and scope; older files leave it off.
 
+### Rollout
+
+Turn on **Batch issues for rollout** to show **Board** and **Rollout** on the Mac and paired web app. A merge makes an issue eligible; it doesn't add it. Click `merged` or choose **Batch for Rollout** from the issue menu.
+
+Build reports the flags each PR needs, including existing flags. Autofix and Fixhelp update that PR's list as the code changes. Pull List combines the lists by issue, even across repositories and after merge. **Shared** means another issue in the batch needs the same flag. **No flags needed** means the PRs reported empty lists. Older work stays unknown until a Build or fix round reports flags. There's no backfill or live flag check.
+
+The batch is local to your GitHub account. It ignores board filters and search limits. Pull List checks missing issues separately and keeps the last known details with a warning if it can't verify them. Closing an issue on GitHub or choosing **Remove from Batch** takes it off the list without deleting its flag history. Turning off the workflow hides the tab without clearing the batch. Nothing here changes flags or closes issues.
+
 ### What Auto can do
 
 **Auto can make changes on GitHub.** Turn it on from the header or Workflow settings to run eligible steps without clicking each one. It can rerun checks, request Copilot reviews if enabled, run configured Codespace tests, and start agents that can push fixes or post replies.

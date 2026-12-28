@@ -15,6 +15,8 @@ public final class AppState {
     var pullRequests: [WorkItem] = []
     var annotations: [String: Annotation] = [:]
     var rolloutAccount: String?
+    private(set) var verifiedBatch: Set<String> = []
+    private var batchCheck: (account: String, keys: Set<String>, task: Task<Void, Never>)?
     // Keep unverified reports across relaunches, but never carry them into another sign-in.
     private var pendingAccount = "pending:\(UUID())"
     private let rolloutDefaults: UserDefaults?
@@ -32,7 +34,13 @@ public final class AppState {
         didSet { UserDefaults.standard.set(redacted, forKey: "redacted") }
     }
     var workflow: WorkflowPreferences {
-        didSet { workflow.save(to: .standard) }
+        didSet {
+            if !isPreview { workflow.save(to: .standard) }
+            if !workflow.rolloutBatching {
+                cancelBatchCheck()
+                verifiedBatch.removeAll()
+            }
+        }
     }
     var autoMode = false {
         didSet {
@@ -56,6 +64,8 @@ public final class AppState {
         didSet {
             if !signedIn { showAllRepositories() }
             isLoading = false
+            cancelBatchCheck()
+            verifiedBatch.removeAll()
             rolloutAccount = nil
             pendingBuildReports.removeAll()
             pendingAccount = "pending:\(UUID())"
@@ -318,6 +328,86 @@ public final class AppState {
         save()
     }
 
+    @discardableResult
+    func unbatch(_ key: String, account: String) -> Bool {
+        guard signedIn, workflow.rolloutBatching, rolloutAccount == account,
+              annotations[key]?.rollouts[account]?.batchTitle != nil else { return false }
+        annotations[key]?.batchedForRollout = false
+        annotations[key]?.rollouts[account]?.batchTitle = nil
+        verifiedBatch.remove(key)
+        save()
+        return true
+    }
+
+    private func cancelBatchCheck() {
+        batchCheck?.task.cancel()
+        batchCheck = nil
+    }
+
+    @discardableResult
+    func refreshBatch(lookup: @escaping @MainActor (String) async throws -> GitHubClient.BatchIssue = GitHubClient.batchIssue) -> Task<Void, Never>? {
+        guard signedIn, let account = rolloutAccount else { return nil }
+        let open = Dictionary(uniqueKeysWithValues: pullRequests.filter(\.isIssue).map { ($0.key, $0.title) })
+        // Older batch markers don't carry an account or an issue title.
+        for key in annotations.keys where annotations[key]?.batchedForRollout == true {
+            annotations[key]?.batchedForRollout = false
+            annotations[key]?.rollouts[account, default: RolloutNote()].batchTitle = open[key] ?? ""
+        }
+        guard workflow.rolloutBatching else { return nil }
+        let keys = Set(annotations.keys.filter { annotations[$0]?.rollouts[account]?.batchTitle != nil })
+        let missing = keys.subtracting(open.keys)
+        verifiedBatch.formIntersection(keys)
+        for key in keys.subtracting(missing) {
+            annotations[key]?.rollouts[account]?.batchTitle = open[key]
+            verifiedBatch.insert(key)
+        }
+        if let batchCheck, batchCheck.account == account, batchCheck.keys == missing {
+            return batchCheck.task
+        }
+        cancelBatchCheck()
+        guard !missing.isEmpty else { return nil }
+        let task = Task {
+            let pending = Array(missing)
+            let maxConcurrent = 4
+            for start in stride(from: 0, to: pending.count, by: maxConcurrent) {
+                guard !Task.isCancelled else { return }
+                await withTaskGroup(of: Void.self) { group in
+                    for key in pending[start..<min(start + maxConcurrent, pending.count)] {
+                        group.addTask {
+                            await self.verifyBatchIssue(key, account: account, lookup: lookup)
+                        }
+                    }
+                }
+            }
+            if !Task.isCancelled { batchCheck = nil }
+        }
+        batchCheck = (account, missing, task)
+        return task
+    }
+
+    private func verifyBatchIssue(_ key: String, account: String,
+                                  lookup: @MainActor (String) async throws -> GitHubClient.BatchIssue) async {
+        guard !Task.isCancelled else { return }
+        do {
+            let issue = try await lookup(key)
+            guard !Task.isCancelled, rolloutAccount == account,
+                  !pullRequests.contains(where: { $0.isIssue && $0.key.lowercased() == key.lowercased() }),
+                  annotations[key]?.rollouts[account]?.batchTitle != nil else { return }
+            switch issue {
+            case .open(let title):
+                annotations[key]?.rollouts[account]?.batchTitle = title
+                verifiedBatch.insert(key)
+                save()
+            case .closed:
+                unbatch(key, account: account)
+            }
+        } catch is SignedOut {
+            if !Task.isCancelled, rolloutAccount == account { signOut() }
+        } catch {
+            if !Task.isCancelled, rolloutAccount == account { verifiedBatch.remove(key) }
+        }
+    }
+
     public func refresh() async {
         await refresh { try await GitHubClient.fetch(lanes: lanes, hiddenIssueTypes: workflow.hiddenTypeNames) }
     }
@@ -345,6 +435,10 @@ public final class AppState {
                 annotations.claimRollouts(from: pendingAccount, for: account)
                 bindRolloutRuns(from: pendingAccount, to: account)
             }
+            if rolloutAccount != account {
+                cancelBatchCheck()
+                verifiedBatch.removeAll()
+            }
             rolloutAccount = account
             if let warning = fetched.warnings.first {
                 errorMessage = "github hid some results: \(warning)"
@@ -363,10 +457,14 @@ public final class AppState {
             hasSyncedThisLaunch = true
             saveCache()
             retryQueuedReruns()
+            refreshBatch()
+            save()
             runAuto()
         } catch {
             guard session == pendingAccount else { return }
             if error is SignedOut { return signOut() }
+            cancelBatchCheck()
+            verifiedBatch.removeAll()
             errorMessage = GitHubClient.friendlyMessage(error)
         }
     }
@@ -453,13 +551,14 @@ public final class AppState {
         let note = annotation(for: pr)
         var input = ProgressInput(pr: withPendingCopilot(pr), review: reviewDisplay(for: pr), workflow: workflow)
         input.run = agentRuns[pr.key]
+        input.pendingFeedback = pr.pendingFeedback(in: note)
         input.agentsAllowed = canRunAgent(pr)
         input.buildDisabled = buildDisabled.contains(pr.key)
         input.autofixCapped = (autoAutofixRuns[pr.key] ?? 0) >= Progression.autofixCap
         input.working = pluginWork(pr) || Attention.isWorking(on: pr, annotation: note)
         input.elsewhere = note.workingElsewhere
         input.blocked = note.priority == .blocked
-        input.batchedForRollout = note.batchedForRollout
+        input.batchedForRollout = isBatched(pr)
         input.test = codespaceTests[pr.key]
         input.chat = chats[pr.key]
         input.testable = canTest(pr) || input.test?.status == .running
@@ -492,8 +591,16 @@ public final class AppState {
         case .openPR: open(pr)
         case .markReviewRequested: toggleReviewRequested(pr)
         case .batchForRollout, .unbatchForRollout:
-            guard !auto, pr.isIssue, workflow.rolloutBatching else { return }
-            update(pr) { $0.batchedForRollout = action == .batchForRollout }
+            guard !auto, signedIn, pr.isIssue, workflow.rolloutBatching, let account = rolloutAccount else { return }
+            if action == .batchForRollout {
+                update(pr) {
+                    $0.batchedForRollout = false
+                    $0.rollouts[account, default: RolloutNote()].batchTitle = pr.title
+                }
+                if !isShowingCache, errorMessage == nil { verifiedBatch.insert(pr.key) }
+            } else {
+                unbatch(pr.key, account: account)
+            }
         case .plan: startAgent(pr, auto: auto)
         case .build: startBuild(pr)
         case .approveWorkflows: Task { await approveWorkflows(pr) }
@@ -505,7 +612,7 @@ public final class AppState {
 
     func canAutoRun(_ step: Step, on pr: WorkItem) -> Bool {
         guard autoMode, step.auto, let action = step.action, hasCodespaceRoute(for: action, on: pr) else { return false }
-        return autoFired[pr.key] != "\(step.id)@\(pr.progressMarker)"
+        return autoFired[pr.key] != step.autoStamp(for: pr)
     }
 
     func runAuto() {
@@ -513,8 +620,7 @@ public final class AppState {
         var changed = false
         for pr in pullRequests {
             guard let step = step(for: pr), canAutoRun(step, on: pr), let action = step.action else { continue }
-            let stamp = "\(step.id)@\(pr.progressMarker)"
-            autoFired[pr.key] = stamp
+            autoFired[pr.key] = step.autoStamp(for: pr)
             lastAuto[pr.key] = "auto: \(step.reason)"
             changed = true
             perform(action, on: pr, auto: true)
@@ -972,6 +1078,7 @@ public final class AppState {
         if kind.isFix { run.workAtStart = FixWork(pr) }
         run.rolloutAccount = rolloutAccount ?? pendingAccount
         run.lastRoundInput = lastRound
+        run.captureFeedback(for: pr, note: annotation(for: pr))
         run.humanInput = humanInput
         run.round = round
         run.previous = previous
@@ -982,7 +1089,7 @@ public final class AppState {
             run.model = job.model
             agentRuns[pr.key] = run
             agentStore.save(agentRuns)
-            launchCodespaceAutofix(pr, prompt: prompt, head: head, reviewOnly: kind == .fixhelp && lastRound == nil, job: job)
+            launchCodespaceAutofix(pr, prompt: prompt, head: head, reviewOnly: run.isFixhelpReview, job: job)
             return
         }
         if kind.isFix, job.environment == .cli, let head {
@@ -991,7 +1098,7 @@ public final class AppState {
             run.model = job.model
             agentRuns[pr.key] = run
             agentStore.save(agentRuns)
-            launchCLIAutofix(pr, prompt: prompt, head: head, reviewOnly: kind == .fixhelp && lastRound == nil, job: job)
+            launchCLIAutofix(pr, prompt: prompt, head: head, reviewOnly: run.isFixhelpReview, job: job)
             return
         }
         if kind == .plan, job.environment == .codespace {
@@ -1911,7 +2018,7 @@ public final class AppState {
     }
 
     func finish(key: String, run: AgentRun, content: String) async {
-            guard agentRuns[key]?.startedAt == run.startedAt else { return }
+            guard let current = agentRuns[key], current.isActive, current.startedAt == run.startedAt else { return }
             let issues = AgentPrompt.parse(content)
             let plan = run.kind == .plan ? AgentPrompt.parsePlan(content) : nil
             updateRun(key) {
@@ -1937,12 +2044,17 @@ public final class AppState {
                 }
             }
             if run.kind != .plan, let issues {
-                if run.kind?.isFix == true, let flags = AgentPrompt.fixFlags(content) {
-                    let account = agentRuns[key]?.rolloutAccount ?? rolloutAccount ?? pendingAccount
-                    annotations[key, default: Annotation()].rollouts[account, default: RolloutNote()].flags = flags
-                    save()
-                }
                 let blocked = issues.contains { $0.status == .blocked }
+                let feedback = blocked ? [] : (run.feedbackAtStart ?? [])
+                let flags = run.kind?.isFix == true ? AgentPrompt.fixFlags(content) : nil
+                if !feedback.isEmpty {
+                    annotations[key, default: Annotation(order: Int.max / 2)].reviewedFeedback.formUnion(feedback)
+                }
+                if let flags {
+                    let account = current.rolloutAccount ?? rolloutAccount ?? pendingAccount
+                    annotations[key, default: Annotation()].rollouts[account, default: RolloutNote()].flags = flags
+                }
+                if !feedback.isEmpty || flags != nil { save() }
                 // The waiting step now prevents retries. Don't let the old stamp mask new work on this head.
                 if blocked, autoFired.removeValue(forKey: key) != nil {
                     UserDefaults.standard.set(autoFired, forKey: "autoFired")
