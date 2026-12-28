@@ -22,8 +22,12 @@ struct RepositoryScope: RawRepresentable, Hashable, Codable, Sendable {
     }
 
     static func bestMatch<T>(for repo: String, in rules: [T], scope: KeyPath<T, RepositoryScope>) -> T? {
-        guard let target = RepositoryScope(rawValue: repo), let owner = target.repositoryOwner else { return nil }
-        for key in [target.rawValue, owner, "*"] {
+        guard let target = RepositoryScope(rawValue: repo), target.repositoryOwner != nil else { return nil }
+        return target.bestMatch(in: rules, scope: scope)
+    }
+
+    func bestMatch<T>(in rules: [T], scope: KeyPath<T, RepositoryScope>) -> T? {
+        for key in [rawValue, repositoryOwner, "*"].compactMap({ $0 }) {
             if let rule = rules.first(where: { $0[keyPath: scope].rawValue == key }) { return rule }
         }
         return nil
