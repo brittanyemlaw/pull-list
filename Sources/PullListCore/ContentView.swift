@@ -75,10 +75,12 @@ struct ContentView: View {
             showingRollout = rollout
             if !rollout { selectedTab = id }
         } label: {
-            Text(verbatim: title).lineLimit(1).frame(maxWidth: 190)
+            Text(verbatim: title).fontWeight(active ? .semibold : .regular).lineLimit(1).frame(maxWidth: 190)
         }
         .buttonStyle(.bordered)
-        .tint(active ? Color.accentColor : nil)
+        .overlay(alignment: .bottom) {
+            if active { Capsule().fill(Color.accentColor).frame(height: 3).offset(y: 4) }
+        }
         .accessibilityAddTraits(active ? .isSelected : [])
         .id(rollout ? "rollout" : id?.uuidString ?? "board")
     }
