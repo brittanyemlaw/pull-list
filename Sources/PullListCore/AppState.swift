@@ -1932,7 +1932,8 @@ public final class AppState {
                 }
             }
             if run.kind != .plan, let issues {
-                let feedback = run.feedbackAtStart ?? []
+                let blocked = issues.contains { $0.status == .blocked }
+                let feedback = blocked ? [] : (run.feedbackAtStart ?? [])
                 let flags = run.kind?.isFix == true ? AgentPrompt.fixFlags(content) : nil
                 if !feedback.isEmpty {
                     annotations[key, default: Annotation(order: Int.max / 2)].reviewedFeedback.formUnion(feedback)
@@ -1942,7 +1943,6 @@ public final class AppState {
                     annotations[key, default: Annotation()].rollouts[account, default: RolloutNote()].flags = flags
                 }
                 if !feedback.isEmpty || flags != nil { save() }
-                let blocked = issues.contains { $0.status == .blocked }
                 // The waiting step now prevents retries. Don't let the old stamp mask new work on this head.
                 if blocked, autoFired.removeValue(forKey: key) != nil {
                     UserDefaults.standard.set(autoFired, forKey: "autoFired")

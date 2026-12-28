@@ -111,6 +111,22 @@ private func reviewItem(_ feedback: Set<String>, head: String = "abc") -> WorkIt
     #expect(restarted.webRow(pushed).pill?.perform == .markReviewRequested)
 }
 
+@Test @MainActor func blockedFixhelpWaitsThenRevisitsFeedbackAfterPush() async {
+    let pr = reviewItem(["first"])
+    let state = AppState(previewItems: [pr])
+    var run = reviewing(pr, in: state)
+    run.headOid = pr.headOid
+    run.workAtStart = FixWork(pr)
+    state.agentRuns[pr.key] = run
+    await state.finish(key: pr.key, run: run, content: #"{"issues":[{"title":"Waiting for API","status":"blocked"}]}"#)
+    #expect(state.step(for: pr)?.id == "agent-blocked")
+
+    let pushed = reviewItem(["first"], head: "def")
+    state.pullRequests = [pushed]
+    #expect(state.step(for: pushed)?.id == "human-threads")
+    #expect(state.webRow(pushed).pill?.text == "1 comment")
+}
+
 @Test @MainActor func fixhelpKeepsProposalsAndLeavesMidRunFeedbackForBothBoards() async {
     let pr = reviewItem(["first", "second"])
     let state = AppState(previewItems: [pr])
