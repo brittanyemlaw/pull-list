@@ -225,6 +225,7 @@ struct WebRow: Sendable {
     let priority: String
     let pill: PillDisplay?
     let needsYou: Bool
+    var focused = false
     let lanes: [String]
     var mergeOffer: MergeOffer? = nil
     var queueLabel: String? = nil
@@ -570,9 +571,13 @@ enum WebPages {
     ul { list-style: none; padding: 0; margin: 0; }
     li { display: grid; grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; column-gap: 10px; row-gap: 6px; padding: 10px 14px 10px 11px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; break-inside: avoid; }
     li.you { border-left-color: var(--accent); background: rgba(130,80,223,.07); }
+    li.focus { border-left-color: #e87914; background: rgba(232,121,20,.13); }
+    .disclosure[aria-expanded=true] .focus-inside { display: none; }
+    .focus-inside { background: #e87914; border-radius: 50%; width: 8px; height: 8px; }
     li.dim { opacity: .55; }
     li.dim-content { --dim: .55; border-bottom-color: color-mix(in srgb, var(--line) 55%, transparent); }
     li.dim-content.you { border-left-color: color-mix(in srgb, var(--accent) 55%, transparent); background: rgba(130,80,223,calc(.07 * var(--dim))); }
+    li.dim-content.focus { border-left-color: color-mix(in srgb, #e87914 55%, transparent); background: rgba(232,121,20,calc(.13 * var(--dim))); }
     li.dim-content > :not(.pillcell, .more) { opacity: var(--dim); }
     .board > li { padding-left: calc(11px + min(var(--depth), 4) * 12px); }
     .board > li[hidden] { display: none; }
@@ -1062,14 +1067,22 @@ enum WebPages {
         """
         let controls = selected ? "" : autoControl(auto: auto, onAllowed: autoOnAllowed) + poolHTML(pool) + repositoryMenu(repositories)
         let empty = repositories.isEmpty ? "<p>Nothing open</p>" : "<p>All repositories hidden</p>\(showAll)"
+        let focusedRow = rows.first {
+            if case .item(let row, _) = $0.content { return row.focused }
+            return false
+        }
+        let ancestors = focusedRow.map { BoardEntry<WebRow>.ancestors(of: $0.id, in: rows) } ?? []
         let items = rows.map { entry -> String in
+            let containsFocus = ancestors.contains(entry.id)
+            let hint = containsFocus ? ", contains Copilot Focus" : ""
+            let dot = containsFocus ? #"<span class="focus-inside" title="Contains Copilot Focus"></span>"# : ""
             let depth = "data-depth=\"\(entry.depth)\" style=\"--depth:\(entry.depth)\""
             let row: WebRow
             let childCount: Int
             switch entry.content {
             case .heading(let title):
                 return """
-                <li class="group-heading" \(depth)><button type="button" class="disclosure" data-group="collapsed:\(escape(entry.id))" aria-expanded="true" aria-label="\(escape(title))"></button>\
+                <li class="group-heading" \(depth)><button type="button" class="disclosure" data-group="collapsed:\(escape(entry.id))" aria-expanded="true" aria-label="\(escape(title))\(hint)">\(dot)</button>\
                 <span role="heading" aria-level="\(entry.depth + 2)">\(escape(title))</span></li>
                 """
             case .item(let item, let count):
@@ -1077,17 +1090,17 @@ enum WebPages {
                 childCount = count
             }
             let dimClass = row.pill?.tint.rgb == nil ? "dim" : "dim-content"
-            let classes = [row.needsYou ? "you" : nil, row.priority == "low" || row.priority == "blocked" ? dimClass : nil].compactMap { $0 }.joined(separator: " ")
+            let classes = [row.needsYou ? "you" : nil, row.focused ? "focus" : nil, row.priority == "low" || row.priority == "blocked" ? dimClass : nil].compactMap { $0 }.joined(separator: " ")
             let lanes = row.lanes.map { " · \(escape($0))" }.joined()
             let shipping = row.mergeOffer.map(mergeButton)
                 ?? row.queueLabel.map { "<span class=\"pill queue\">\(escape($0))</span>" } ?? ""
             let disclosure = childCount == 0 ? "" : """
-            <button type="button" class="disclosure" data-group="collapsed:\(escape(row.key))" aria-expanded="true" aria-label="\(childCount) items under #\(row.number)"></button>
+            <button type="button" class="disclosure" data-group="collapsed:\(escape(row.key))" aria-expanded="true" aria-label="\(childCount) items under #\(row.number)\(hint)">\(dot)</button>
             """
             return """
             <li id="\(anchor(row.key))" class="\(classes)" \(depth)><div class="emoji">\(escape(row.emoji))\(disclosure)</div><div class="main">\
             <a class="title\(row.priority == "high" ? " high" : "")" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num \(row.isIssue ? "issue" : "pr")">#\(row.number)</span>\(escape(row.title))</a>\
-            <div class="meta">\(escape(row.repo))\(row.isIssue ? " · issue" : "")\(row.priority == "normal" ? "" : " · \(escape(row.priority))")\(lanes)</div></div>\
+            <div class="meta">\(row.focused ? "Copilot Focus · " : "")\(escape(row.repo))\(row.isIssue ? " · issue" : "")\(row.priority == "normal" ? "" : " · \(escape(row.priority))")\(lanes)</div></div>\
             <div class="pillcell">\(shipping)\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>\
             <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></li>
             """

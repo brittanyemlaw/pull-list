@@ -196,7 +196,21 @@ enum CLIRunner {
         "shell(gh issue comment)", "shell(gh issue edit)", "shell(gh pr edit)", "shell(gh api)",
     ]
 
-    static func permissions(readOnly: Bool) -> [String] {
+    static func requireToolFreeCLI(_ output: Data?, on host: String) throws {
+        // Older versions treat an empty --available-tools list as all tools.
+        guard let output, let line = String(decoding: output, as: UTF8.self).split(whereSeparator: \.isNewline).first,
+              let version = line.wholeMatch(of: /(?:GitHub Copilot CLI )?v?([0-9]+)\.([0-9]+)\.([0-9]+)\.?/),
+              let major = Int(version.1), let minor = Int(version.2), let patch = Int(version.3),
+              (major, minor, patch) >= (1, 0, 115) else {
+            throw Failure(message: "Focus requires Copilot CLI 1.0.115 or newer on \(host). Check copilot --version and update the CLI.")
+        }
+    }
+
+    static func permissions(readOnly: Bool, toolFree: Bool = false) -> [String] {
+        if toolFree {
+            return ["--no-custom-instructions", "--disable-builtin-mcps", "--available-tools=",
+                    "--deny-tool=shell", "--deny-tool=write", "--deny-tool=read"]
+        }
         if readOnly {
             return ["--no-custom-instructions", "--available-tools=view,glob,grep,github-mcp-server-pull_request_read",
                     "--allow-tool=read", "--allow-tool=github-mcp-server(pull_request_read)", "--deny-tool=shell", "--deny-tool=write"]
@@ -204,10 +218,38 @@ enum CLIRunner {
         return ["--allow-all-tools", "--allow-all-paths"]
     }
 
-    static func start(prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false) throws -> String {
+    struct PromptInput {
+        let arguments: [String]
+        let stdin: FileHandle?
+
+        init(_ prompt: String, toolFree: Bool) throws {
+            guard toolFree else {
+                arguments = ["-p", prompt]
+                stdin = nil
+                return
+            }
+            // An unlinked file avoids both argv limits and blocking on a full pipe before launch.
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try Data().write(to: url, options: .withoutOverwriting)
+            let file = try FileHandle(forUpdating: url)
+            try FileManager.default.removeItem(at: url)
+            try file.write(contentsOf: Data(prompt.utf8))
+            try file.seek(toOffset: 0)
+            arguments = []
+            stdin = file
+        }
+    }
+
+    static func start(prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false, toolFree: Bool = false) throws -> String {
         guard let executable else { throw Failure(message: "the copilot cli isn't installed") }
+        if toolFree {
+            try requireToolFreeCLI(shell("\(quoted(executable)) --version"), on: "this Mac")
+            try Task.checkCancellation()
+        }
         let base = folder.appendingPathComponent(UUID().uuidString).path
-        var args = [executable, "-p", prompt, "--no-ask-user", "--output-format", "json"] + permissions(readOnly: readOnly)
+        let input = try PromptInput(prompt, toolFree: toolFree)
+        var args = [executable] + input.arguments + ["--no-ask-user", "--output-format", "json"]
+        args += permissions(readOnly: readOnly, toolFree: toolFree)
         if let model { args += ["--model", model] }
         if let resume { args += ["--resume", resume] }
         for dir in extraDirs { args += ["--add-dir", dir] }
@@ -216,6 +258,7 @@ enum CLIRunner {
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", "\"$@\" >\"$PL_BASE.jsonl\" 2>\"$PL_BASE.log\"; echo $? >\"$PL_BASE.exit\"", "sh"] + args
         process.currentDirectoryURL = URL(fileURLWithPath: directory)
+        if let stdin = input.stdin { process.standardInput = stdin }
         var env = cleanEnvironment
         env["PL_BASE"] = base
         process.environment = env

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WorkflowSettings: View {
     @Bindable var state: AppState
+    @AppStorage(FocusRequest.enabledKey) private var focus = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -10,6 +11,10 @@ struct WorkflowSettings: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Divider()
+            Toggle("Copilot Focus", isOn: $focus)
+            Text("Ask Copilot which item to work on when the board changes. Focus sends titles and workflow status, even with Auto off. Choose repositories and where to run in Agents > Focus.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             Toggle("Request Copilot reviews", isOn: $state.workflow.requestsCopilot)
             Text("Offer to request a missing or stale review. Auto sends the request for you. Existing reviews and findings still count when this is off.")
                 .font(.caption)
