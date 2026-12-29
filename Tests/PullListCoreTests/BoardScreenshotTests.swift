@@ -219,6 +219,9 @@ struct MacInterfaceTests {
         @MainActor final class Rows: NSObject, NSTableViewDataSource {
             var ids = (0..<50).map { String($0) }
             func numberOfRows(in tableView: NSTableView) -> Int { ids.count }
+            func tableView(_ tableView: NSTableView, objectValueFor tableColumn: NSTableColumn?, row: Int) -> Any? {
+                ids[row]
+            }
         }
 
         _ = NSApplication.shared
