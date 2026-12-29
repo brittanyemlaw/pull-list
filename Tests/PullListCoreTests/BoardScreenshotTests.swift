@@ -6,10 +6,11 @@ import WebKit
 
 func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: ReviewState,
           issue: Bool = false, parent: String? = nil, draft: Bool = false,
-          repo: String = "sample/atlas", head: String? = nil, queued: Bool = false) -> WorkItem {
+          repo: String = "sample/atlas", head: String? = nil, queued: Bool = false,
+          updatedAt: Date = Date(timeIntervalSince1970: 1_700_000_000)) -> WorkItem {
     WorkItem(id: "\(number)", kind: issue ? .issue : .pullRequest, number: number, title: title,
              repo: repo, url: "https://example.org/\(number)", isDraft: draft,
-             updatedAt: Date(timeIntervalSince1970: 1_700_000_000), checks: checks, review: review,
+             updatedAt: updatedAt, checks: checks, review: review,
              copilot: .absent, lastFeedbackAt: nil, mergeable: issue ? nil : "MERGEABLE", lanes: [:],
              queueState: queued ? "QUEUED" : nil, queuePosition: queued ? 2 : nil, headOid: head, checksDeferred: false, headCommittedAt: nil,
              copilotReviewedAt: nil, relations: [issue ? .assigned : .authored], parentID: parent)
@@ -76,11 +77,19 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     #expect(old.targetRow(for: 2, in: order(["e"])) == nil)
 }
 
-@MainActor private func checkScrollPosition(width: Int) async throws {
+@MainActor private func checkScrollPosition(width: Int? = nil) async throws {
     _ = NSApplication.shared
-    let items = (100..<180).map { item($0, "Change \($0)", .pending, .none) }
+    let items = (100..<180).map {
+        item($0, "Change \($0)", .pending, .none, updatedAt: Date(timeIntervalSince1970: 1_700_000_000 - Double($0)))
+    }
     let state = AppState(previewItems: items)
-    let frame = NSRect(x: 0, y: 0, width: width, height: 480)
+    let savedSort = UserDefaults.standard.object(forKey: "sortMode")
+    if width == nil { state.sortMode = .updated }
+    defer {
+        if width == nil { UserDefaults.standard.set(savedSort, forKey: "sortMode") }
+    }
+    let inlineWidth = ChipMetrics.total(lanes: state.visibleLanes) - ChipMetrics.budget(listWidth: 0)
+    let frame = NSRect(x: 0, y: 0, width: width.map { CGFloat($0) } ?? (inlineWidth + ChipMetrics.companion / 2), height: 480)
     let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
     let host = NSHostingView(rootView: ContentView(state: state))
     window.contentView = host
@@ -88,7 +97,12 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     try await waitForRows(items.count, in: host, window: window)
     let list = try #require(table(in: host))
 
-    func scroll(to row: Int, clipped: CGFloat = 11) {
+    func scroll(to row: Int, clipped: CGFloat = 11) async throws {
+        list.scrollRowToVisible(row)
+        window.layoutIfNeeded()
+        await Task.yield()
+        window.layoutIfNeeded()
+        try #require(list.rows(in: list.visibleRect).contains(row))
         list.scroll(NSPoint(x: 0, y: list.rect(ofRow: row).minY + clipped))
         window.layoutIfNeeded()
     }
@@ -110,17 +124,34 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
         }
     }
 
-    scroll(to: 32)
+    try await scroll(to: 32)
     let anchor = items[32].id
     try await check(anchor, "initial scroll")
-    let changed = item(133, "Change 133", .failure, .none)
-    state.pullRequests[33] = changed
+    let changed = item(110, "Change 110", .failure, .none, updatedAt: items[10].updatedAt)
+    state.pullRequests[10] = changed
     try await check(anchor, "checks failed")
+    let ids = state.boardRows().map(\.id)
+    let originalHeight = list.rect(ofRow: 32).height
     state.codespaceTests[changed.key] = CodespaceTest(status: .queued, startedAt: .now, updatedAt: .now)
     try #require(state.pill(for: changed)?.companion != nil)
+    try #require(state.boardRows().map(\.id) == ids)
     try await check(anchor, "second pill appeared")
+    if width == nil { try #require(list.rect(ofRow: 32).height > originalHeight) }
     state.codespaceTests[changed.key] = nil
+    try #require(state.boardRows().map(\.id) == ids)
     try await check(anchor, "second pill disappeared")
+    if width == nil {
+        try #require(list.rect(ofRow: 32).height == originalHeight)
+        var refreshed = items
+        refreshed[60] = item(160, "Change 160", .success, .none, updatedAt: items[0].updatedAt.addingTimeInterval(1))
+        await state.refresh {
+            .init(account: "preview", items: refreshed, details: [:], warnings: [])
+        }
+        try #require(state.boardRows().count == ids.count)
+        try #require(state.boardRows()[33].id == anchor)
+        try await check(anchor, "updated item moved above viewport")
+        return
+    }
     for _ in 0..<2 {
         await state.refresh {
             try await check(anchor, "refreshing")
@@ -129,7 +160,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
         try await check(anchor, "warning")
     }
     await state.refresh {
-        scroll(to: 45)
+        try await scroll(to: 45)
         try await check(items[45].id, "scrolled during refresh")
         return .init(account: "preview", items: Array(items.dropFirst(5)), details: [:], warnings: [])
     }
@@ -170,7 +201,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     let headingHeight = list.rect(ofRow: row + 1).height
     let deepClip = list.rect(ofRow: row).height - 2
     try #require(deepClip > headingHeight)
-    scroll(to: row, clipped: deepClip)
+    try await scroll(to: row, clipped: deepClip)
     try await check(items[41].id, "deeply clipped item", expectedClip: deepClip)
     state.pullRequests.removeAll { $0.id == items[41].id }
     try await check(heading, "shorter replacement heading", expectedClip: headingHeight - 1)
@@ -188,6 +219,10 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
 
 @Suite(.serialized) @MainActor
 struct MacInterfaceTests {
+    @Test func boardKeepsScrollPositionAcrossPillLayoutsAndReordering() async throws {
+        try await checkScrollPosition()
+    }
+
     @Test(arguments: [610, 800, 1180])
     func boardKeepsScrollPosition(width: Int) async throws {
         try await checkScrollPosition(width: width)
