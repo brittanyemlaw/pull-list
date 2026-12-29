@@ -272,16 +272,6 @@ struct MacInterfaceTests {
 
     // Run AppKit's nested menu loop before WebKit starts its snapshot processes.
     @Test func rowContextMenuKeepsWorkingElsewhere() async throws {
-        @MainActor final class MenuSelection: NSObject {
-            var menu: NSMenu?
-
-            @objc func opened(_ notification: Notification) {
-                guard let menu = notification.object as? NSMenu else { return }
-                self.menu = menu
-                menu.perform(#selector(NSMenu.cancelTracking), with: nil, afterDelay: 0.1, inModes: [.eventTracking])
-            }
-        }
-
         _ = NSApplication.shared
         let pr = item(42, "Offline maps", .success, .none)
         let state = AppState(previewItems: [pr])
@@ -290,23 +280,18 @@ struct MacInterfaceTests {
         let host = NSHostingView(rootView: WorkItemRow(pr: pr, state: state, accessory: nil, listWidth: frame.width, inline: true))
         window.contentView = host
         window.setContentSize(frame.size)
-        window.orderFrontRegardless()
-        defer { window.orderOut(nil) }
-        let selection = MenuSelection()
-        NotificationCenter.default.addObserver(selection, selector: #selector(MenuSelection.opened(_:)),
-                                               name: NSMenu.didBeginTrackingNotification, object: nil)
-        defer { NotificationCenter.default.removeObserver(selection) }
+        defer { withExtendedLifetime(window) {} }
 
         for (title, blocked) in [("Working Elsewhere", false), ("Blocked", true), ("Blocked", false)] {
             try await Task.sleep(for: .milliseconds(50))
             window.layoutIfNeeded()
-            selection.menu = nil
             let click = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 120, y: frame.height / 2),
                                                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                        windowNumber: window.windowNumber, context: nil, eventNumber: 1,
                                                        clickCount: 1, pressure: 1))
-            window.sendEvent(click)
-            let menu = try #require(selection.menu)
+            let menu = try #require(host.menu(for: click))
+            menu.perform(#selector(NSMenu.cancelTracking), with: nil, afterDelay: 0.2, inModes: [.eventTracking])
+            menu.popUp(positioning: nil, at: click.locationInWindow, in: nil)
             let index = try #require(menu.items.firstIndex { $0.title == title && $0.isEnabled })
             menu.performActionForItem(at: index)
             try #require(state.annotation(for: pr).workingElsewhere)
