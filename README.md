@@ -23,13 +23,17 @@ The board works without Copilot, Codespaces, the GitHub CLI, or local clones of 
 
 ## Read the board
 
-Use the filter beside Sort on the Mac or **Repos** on the web to choose which repositories you see. The Mac saves your selection and shares it with paired devices. Other browsers catch up on reload or within two minutes. New repositories start visible. **Show All** or signing out clears the filter.
+Use the filter beside Sort on the Mac or **Repos** on the web to choose which repositories you see. Click **+** beside the tabs to copy your current selection into a named tab. The Mac saves tabs and shares changes with paired browsers on reload or within two minutes. Each window or browser chooses its own tab.
+
+**Board** always includes new repositories. Custom tabs can turn **Include new repositories** on or off when you create them or later in the filter menu. This doesn’t change choices for repositories you’ve seen before, even if they leave the board and come back. **Show All** reveals all known repositories in this tab without changing that setting.
+
+Use the same menu to rename or remove a custom tab. Removing a tab doesn’t remove work. Signing out clears custom tabs and resets Board.
 
 **Hiding a repository doesn’t pause Auto.** Pull List still refreshes hidden work and runs eligible steps.
 
 Number badges are lightly tinted blue for issues and purple for PRs. Click a title to open it on GitHub. Right-click a row for actions specific to that PR or issue.
 
-Click **+** in the Mac app to create an issue in any GitHub.com repository where you can file issues. Start typing `owner/repo` for autocomplete or open the repository field's dropdown. It lists up to ten repositories with the most PRs, issues, and sub-issues on your board, even when you filter it. Ties are alphabetical. You can edit a suggestion or type any other repository.
+Click **+** beside search in the Mac toolbar to create an issue in any GitHub.com repository where you can file issues. Start typing `owner/repo` for autocomplete or open the repository field's dropdown. It lists up to ten repositories with the most PRs, issues, and sub-issues on your board, even when you filter it. Ties are alphabetical.
 
 You can edit the repository after picking it. Enter a title and an optional description. **Assign to me** is checked by default. The popup links to the new issue even if GitHub doesn't allow self-assignment.
 
