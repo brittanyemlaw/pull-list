@@ -10,6 +10,6 @@ You probably don't want to just use Pull List as it is. Part of the beauty is th
 
 <figure align="center">
   <img width="1331" height="1159" alt="Screenshot 2026-12-29 at 2 05 30 PM" src="https://github.com/user-attachments/assets/673acaec-ca94-493c-bd5a-c8a134fb9629" />
-  <figcaption><em>Pull list developing pull list, December 2026</em></figcaption>
+  <figcaption><em>Pull List developing Pull List, December 2026</em></figcaption>
 </figure>
 
