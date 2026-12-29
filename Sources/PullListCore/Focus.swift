@@ -68,8 +68,8 @@ struct FocusRequest: Equatable, Sendable {
             let descriptions = steps.enumerated().map { index, step in
                 var mode = step.engage ? "human" : "waiting"
                 if let action = step.action {
-                    if !state.hasCodespaceRoute(for: action, on: pr) {
-                        mode = "no pool"
+                    if action == .testCodespace && !state.canTest(pr) {
+                        mode = "no test group"
                     } else if index == 0 && state.canAutoRun(step, on: pr) {
                         mode = "auto"
                     } else {
@@ -215,7 +215,8 @@ extension AppState {
             let selected = try codespaceRouting.agent(in: pool, pinned: nil)
             focus.codespace = selected.name
             // No checkout setup: a board query must not trigger worktree cleanup.
-            try await CodespaceRunner.ensureStarted(selected)
+            _ = try await codespaces.prepare(selected.name, busy: { self.codespaceRouting.busy },
+                                             isCurrent: { self.focusRequest?.sameConfiguration(as: request) == true })
             try checkFocus(request)
             _ = try codespaceRouting.agent(in: pool, pinned: selected.name)
         }
