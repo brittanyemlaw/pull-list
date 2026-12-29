@@ -189,6 +189,7 @@ If you don't have any lanes yet, Export is disabled. You can start by saving a J
     "id": "deploy",
     "label": "Deploy",
     "match": "deploy-approval",
+    "hideOnDraft": true,
     "link": "https://example.com/{owner}/{repo}/approvals/{number}",
     "passingTint": "teal"
   }
@@ -197,7 +198,9 @@ If you don't have any lanes yet, Export is disabled. You can start by saving a J
 
 Choose **Settings › Workflow › Import Check Lanes…** and review the preview before importing. Each `id` must be unique in the file. Importing an existing ID replaces that lane or overrides a plugin lane, leaving unrelated lanes alone.
 
-Only `id`, `label`, and `match` are required. Matching is a case-insensitive substring of the check name. `link` is a fallback when the check has no URL. Set `"hidden": true` to exclude a check without showing a separate pill.
+Only `id`, `label`, and `match` are required. Matching is a case-insensitive substring of the check name. `link` is a fallback when the check has no URL.
+
+With `"hideOnDraft": true`, the deployment approval appears once the PR is ready for review and disappears if it goes back to draft. Leave it out or set it to `false` to show the lane on drafts too. `"hidden": true` always hides the lane. Matching checks stay out of main CI either way.
 
 **Lanes apply across repositories.** They can change when Pull List shows `ready to ship`, but they don't change GitHub's merge rules.
 

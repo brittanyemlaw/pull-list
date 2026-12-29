@@ -7,13 +7,42 @@ import WebKit
 func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: ReviewState,
           issue: Bool = false, parent: String? = nil, draft: Bool = false,
           repo: String = "sample/atlas", head: String? = nil, queued: Bool = false,
-          updatedAt: Date = Date(timeIntervalSince1970: 1_700_000_000)) -> WorkItem {
+          updatedAt: Date = Date(timeIntervalSince1970: 1_700_000_000), lanes: [String: LaneResult] = [:]) -> WorkItem {
     WorkItem(id: "\(number)", kind: issue ? .issue : .pullRequest, number: number, title: title,
              repo: repo, url: "https://example.org/\(number)", isDraft: draft,
              updatedAt: updatedAt, checks: checks, review: review,
-             copilot: .absent, lastFeedbackAt: nil, mergeable: issue ? nil : "MERGEABLE", lanes: [:],
+             copilot: .absent, lastFeedbackAt: nil, mergeable: issue ? nil : "MERGEABLE", lanes: lanes,
              queueState: queued ? "QUEUED" : nil, queuePosition: queued ? 2 : nil, headOid: head, checksDeferred: false, headCommittedAt: nil,
              copilotReviewedAt: nil, relations: [issue ? .assigned : .authored], parentID: parent)
+}
+
+private final class BoardLanes: PullListPlugin {
+    let lanes = [
+        LaneSpec(id: "lint", label: "Lint", match: "lint"),
+        LaneSpec(id: "deploy", label: "Deploy", match: "approval", hideOnDraft: true),
+        LaneSpec(id: "docs", label: "Docs", match: "docs", hideOnDraft: false),
+        LaneSpec(id: "gate", label: "Gate", match: "gate", hidden: true, hideOnDraft: true)
+    ]
+}
+
+@Test @MainActor func draftChangesOnlyHideOptedInLanes() {
+    let state = AppState(previewItems: [])
+    state.install([BoardLanes()])
+    let contexts = ["build", "lint", "deploy-approval", "docs", "gate"].map {
+        CheckContext(name: $0, status: "COMPLETED", conclusion: $0 == "deploy-approval" ? "FAILURE" : "SUCCESS", url: nil)
+    }
+    let results = Dictionary(uniqueKeysWithValues: state.lanes.map { ($0.id, ChecksSummary.lane($0, contexts)) })
+        .compactMapValues { $0 }
+    let ci = ChecksSummary.rollup(contexts, required: ["build", "deploy-approval"], excluding: state.lanes)
+    #expect(state.visibleLanes.map(\.id) == ["lint", "deploy", "docs"])
+    for draft in [true, false, true] {
+        let pr = item(42, "Offline maps", ci.state, .none, draft: draft, lanes: results)
+        state.pullRequests = [pr]
+        #expect(pr.checks == .success)
+        #expect(pr.lanes["deploy"]?.state == .failing)
+        let expected = draft ? ["Lint passing", "Docs passing"] : ["Lint passing", "Deploy failing", "Docs passing"]
+        #expect(state.webRow(pr).lanes == expected)
+    }
 }
 
 @Test(arguments: [CodespaceTest.Status.blocked, .interrupted], [true, false])
@@ -362,6 +391,15 @@ struct MacInterfaceTests {
             try await captureMacBoard(board, in: directory, prefix: prefix)
         }
     }
+    let results = ["lint": LaneResult(state: .passing, url: nil), "deploy": LaneResult(state: .failing, url: nil),
+                   "docs": LaneResult(state: .pending, url: nil)]
+    let lanes = AppState(previewItems: [
+        item(41, "Keep downloaded regions", .success, .none, draft: true, lanes: results),
+        item(43, "Show download progress", .success, .reviewRequired, lanes: results)
+    ])
+    lanes.install([BoardLanes()])
+    try await captureMacBoard(lanes, in: directory, prefix: "lanes-")
+    try await captureWebBoard(lanes, in: directory, prefix: "lanes-")
     try captureCodespaceSettings(in: directory)
 
     let batch = AppState(previewItems: [

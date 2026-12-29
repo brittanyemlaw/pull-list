@@ -45,7 +45,13 @@ struct CheckLaneImportView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: "\(lane.label) (\(lane.id))").bold()
                         Text("Check name contains: \(lane.match)")
-                        Text(lane.hidden == true ? "Hidden from the board" : "Shown as a separate chip")
+                        if lane.hidden == true {
+                            Text("Hidden from the board")
+                        } else if lane.hideOnDraft == true {
+                            Text("Hidden on draft PRs")
+                        } else {
+                            Text("Shown as a separate chip")
+                        }
                         if proposal.replaced.contains(lane.id) {
                             Text("Replaces an existing lane").foregroundStyle(.orange)
                         }

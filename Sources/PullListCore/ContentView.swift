@@ -1239,7 +1239,7 @@ struct WorkItemRow: View {
 
     @ViewBuilder
     private func laneChip(_ spec: LaneSpec) -> some View {
-        if let result = pr.lanes[spec.id] {
+        if let result = pr.visibleLaneResult(spec) {
             let tint: Color = {
                 switch result.state {
                 case .passing: return Color(named: spec.passingTint) ?? .green
