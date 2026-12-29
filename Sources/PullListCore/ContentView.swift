@@ -7,6 +7,11 @@ struct ContentView: View {
     @State private var listWidth: CGFloat = .infinity
     @State private var search = ""
     @State private var showingRollout: Bool
+    @State private var selectedTab: UUID?
+    @State private var editingTab = false
+    @State private var renaming = false
+    @State private var tabName = ""
+    @State private var includeNew = true
     @State private var collapsed: Set<String>
     @State private var viewport = BoardViewport()
     @State private var moveRevision = 0
@@ -27,7 +32,7 @@ struct ContentView: View {
     private var hiddenFocus: Set<String> {
         guard !collapsed.isEmpty, searchTerm.isEmpty, let key = state.focus.key,
               let item = state.pullRequests.first(where: { $0.key == key }) else { return [] }
-        return BoardRow.ancestors(of: item.id, in: state.boardRows())
+        return BoardRow.ancestors(of: item.id, in: state.boardRows(in: selectedTab))
             .intersection(collapsed)
     }
 
@@ -48,16 +53,7 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if state.workflow.rolloutBatching, state.signedIn {
-                Picker("View", selection: $showingRollout) {
-                    Text("Board").tag(false)
-                    Text("Rollout").tag(true)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
-                .padding(.top, 10)
-            }
+            if state.signedIn { tabs }
             if showingRollout, state.workflow.rolloutBatching, state.signedIn {
                 rollout
             } else {
@@ -69,9 +65,91 @@ struct ContentView: View {
         .onChange(of: state.workflow.rolloutBatching && state.signedIn) { _, enabled in
             if !enabled { showingRollout = false }
         }
+        .onChange(of: state.boardTab(selectedTab)?.id) { _, id in
+            if id == nil {
+                editingTab = false
+                selectedTab = nil
+            }
+        }
         .frame(minWidth: 560, minHeight: 420)
         .sheet(item: Binding(get: { state.sheet }, set: { state.sheet = $0 })) { request in
             DetailSheetHost(request: request, state: state)
+        }
+    }
+
+    private func tabButton(_ title: String, id: UUID? = nil, rollout: Bool = false) -> some View {
+        let active = showingRollout == rollout && (rollout || selectedTab == id)
+        return Button {
+            showingRollout = rollout
+            if !rollout { selectedTab = id }
+        } label: {
+            Text(verbatim: title).fontWeight(active ? .semibold : .regular).lineLimit(1).frame(maxWidth: 190)
+        }
+        .buttonStyle(.bordered)
+        .overlay(alignment: .bottom) {
+            if active { Capsule().fill(Color.accentColor).frame(height: 3).offset(y: 4) }
+        }
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .id(rollout ? "rollout" : id?.uuidString ?? "board")
+    }
+
+    private var tabs: some View {
+        HStack {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    HStack {
+                        tabButton("Board")
+                        ForEach(state.boardTabs) { tab in
+                            tabButton(Redactor.text(tab.name, state.redacted), id: tab.id)
+                        }
+                        if state.workflow.rolloutBatching { tabButton("Rollout", rollout: true) }
+                    }
+                    .padding(4)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .onChange(of: showingRollout ? "rollout" : selectedTab?.uuidString ?? "board") { _, id in
+                    proxy.scrollTo(id, anchor: .center)
+                }
+            }
+            Button {
+                renaming = false
+                tabName = ""
+                includeNew = state.boardTab(selectedTab)?.includeNew ?? true
+                editingTab = true
+            } label: {
+                Label("New Board Tab", systemImage: "plus.circle").labelStyle(.iconOnly)
+            }
+            .help("New Board Tab")
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .sheet(isPresented: $editingTab) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(renaming ? "Rename Tab" : "New Board Tab").font(.headline)
+                if state.redacted {
+                    SecureField("Tab name", text: $tabName)
+                } else {
+                    TextField("Tab name", text: $tabName)
+                }
+                if !renaming { Toggle("Include new repositories", isOn: $includeNew) }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { editingTab = false }.keyboardShortcut(.cancelAction)
+                    Button(renaming ? "Rename" : "Create") {
+                        if renaming {
+                            if let selectedTab { state.renameTab(selectedTab, to: tabName) }
+                        } else {
+                            selectedTab = state.createTab(tabName, copying: selectedTab, includeNew: includeNew)
+                            showingRollout = false
+                        }
+                        editingTab = false
+                    }
+                    .disabled(tabName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20)
+            .frame(width: 320)
         }
     }
 
@@ -254,13 +332,26 @@ private struct BoardHeader: View {
     }
 
     private var repositoryMenu: some View {
-        let repositories = state.boardRepositories
+        let id = selectedTab
+        let repositories = state.repositories(in: id)
         let filtered = repositories.contains { !$0.visible }
         return Menu {
-            Button("Show All") { state.showAllRepositories() }
+            if let tab = state.boardTab(id) {
+                Button("Rename Tab…") {
+                    renaming = true
+                    tabName = state.redacted ? "" : tab.name
+                    editingTab = true
+                }
+                Button("Remove Tab", role: .destructive) { state.removeTab(tab.id) }
+                Toggle("Include new repositories", isOn: Binding(
+                    get: { tab.includeNew }, set: { state.setIncludeNew($0, in: tab.id) }
+                ))
+                Divider()
+            }
+            Button("Show All") { state.showAllRepositories(in: id) }
             Divider()
             ForEach(repositories, id: \.name) { repo in
-                Toggle(isOn: Binding(get: { repo.visible }, set: { state.setRepository(repo.name, visible: $0) })) {
+                Toggle(isOn: Binding(get: { repo.visible }, set: { state.setRepository(repo.name, visible: $0, in: id) })) {
                     Text(verbatim: Redactor.text(repo.name, state.redacted))
                 }
             }
@@ -307,7 +398,7 @@ extension ContentView {
         if !state.signedIn {
             SignInView(state: state)
         } else if !state.pullRequests.isEmpty {
-            let rows = state.boardRows(collapsed: collapsed, search: searchTerm)
+            let rows = state.boardRows(collapsed: collapsed, search: searchTerm, in: selectedTab)
             let hidden = hiddenFocus
             let companionColumn = rows.contains { row in
                 guard case .item(let item, _) = row.content else { return false }
@@ -318,6 +409,13 @@ extension ContentView {
                 return count > 0
             }
             let gutter: CGFloat = searchTerm.isEmpty && hasGroups ? 22 : 0
+            let indentWidth: CGFloat = 20
+            let pillWidth = ChipMetrics.total(lanes: state.visibleLanes, companion: companionColumn)
+            let stacked = Set(rows.compactMap { row -> String? in
+                guard case .item = row.content else { return nil }
+                let width = listWidth - CGFloat(row.depth) * indentWidth - gutter
+                return ChipMetrics.budget(listWidth: width) < pillWidth ? row.id : nil
+            })
             VStack(spacing: 0) {
                 if let error = state.errorMessage {
                     errorBanner(state.redacted ? "sync failed" : error)
@@ -331,7 +429,7 @@ extension ContentView {
                 }
                 List {
                     ForEach(rows) { row in
-                        let indent = CGFloat(row.depth) * 20
+                        let indent = CGFloat(row.depth) * indentWidth
                         switch row.content {
                         case .heading(let title):
                             HStack(spacing: 12) {
@@ -348,7 +446,7 @@ extension ContentView {
                             HStack(spacing: 0) {
                                 if expandable { disclosure(row.id, label: "\(count) items", containsFocus: hidden.contains(row.id)) }
                                 WorkItemRow(pr: item, state: state, listWidth: listWidth - indent - gutter,
-                                            companionColumn: companionColumn, childCount: count)
+                                            inline: !stacked.contains(row.id), companionColumn: companionColumn, childCount: count)
                                     .padding(.leading, expandable ? 0 : gutter)
                                     .background(BoardTableReader(viewport: viewport))
                             }
@@ -362,16 +460,16 @@ extension ContentView {
                     } : nil)
                 }
                 .onChange(of: BoardOrder(ids: rows.map(\.id), search: searchTerm, collapsed: collapsed,
-                                         sort: state.sortMode, move: moveRevision)) { old, new in
+                                         sort: state.sortMode, move: moveRevision, stacked: stacked)) { old, new in
                     viewport.preserve(from: old, to: new)
                 }
                 .overlay {
                     if rows.isEmpty {
-                        if state.boardRepositories.allSatisfy({ !$0.visible }) {
+                        if state.repositories(in: selectedTab).allSatisfy({ !$0.visible }) {
                             ContentUnavailableView {
                                 Label("All repositories hidden", systemImage: "line.3.horizontal.decrease.circle")
                             } actions: {
-                                Button("Show All") { state.showAllRepositories() }
+                                Button("Show All") { state.showAllRepositories(in: selectedTab) }
                             }
                         } else if !searchTerm.isEmpty {
                             ContentUnavailableView.search(text: searchTerm)
@@ -586,6 +684,7 @@ struct WorkItemRow: View {
     let pr: WorkItem
     let state: AppState
     var listWidth: CGFloat = .infinity
+    let inline: Bool
     var companionColumn = false
     var childCount = 0
 
@@ -690,10 +789,6 @@ struct WorkItemRow: View {
 
     private var pillBudget: CGFloat {
         ChipMetrics.budget(listWidth: listWidth)
-    }
-
-    private var inline: Bool {
-        pillBudget >= ChipMetrics.total(lanes: state.visibleLanes, companion: companionColumn)
     }
 
     private var pillLayout: PillLayout {

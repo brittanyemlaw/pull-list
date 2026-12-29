@@ -354,10 +354,14 @@ struct RolloutTests {
         state.annotations.record(AgentPrompt.buildPulls(report), issue: "Team/App#1", account: "preview")
         let other = #"{"pullRequests":[{"url":"https://github.com/team/app/pull/5","featureFlags":["gate","<other>"]}]}"#
         state.annotations.record(AgentPrompt.buildPulls(other), issue: "team/app#3", account: "preview")
+        let tab = try #require(state.createTab("Empty", copying: nil, includeNew: false))
+        state.setRepository(first.repo, visible: false, in: tab)
+        #expect(state.webRows(in: tab).isEmpty)
         let rows = try #require(state.rolloutRows)
         #expect(rows.map(\.id) == [issue, "team/app#3"])
         #expect(rows.first?.shared == ["gate"])
-        let page = WebPages.list([], repositories: state.boardRepositories, rollout: rows, showingRollout: true)
+        let page = WebPages.list([], repositories: state.repositories(in: tab), rollout: rows, showingRollout: true,
+                                 boardTabs: state.boardTabs, tabID: tab)
         #expect(!page.contains("/repositories"))
         #expect(!page.contains("All repositories hidden"))
         #expect(page.contains("&lt;other&gt;"))

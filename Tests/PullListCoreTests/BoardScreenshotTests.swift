@@ -7,10 +7,11 @@ import WebKit
 
 func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: ReviewState,
           issue: Bool = false, parent: String? = nil, draft: Bool = false,
-          repo: String = "sample/atlas", head: String? = nil, queued: Bool = false) -> WorkItem {
+          repo: String = "sample/atlas", head: String? = nil, queued: Bool = false,
+          updatedAt: Date = Date(timeIntervalSince1970: 1_700_000_000)) -> WorkItem {
     WorkItem(id: "\(number)", kind: issue ? .issue : .pullRequest, number: number, title: title,
              repo: repo, url: "https://example.org/\(number)", isDraft: draft,
-             updatedAt: Date(timeIntervalSince1970: 1_700_000_000), checks: checks, review: review,
+             updatedAt: updatedAt, checks: checks, review: review,
              copilot: .absent, lastFeedbackAt: nil, mergeable: issue ? nil : "MERGEABLE", lanes: [:],
              queueState: queued ? "QUEUED" : nil, queuePosition: queued ? 2 : nil, headOid: head, checksDeferred: false, headCommittedAt: nil,
              copilotReviewedAt: nil, relations: [issue ? .assigned : .authored], parentID: parent)
@@ -77,11 +78,19 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     #expect(old.targetRow(for: 2, in: order(["e"])) == nil)
 }
 
-@MainActor private func checkScrollPosition(width: Int) async throws {
+@MainActor private func checkScrollPosition(width: Int? = nil) async throws {
     _ = NSApplication.shared
-    let items = (100..<180).map { item($0, "Change \($0)", .pending, .none) }
+    let items = (100..<180).map {
+        item($0, "Change \($0)", .pending, .none, updatedAt: Date(timeIntervalSince1970: 1_700_000_000 - Double($0)))
+    }
     let state = AppState(previewItems: items)
-    let frame = NSRect(x: 0, y: 0, width: width, height: 480)
+    let savedSort = UserDefaults.standard.object(forKey: "sortMode")
+    if width == nil { state.sortMode = .updated }
+    defer {
+        if width == nil { UserDefaults.standard.set(savedSort, forKey: "sortMode") }
+    }
+    let inlineWidth = ChipMetrics.total(lanes: state.visibleLanes) - ChipMetrics.budget(listWidth: 0)
+    let frame = NSRect(x: 0, y: 0, width: width.map { CGFloat($0) } ?? (inlineWidth + ChipMetrics.companion / 2), height: 480)
     let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
     let host = NSHostingView(rootView: ContentView(state: state))
     window.contentView = host
@@ -114,14 +123,31 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     scroll(to: 32)
     let anchor = items[32].id
     try await check(anchor, "initial scroll")
-    let changed = item(133, "Change 133", .failure, .none)
-    state.pullRequests[33] = changed
+    let changed = item(110, "Change 110", .failure, .none, updatedAt: items[10].updatedAt)
+    state.pullRequests[10] = changed
     try await check(anchor, "checks failed")
+    let ids = state.boardRows().map(\.id)
+    let originalHeight = list.rect(ofRow: 32).height
     state.codespaceTests[changed.key] = CodespaceTest(status: .queued, startedAt: .now, updatedAt: .now)
     try #require(state.pill(for: changed)?.companion != nil)
+    try #require(state.boardRows().map(\.id) == ids)
     try await check(anchor, "second pill appeared")
+    if width == nil { try #require(list.rect(ofRow: 32).height > originalHeight) }
     state.codespaceTests[changed.key] = nil
+    try #require(state.boardRows().map(\.id) == ids)
     try await check(anchor, "second pill disappeared")
+    if width == nil {
+        try #require(list.rect(ofRow: 32).height == originalHeight)
+        var refreshed = items
+        refreshed[60] = item(160, "Change 160", .success, .none, updatedAt: items[0].updatedAt.addingTimeInterval(1))
+        await state.refresh {
+            .init(account: "preview", items: refreshed, details: [:], warnings: [])
+        }
+        try #require(state.boardRows().count == ids.count)
+        try #require(state.boardRows()[33].id == anchor)
+        try await check(anchor, "updated item moved above viewport")
+        return
+    }
     for _ in 0..<2 {
         await state.refresh {
             try await check(anchor, "refreshing")
@@ -198,6 +224,57 @@ struct MacInterfaceTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func boardRespectsScrollBeforeQueuedCorrection(userScrolled: Bool) async throws {
+        @MainActor final class Rows: NSObject, NSTableViewDataSource {
+            var ids = (0..<50).map { String($0) }
+            func numberOfRows(in tableView: NSTableView) -> Int { ids.count }
+            func tableView(_ tableView: NSTableView, objectValueFor tableColumn: NSTableColumn?, row: Int) -> Any? {
+                ids[row]
+            }
+        }
+
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 400, height: 200)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let scrollView = NSScrollView(frame: frame)
+        window.contentView = scrollView
+        let list = NSTableView(frame: frame)
+        list.addTableColumn(NSTableColumn(identifier: .init("item")))
+        let rows = Rows()
+        defer { withExtendedLifetime((window, rows)) {} }
+        list.dataSource = rows
+        scrollView.documentView = list
+        list.reloadData()
+        window.layoutIfNeeded()
+        list.scroll(NSPoint(x: 0, y: list.rect(ofRow: 10).minY + 5))
+        let origin = list.visibleRect.origin
+        let height = list.frame.height
+        try #require(origin.y > 0)
+
+        let viewport = BoardViewport()
+        viewport.table = list
+        let old = BoardOrder(ids: rows.ids, search: "", collapsed: [], sort: .custom, move: 0)
+        let new = BoardOrder(ids: rows.ids + ["50"], search: "", collapsed: [], sort: .custom, move: 0)
+        viewport.preserve(from: old, to: new)
+        // Stay on the main actor without yielding until both changes are visible.
+        rows.ids = new.ids
+        list.reloadData()
+        window.layoutIfNeeded()
+        let growth = list.frame.height - height
+        try #require(growth > 0)
+        let y = origin.y + growth + (userScrolled ? 40 : 0)
+        list.scroll(NSPoint(x: origin.x, y: y))
+        try #require(list.visibleRect.minY == y)
+
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(list.visibleRect.minY == (userScrolled ? y : origin.y))
+    }
+
+    @Test func boardKeepsScrollPositionAcrossPillLayoutsAndReordering() async throws {
+        try await checkScrollPosition()
+    }
+
     @Test(arguments: [610, 800, 1180])
     func boardKeepsScrollPosition(width: Int) async throws {
         try await checkScrollPosition(width: width)
@@ -256,6 +333,9 @@ struct MacInterfaceTests {
         item(45, "Add a keyboard shortcut to recenter the map", .success, .none, draft: true),
     ], previewDefaults: defaults)
 
+    for name in ["Maps", "Trail maintenance", "Route planning", "Offline downloads"] {
+        _ = try #require(state.createTab(name, copying: nil, includeNew: true))
+    }
     state.focus.key = "sample/atlas#40"
     for pr in state.pullRequests where pr.number == 41 || pr.number == 44 {
         state.agentRuns[pr.key] = blockedRun(pr, kind: pr.isDraft ? .autofix : .fixhelp)
@@ -429,11 +509,12 @@ struct MacInterfaceTests {
     let row = state.webRow(pr)
     let panel = WebItem(row: row, menu: [], notes: "", run: nil, test: nil, chat: state.chats[pr.key],
                         canRunAgent: false, buildDisabled: false, pane: .chat, canChat: true)
+    let tabs = (1...20).map { BoardTab(id: UUID(), name: "Region \($0)", includeNew: true, visible: []) }
     let board = WebPages.list([
         BoardEntry(id: "group", depth: 0, content: .heading("Maps")),
         BoardEntry(id: "nested", depth: 1, content: .heading("Regions")),
         BoardEntry(id: pr.key, depth: 2, content: .item(row, childCount: 0))
-    ], repositories: state.boardRepositories, rollout: [])
+    ], repositories: state.boardRepositories, rollout: [], boardTabs: tabs)
     let html = board.replacingOccurrences(of: "\"/logo.svg\"", with: "\"data:,\"")
         .replacingOccurrences(of: "<script src=\"/app.js\"></script>", with: """
         <script>
@@ -445,13 +526,19 @@ struct MacInterfaceTests {
         """)
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
-    let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 390, height: 700), configuration: configuration)
+    let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 2560, height: 700), configuration: configuration)
     _ = try #require(web.loadHTMLString(html, baseURL: URL(string: "https://board.invalid/")))
     for _ in 0..<250 {
         if !web.isLoading { break }
         try await Task.sleep(for: .milliseconds(20))
     }
     try #require(!web.isLoading)
+    let boardVisible = try await web.callAsyncJavaScript("""
+    const strip = document.querySelector('.tabs section');
+    const board = strip.querySelector('a[aria-current]').getBoundingClientRect();
+    return strip.scrollWidth > strip.clientWidth && board.left >= strip.getBoundingClientRect().left;
+    """, arguments: [:], in: nil, contentWorld: .page)
+    #expect(boardVisible as? Bool == true)
     for width in [390, 768, 1180, 1600] {
         web.setFrameSize(NSSize(width: width, height: 700))
         let fits = try await web.callAsyncJavaScript("""
@@ -546,7 +633,7 @@ struct MacInterfaceTests {
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: assets) }
     let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
-                             rollout: state.rolloutRows, showingRollout: rollout)
+                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
         .replacingOccurrences(of: "\"/logo.svg\"", with: "\"logo.svg\"")
         .replacingOccurrences(of: "\"/app.js\"", with: "\"app.js\"")
     let page = assets.appendingPathComponent("web.html")
@@ -596,6 +683,24 @@ struct MacInterfaceTests {
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         try png.write(to: directory.appendingPathComponent("\(prefix)\(rollout ? "rollout-" : "")web-\(width).png"))
         if rollout { continue }
+        let creation = try await web.evaluateJavaScript("""
+        (() => {
+          const plus = document.querySelector('.tabs summary');
+          if (plus.getBoundingClientRect().right > innerWidth || document.documentElement.scrollWidth > innerWidth) return null;
+          plus.click();
+          const form = document.querySelector('.tabs details[open] form');
+          form.elements.name.value = 'Routes';
+          const fields = new URLSearchParams(new FormData(form)).toString();
+          plus.click();
+          return fields;
+        })()
+        """)
+        let fieldsForTab = WebPages.form(try #require(creation as? String))
+        let preview = AppState(previewItems: state.pullRequests)
+        let location = preview.editTabFromWeb(fieldsForTab, target: nil)
+        let created = try #require(preview.boardTabs.first)
+        #expect(location == "/?tab=\(created.id)")
+        #expect(created.includeNew && created.name == "Routes")
         if state.pullRequests.contains(where: { $0.number == 42 }) {
             let cancelled = try await web.evaluateJavaScript("""
             (() => {
@@ -624,6 +729,9 @@ struct MacInterfaceTests {
         """)
         let fields = WebPages.form(try #require(submission as? String))
         #expect(fields == ["repo": "sample/atlas", "visible": "0"])
+        #expect(preview.filterFromWeb(fields, in: created.id))
+        #expect(preview.boardRows(in: created.id).isEmpty)
+        #expect(!preview.boardRows().isEmpty)
         let dialogs = ["a-b/c#42", "a/b-c#42"].enumerated().map { index, key in
             WebPages.mergeButton(MergeOffer(id: "\(index)", key: key, head: "abc", base: "main", actions: [.squash]))
         }.joined()

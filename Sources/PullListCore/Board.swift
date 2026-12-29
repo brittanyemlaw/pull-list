@@ -1,5 +1,12 @@
 import SwiftUI
 
+struct BoardTab: Identifiable, Codable, Sendable {
+    let id: UUID
+    var name: String
+    var includeNew: Bool
+    var visible: Set<String>
+}
+
 struct BoardRepository: Sendable {
     let name: String
     let visible: Bool
