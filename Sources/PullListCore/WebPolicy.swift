@@ -7,7 +7,8 @@ extension AppState {
 
     /// A past successful push doesn't guarantee the next Codespace can push. Treat any possible Mac fallback as local.
     func agentOnMac(_ kind: AgentKind, _ pr: WorkItem) -> Bool {
-        switch AgentDispatch.environment(for: kind, defaults: boardDefaults ?? .standard) {
+        switch AgentDispatch.environment(for: kind, repo: pr.repo, pools: codespaces.pools,
+                                         defaults: boardDefaults ?? .standard) {
         case .cli, .app:
             return true
         case .cloud:
@@ -37,12 +38,8 @@ extension AppState {
 
     /// Auto may start any agent, so it can be turned on from the web only when none of them could run on this Mac.
     var webCanTurnAutoOn: Bool {
-        AgentKind.allCases.filter { $0 != .focus }.allSatisfy { kind in
-            switch AgentDispatch.environment(for: kind, defaults: boardDefaults ?? .standard) {
-            case .cli, .app: return false
-            case .cloud: return true
-            case .codespace: return !kind.isFix && kind != .build && kind != .adr
-            }
+        AgentKind.allCases.filter { $0 != .focus }.allSatisfy {
+            AgentDispatch.environment(for: $0, defaults: boardDefaults ?? .standard) == .cloud
         }
     }
 

@@ -90,17 +90,17 @@ extension AgentKind {
         case (.build, .cli):
             return "Fresh worktrees on a new branch in the item's repo plus your extra repos. It can commit, push that branch and open draft pull requests."
         case (.test, .cli):
-            return "A fresh scratch folder on this Mac and a Codespace from the matching test pool. Commit, push, pr and issue commands, gh api, and creating or deleting Codespaces are denied."
+            return "A fresh scratch folder on this Mac and a Codespace from the matching test group. Commit, push, pr and issue commands, gh api, and creating or deleting Codespaces are denied."
         case (.plan, .codespace):
-            return "Read-only worktrees of the default branch of the item's repo plus your extra repos, in the matching agent pool. The agent uses the Codespace's GitHub access. Commit, push, comments, edits, pr create and gh api are denied."
+            return "Read-only worktrees of the default branch of the item's repo plus your extra repos, in the matching agent group. The agent uses the Codespace's GitHub access. Commit, push, comments, edits, pr create and gh api are denied."
         case (.autofix, .codespace):
-            return "A worktree of the pull request's branch in the matching agent pool, using the Codespace's GitHub access. It can commit, push the branch and comment; force-push, merge, close, ready, pr edit and pr create are denied. If the Codespace can't push, the run moves to this Mac by default. Turn on Never fall back to this Mac in the pool to fail instead and allow typed web instructions."
+            return "A worktree of the pull request's branch in the matching agent group, using the Codespace's GitHub access. It can commit, push the branch and comment; force-push, merge, close, ready, pr edit and pr create are denied. If the Codespace can't push, the run moves to this Mac by default. Turn on Never fall back to this Mac in the group to fail instead and allow typed web instructions."
         case (.fixhelp, .codespace):
-            return "The first round is review only: commit, push, comments, reviews and gh api are denied too. Later rounds follow Autofix's fallback rules. Turn on Never fall back to this Mac in the pool to allow typed web instructions and fail if the Codespace can't push."
+            return "The first round is review only: commit, push, comments, reviews and gh api are denied too. Later rounds follow Autofix's fallback rules. Turn on Never fall back to this Mac in the group to allow typed web instructions and fail if the Codespace can't push."
         case (.build, .codespace):
-            return "Fresh worktrees on a new branch in the matching agent pool. It commits, pushes and opens draft pull requests in the repos the Codespace can push to; for extra repos it can only read, it describes the changes in the pull request instead. If it can't push to the issue's own repo, the build runs on this Mac unless the pool has Never fall back to this Mac on. Then it fails instead."
+            return "Fresh worktrees on a new branch in the matching agent group. It commits, pushes and opens draft pull requests in the repos the Codespace can push to; for extra repos it can only read, it describes the changes in the pull request instead. If it can't push to the issue's own repo, the build runs on this Mac unless the group has Never fall back to this Mac on. Then it fails instead."
         case (.chat, .codespace):
-            return "A checkout of the pull request's branch (or the default branch for issues) in the matching agent pool, using the Codespace's GitHub access. A conversation stays where it started. Force-push, merge, close and issue close are denied."
+            return "A checkout of the pull request's branch (or the default branch for issues) in the matching agent group, using the Codespace's GitHub access. A conversation stays where it started. Force-push, merge, close and issue close are denied."
         case (.chat, .cli):
             return "A checkout of the pull request's branch (or the default branch for issues) on this Mac, with your git and gh access. Force-push, merge, close and issue close are denied."
         default:
@@ -144,8 +144,16 @@ enum AgentDispatch {
     static func reposKey(_ kind: AgentKind) -> String { "agent.\(kind.rawValue).extraRepos" }
     static func repoOverridesKey(_ kind: AgentKind) -> String { "\(reposKey(kind)).overrides" }
 
-    static func job(_ kind: AgentKind, for repo: String) -> AgentJob {
-        AgentJob(kind: kind, environment: environment(for: kind), model: model(for: kind), extraRepos: extraRepos(for: kind, repo: repo))
+    static func job(_ kind: AgentKind, for repo: String, pools: [CodespacePool]) -> AgentJob {
+        AgentJob(kind: kind, environment: environment(for: kind, repo: repo, pools: pools),
+                 model: model(for: kind), extraRepos: extraRepos(for: kind, repo: repo))
+    }
+
+    static func environment(for kind: AgentKind, repo: String, pools: [CodespacePool],
+                            defaults: UserDefaults = .standard) -> AgentEnvironment {
+        let preferred = environment(for: kind, defaults: defaults)
+        if preferred == .codespace, CodespacePool.match(repo, role: .agents, in: pools) == nil { return .cli }
+        return preferred
     }
 
     static func environment(for kind: AgentKind, defaults: UserDefaults = .standard) -> AgentEnvironment {

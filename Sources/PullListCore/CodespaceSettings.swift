@@ -9,21 +9,22 @@ struct CodespaceSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Codespace pools").font(.headline)
+                Text("Codespace groups").font(.headline)
                 Spacer()
                 if settings.checking { ProgressView().controlSize(.small) }
                 Button("Refresh") { state.refreshCodespacePool(force: true) }
                     .disabled(settings.checking || !settings.pools.contains(where: \.enabled))
-                Button("Add Pool…") { editing = PoolDraft() }
+                Button("Add Group…") { editing = PoolDraft() }
             }
             if !settings.pools.contains(where: \.enabled) {
-                Text("Codespaces are off. Add or enable a pool to use Codespaces for tests or agents. Running jobs keep their original Codespace.")
+                Text("Codespaces are off. Add or enable a group to run tests or agents in Codespaces. Agents without a matching group run on this Mac.")
             }
-            Text("Each role uses the most specific enabled pool: repository, then owner, then all repositories. Choose where each agent runs under Agents.")
-            Text("Enabled pools allow background listing and read-only SSH checks of Pull List test checkouts. Jobs can start Codespaces and create checkouts under \(CodespaceRunner.root). Tests may stop a Codespace they started. Running Codespaces can incur charges.")
+            Text("Each role uses the most specific enabled group: repository, then owner, then all repositories. Choose where each agent runs under Agents.")
+            Text("All groups share the five running slots on your GitHub account. If a job needs a slot, Pull List may stop the least recently used Codespace in any enabled group that isn't running a Pull List job, even if you started it yourself.")
+            Text("Enabled groups allow background listing and read-only SSH checks of Pull List test checkouts. Jobs can start Codespaces and create checkouts under \(CodespaceRunner.root). Tests may stop a Codespace they started. Running Codespaces can incur charges.")
                 .foregroundStyle(.secondary)
             if settings.pools.contains(where: { $0.enabled && $0.agents }) {
-                Text("Pool refreshes check free space on /workspaces over SSH without starting stopped agent Codespaces or removing worktrees. Before launching an agent, Pull List checks again. When space is low, it removes idle Pull List agent worktrees, including local changes. Branches stay in their clones, and chats check out again when resumed.")
+                Text("Group refreshes check free space on /workspaces over SSH without starting stopped agent Codespaces or removing worktrees. Before launching an agent, Pull List checks again. When space is low, it removes idle Pull List agent worktrees, including local changes. Branches stay in their clones, and chats check out again when resumed.")
                     .foregroundStyle(.secondary)
             }
             if settings.pools.contains(where: { $0.enabled && $0.tests }) {
@@ -169,7 +170,7 @@ struct PoolDraft: Identifiable, Equatable {
             let name = dedicated.trimmingCharacters(in: .whitespacesAndNewlines)
             guard CodespacePool.validName(name) else { throw .init(message: "Enter a dedicated Codespace name.") }
             if case .names(let names) = selected, !names.contains(name) {
-                throw .init(message: "Include the dedicated Codespace in the pool's names.")
+                throw .init(message: "Include the dedicated Codespace in the group's names.")
             }
             choice = .dedicated(name)
         }
@@ -193,7 +194,7 @@ private struct PoolEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Codespace pool").font(.headline)
+            Text("Codespace group").font(.headline)
             Form {
                 TextField("Applies to", text: $draft.scope, prompt: Text("owner/repo, owner, or *"))
                 Picker("Source", selection: $draft.byName) {
@@ -211,16 +212,16 @@ private struct PoolEditor: View {
                         Text("Dedicated").tag(PoolDraft.Reservation.dedicated)
                     }
                     if draft.reservation == .dedicated { TextField("Dedicated name", text: $draft.dedicated) }
-                    Text("Agents always need a reserved Codespace. Choose Automatic to let Pull List pick one, or Dedicated to specify its name. Tests need a separate Codespace, even in other pools.")
+                    Text("Agents always need a reserved Codespace. Choose Automatic to let Pull List pick one, or Dedicated to specify its name. Tests need a separate Codespace, even in other groups.")
                         .font(.caption)
                     Toggle("Never fall back to this Mac", isOn: $draft.neverFallBack)
-                    Text("Allows typed web instructions for Autofix and Fixhelp in this pool. Write jobs fail if the Codespace can't push to the primary repository.")
+                    Text("Allows typed web instructions for Autofix and Fixhelp in this group. Write jobs fail if the Codespace can't push to the primary repository.")
                         .font(.caption)
                 }
-                Toggle("Enable this pool when saved", isOn: $draft.enabled)
+                Toggle("Enable this group when saved", isOn: $draft.enabled)
             }
             .disabled(checking)
-            Text("Verify lists Codespaces with gh and checks SSH and tools on running matches only. It doesn't start anything or run an agent. Saving an enabled pool allows background checks and jobs.")
+            Text("Verify lists Codespaces with gh and checks SSH and tools on running matches only. It doesn't start anything or run an agent. Saving an enabled group allows background checks and jobs.")
                 .foregroundStyle(.secondary)
             if let validation { Text(validation).foregroundStyle(.orange) }
             if !report.isEmpty {
