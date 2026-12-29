@@ -214,6 +214,50 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
 
 @Suite(.serialized) @MainActor
 struct MacInterfaceTests {
+    @Test(arguments: [false, true])
+    func boardRespectsScrollBeforeQueuedCorrection(userScrolled: Bool) async throws {
+        @MainActor final class Rows: NSObject, NSTableViewDataSource {
+            var ids = (0..<50).map { String($0) }
+            func numberOfRows(in tableView: NSTableView) -> Int { ids.count }
+        }
+
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 400, height: 200)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let scrollView = NSScrollView(frame: frame)
+        window.contentView = scrollView
+        let list = NSTableView(frame: frame)
+        list.addTableColumn(NSTableColumn(identifier: .init("item")))
+        let rows = Rows()
+        defer { withExtendedLifetime((window, rows)) {} }
+        list.dataSource = rows
+        scrollView.documentView = list
+        list.reloadData()
+        window.layoutIfNeeded()
+        list.scroll(NSPoint(x: 0, y: list.rect(ofRow: 10).minY + 5))
+        let origin = list.visibleRect.origin
+        let height = list.frame.height
+        try #require(origin.y > 0)
+
+        let viewport = BoardViewport()
+        viewport.table = list
+        let old = BoardOrder(ids: rows.ids, search: "", collapsed: [], sort: .custom, move: 0)
+        let new = BoardOrder(ids: rows.ids + ["50"], search: "", collapsed: [], sort: .custom, move: 0)
+        viewport.preserve(from: old, to: new)
+        // Stay on the main actor without yielding until both changes are visible.
+        rows.ids = new.ids
+        list.reloadData()
+        window.layoutIfNeeded()
+        let growth = list.frame.height - height
+        try #require(growth > 0)
+        let y = origin.y + growth + (userScrolled ? 40 : 0)
+        list.scroll(NSPoint(x: origin.x, y: y))
+        try #require(list.visibleRect.minY == y)
+
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(list.visibleRect.minY == (userScrolled ? y : origin.y))
+    }
+
     @Test func boardKeepsScrollPositionAcrossPillLayoutsAndReordering() async throws {
         try await checkScrollPosition()
     }
