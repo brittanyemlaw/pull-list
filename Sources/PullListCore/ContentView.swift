@@ -4,16 +4,12 @@ let defaultEmoji = ["🔥", "🧪", "🐛", "🧹", "🚀", "📊", "🔐", "�
 
 struct ContentView: View {
     @Bindable var state: AppState
-    @State private var showingPlugins = false
-    @State private var showingNewIssue = false
     @State private var listWidth: CGFloat = .infinity
-    @State private var narrowHeader = false
     @State private var search = ""
     @State private var showingRollout: Bool
     @State private var collapsed: Set<String>
     @State private var viewport = BoardViewport()
     @State private var moveRevision = 0
-    @FocusState private var searchFocused: Bool
 
     init(state: AppState, collapsed: Set<String> = [], showingRollout: Bool = false) {
         self.state = state
@@ -65,11 +61,7 @@ struct ContentView: View {
             if showingRollout, state.workflow.rolloutBatching, state.signedIn {
                 rollout
             } else {
-                header
-                if separateStatusRow {
-                    codespaceStatus
-                        .padding(.bottom, 8)
-                }
+                BoardHeader(state: state, search: $search)
                 Divider()
                 content
             }
@@ -78,7 +70,6 @@ struct ContentView: View {
             if !enabled { showingRollout = false }
         }
         .frame(minWidth: 560, minHeight: 420)
-        .onGeometryChange(for: Bool.self) { $0.size.width < 900 } action: { narrowHeader = $0 }
         .sheet(item: Binding(get: { state.sheet }, set: { state.sheet = $0 })) { request in
             DetailSheetHost(request: request, state: state)
         }
@@ -90,7 +81,7 @@ struct ContentView: View {
             HStack {
                 Text("Rollout batch").font(.headline)
                 Spacer()
-                refreshButton
+                RefreshButton(state: state)
             }
             .padding(12)
             Divider()
@@ -131,8 +122,28 @@ struct ContentView: View {
             }
         }
     }
+}
 
-    private var header: some View {
+private struct BoardHeader: View {
+    @Bindable var state: AppState
+    @Binding var search: String
+    @State private var showingPlugins = false
+    @State private var showingNewIssue = false
+    @State private var narrowHeader = false
+    @FocusState private var searchFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            controls
+            if separateStatusRow {
+                codespaceStatus
+                    .padding(.bottom, 8)
+            }
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 900 } action: { narrowHeader = $0 }
+    }
+
+    private var controls: some View {
         HStack(spacing: 12) {
             Menu {
                 Picker("Sort By", selection: $state.sortMode) {
@@ -211,7 +222,7 @@ struct ContentView: View {
                 ? "Auto is on: Pull List runs enabled one-click steps for you. Steps that need your approval stay highlighted."
                 : "turn on Auto to have Pull List click one-click next steps for you")
 
-            refreshButton
+            RefreshButton(state: state)
         }
         .padding(12)
     }
@@ -242,21 +253,6 @@ struct ContentView: View {
         }
     }
 
-    private var refreshButton: some View {
-        Button {
-            Task { await state.refresh() }
-        } label: {
-            if state.isLoading {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: "arrow.clockwise")
-            }
-        }
-        .accessibilityLabel("Refresh")
-        .disabled(state.isLoading)
-        .keyboardShortcut("r")
-    }
-
     private var repositoryMenu: some View {
         let repositories = state.boardRepositories
         let filtered = repositories.contains { !$0.visible }
@@ -280,6 +276,32 @@ struct ContentView: View {
         .help("Filter repositories. Hiding repositories doesn’t pause Auto.")
     }
 
+    private func freshnessLabel(_ date: Date) -> String {
+        let stamp = date.formatted(date: .omitted, time: .shortened)
+        return state.isShowingCache ? "cached \(stamp)" : "synced \(stamp)"
+    }
+}
+
+private struct RefreshButton: View {
+    let state: AppState
+
+    var body: some View {
+        Button {
+            Task { await state.refresh() }
+        } label: {
+            if state.isLoading {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "arrow.clockwise")
+            }
+        }
+        .accessibilityLabel("Refresh")
+        .disabled(state.isLoading)
+        .keyboardShortcut("r")
+    }
+}
+
+extension ContentView {
     @ViewBuilder
     private var content: some View {
         if !state.signedIn {
@@ -389,11 +411,6 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(Color.orange.opacity(0.12))
-    }
-
-    private func freshnessLabel(_ date: Date) -> String {
-        let stamp = date.formatted(date: .omitted, time: .shortened)
-        return state.isShowingCache ? "cached \(stamp)" : "synced \(stamp)"
     }
 }
 
