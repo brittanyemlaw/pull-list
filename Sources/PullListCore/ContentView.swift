@@ -4,8 +4,6 @@ let defaultEmoji = ["🔥", "🧪", "🐛", "🧹", "🚀", "📊", "🔐", "�
 
 struct ContentView: View {
     @Bindable var state: AppState
-    @State private var showingPlugins = false
-    @State private var showingNewIssue = false
     @State private var listWidth: CGFloat = .infinity
     @State private var search = ""
     @State private var showingRollout: Bool
@@ -17,7 +15,6 @@ struct ContentView: View {
     @State private var collapsed: Set<String>
     @State private var viewport = BoardViewport()
     @State private var moveRevision = 0
-    @FocusState private var searchFocused: Bool
 
     init(state: AppState, collapsed: Set<String> = [], showingRollout: Bool = false) {
         self.state = state
@@ -60,7 +57,7 @@ struct ContentView: View {
             if showingRollout, state.workflow.rolloutBatching, state.signedIn {
                 rollout
             } else {
-                header
+                BoardHeader(state: state, search: $search, selectedTab: selectedTab, repositoryMenu: repositoryMenu)
                 Divider()
                 content
             }
@@ -162,7 +159,7 @@ struct ContentView: View {
             HStack {
                 Text("Rollout batch").font(.headline)
                 Spacer()
-                refreshButton
+                RefreshButton(state: state)
             }
             .padding(12)
             Divider()
@@ -203,8 +200,30 @@ struct ContentView: View {
             }
         }
     }
+}
 
-    private var header: some View {
+private struct BoardHeader<RepositoryMenu: View>: View {
+    @Bindable var state: AppState
+    @Binding var search: String
+    let selectedTab: UUID?
+    let repositoryMenu: RepositoryMenu
+    @State private var showingPlugins = false
+    @State private var showingNewIssue = false
+    @State private var narrowHeader = false
+    @FocusState private var searchFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            controls
+            if separateStatusRow {
+                codespaceStatus
+                    .padding(.bottom, 8)
+            }
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 900 } action: { narrowHeader = $0 }
+    }
+
+    private var controls: some View {
         HStack(spacing: 6) {
             Menu {
                 Picker("Sort By", selection: $state.sortMode) {
@@ -214,14 +233,16 @@ struct ContentView: View {
                 }
                 .pickerStyle(.inline)
             } label: {
-                ViewThatFits(in: .horizontal) {
-                    Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
-                        .labelStyle(.titleAndIcon)
+                if narrowHeader {
                     Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
                         .labelStyle(.iconOnly)
+                } else {
+                    Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
+                        .labelStyle(.titleAndIcon)
                 }
             }
             .menuStyle(.borderlessButton)
+            .fixedSize()
             .help("Sorted by \(state.sortMode.label)")
 
             repositoryMenu
@@ -262,11 +283,7 @@ struct ContentView: View {
 
             Spacer()
 
-            if let usage = state.codespaceUsage {
-                Label("\(usage.inUse)/\(usage.total) codespaces" + (usage.queued > 0 ? " · \(usage.queued) queued" : ""), systemImage: "shippingbox")
-                    .font(.caption)
-                    .foregroundStyle(usage.inUse == usage.total ? .orange : .secondary)
-            }
+            if !separateStatusRow { codespaceStatus }
 
             if let refreshed = state.lastRefreshed {
                 HStack(spacing: 4) {
@@ -313,24 +330,13 @@ struct ContentView: View {
                 ? "Auto is on: Pull List runs enabled one-click steps for you. Steps that need your approval stay highlighted."
                 : "turn on Auto to have Pull List click one-click next steps for you")
 
-            refreshButton
+            RefreshButton(state: state)
         }
         .padding(12)
     }
 
-    private var refreshButton: some View {
-        Button {
-            Task { await state.refresh() }
-        } label: {
-            if state.isLoading {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: "arrow.clockwise")
-            }
-        }
-        .accessibilityLabel("Refresh")
-        .disabled(state.isLoading)
-        .keyboardShortcut("r")
+    private var separateStatusRow: Bool {
+        narrowHeader && state.codespaces.pools.contains { $0.enabled && $0.agents }
     }
 
     private var labelMenu: some View {
@@ -369,6 +375,35 @@ struct ContentView: View {
         .disabled(!state.signedIn)
     }
 
+    @ViewBuilder
+    private var codespaceStatus: some View {
+        let tests = state.codespaceUsage
+        let agents = state.agentDiskUsage
+        if tests != nil || agents != nil {
+            HStack(spacing: 12) {
+                if let usage = tests {
+                    Label("\(usage.inUse)/\(usage.total) codespaces" + (usage.queued > 0 ? " · \(usage.queued) queued" : ""), systemImage: "shippingbox")
+                        .foregroundStyle(usage.inUse == usage.total ? .orange : .secondary)
+                }
+                if let usage = agents {
+                    Label(usage.disk.label, systemImage: "internaldrive")
+                        .foregroundStyle(usage.disk.isLow ? .orange : .secondary)
+                        .help(usage.help)
+                        .accessibilityLabel(usage.help)
+                }
+            }
+            .font(.caption)
+            .lineLimit(1)
+        }
+    }
+
+    private func freshnessLabel(_ date: Date) -> String {
+        let stamp = date.formatted(date: .omitted, time: .shortened)
+        return state.isShowingCache ? "cached \(stamp)" : "synced \(stamp)"
+    }
+}
+
+extension ContentView {
     private var repositoryMenu: some View {
         let id = selectedTab
         let repositories = state.repositories(in: id)
@@ -404,7 +439,28 @@ struct ContentView: View {
         .fixedSize()
         .help("Filter repositories. Hiding repositories doesn’t pause Auto.")
     }
+}
 
+private struct RefreshButton: View {
+    let state: AppState
+
+    var body: some View {
+        Button {
+            Task { await state.refresh() }
+        } label: {
+            if state.isLoading {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "arrow.clockwise")
+            }
+        }
+        .accessibilityLabel("Refresh")
+        .disabled(state.isLoading)
+        .keyboardShortcut("r")
+    }
+}
+
+extension ContentView {
     @ViewBuilder
     private var content: some View {
         if !state.signedIn {
@@ -548,11 +604,6 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(Color.orange.opacity(0.12))
-    }
-
-    private func freshnessLabel(_ date: Date) -> String {
-        let stamp = date.formatted(date: .omitted, time: .shortened)
-        return state.isShowingCache ? "cached \(stamp)" : "synced \(stamp)"
     }
 }
 
@@ -2775,7 +2826,7 @@ struct AgentSettingsDetail: View {
                 Text("Use owner/repo, owner, or * for all repositories. This also applies on this Mac.")
                     .font(.caption)
                 if !places.contains(.codespace) {
-                    Text("Only This Mac is available. Enable an agent pool covering \(scope) in Settings > Codespaces.")
+                    Text("Only This Mac is available. Enable an agent group covering \(scope) in Settings > Codespaces.")
                         .font(.callout)
                 }
             }
@@ -2821,7 +2872,9 @@ struct AgentSettingsDetail: View {
                 ExtraRepositoriesEditor(kind: kind)
             }
             if kind == .test || chosen == .codespace {
-                Text("Configure a matching \(kind == .test ? "test" : "agent") pool in Settings > Codespaces. Selecting an agent environment alone doesn't enable a pool.")
+                Text(kind == .test
+                     ? "Tests require a matching test group in Settings > Codespaces."
+                     : "If no enabled agent group matches the repository, this runs using Copilot CLI on this Mac.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -2840,7 +2893,7 @@ struct AgentSettingsDetail: View {
         case .plan: return "Sent to the agent for each planning round. {url}, {repo}, {number} and {base} are filled in, {lastRound} gets the previous round's JSON (or \"first round\") and {humanInput} gets your comments (or \"none\"). Either is added at the end if missing. Pull List always adds the reply format (the plan JSON's fields, status meanings and question rules), so the prompt doesn't need to describe it."
         case .build: return "Sent to the agent when you click build on a planned issue. It starts from the default branch and opens a pull request; Pull List doesn't read a reply. {url}, {repo}, {number} and {base} are filled in, and {plan} gets the plan's JSON (added at the end if missing)."
         case .adr: return "Sent to the agent when you click draft ADR on a planned issue whose plan chose the ADR path. It starts from the default branch, writes the ADR following the repo's conventions, and opens a draft pull request; after that it's an ordinary pull request. {url}, {repo}, {number} and {base} are filled in, and {plan} gets the plan's JSON (added at the end if missing)."
-        case .test: return "Runs for draft PRs covered by a test pool. {url}, {repo}, {number}, {head} and {base} are filled in. {codespace} is the assigned Codespace. Tests wait when all matches are busy. Pull List adds a fresh working directory and instructions for the reply (passed, failed or blocked, with a summary and details). A failed test sends its findings to autofix and is tested again after."
+        case .test: return "Runs for draft PRs covered by a test group. {url}, {repo}, {number}, {head} and {base} are filled in. {codespace} is the assigned Codespace. Tests wait when all matches are busy. Pull List adds a fresh working directory and instructions for the reply (passed, failed or blocked, with a summary and details). A failed test sends its findings to autofix and is tested again after."
         case .chat: return "Sent ahead of your first message when you choose Ask Copilot… on a pull request or issue. It runs in a checkout of the pr's branch (or the repo's default branch for issues), and later messages continue the same session. {url}, {repo}, {number}, {head} and {base} are filled in."
         }
     }

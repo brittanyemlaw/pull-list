@@ -3,6 +3,29 @@ import Foundation
 import Testing
 @testable import PullListCore
 
+@Test func agentDiskReadingDoesNotReclaimLowSpace() throws {
+    let fixture = try DiskFixture()
+    defer { fixture.cleanUp() }
+    let plan = try fixture.worktree("plan")
+    #expect(try fixture.reading(free: "0") == "0")
+    #expect(FileManager.default.fileExists(atPath: plan.path))
+    #expect(throws: CLIRunner.Failure.self) { try fixture.reading(free: "unknown") }
+}
+
+@Test func agentDiskReadingRequiresOneNonnegativeKiBValue() {
+    #expect(CodespaceRunner.parseFreeKiB("18874368\n") == 18 * 1024 * 1024)
+    for invalid in ["", "-1", "0.5", "12\n34", "12 KiB", "999999999999999999999999"] {
+        #expect(CodespaceRunner.parseFreeKiB(invalid) == nil)
+    }
+}
+
+@Test func agentDiskWarningUsesUnroundedSpace() {
+    let threshold = 10 * 1024 * 1024
+    #expect(AgentDisk.free(threshold - 1).isLow)
+    #expect(!AgentDisk.free(threshold).isLow)
+    #expect(!AgentDisk.free(threshold + 1).isLow)
+}
+
 @Test func agentDiskCleanupLeavesWorktreesAloneWhileThereIsEnoughSpace() throws {
     let fixture = try DiskFixture()
     defer { fixture.cleanUp() }
@@ -103,7 +126,13 @@ import Testing
 }
 
 @MainActor private func queuedStack() -> AppState {
-    let state = AppState(previewItems: [item(41, "First", .success, .none), item(42, "Second", .success, .none)])
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let state = AppState(previewItems: [item(41, "First", .success, .none), item(42, "Second", .success, .none)], previewDefaults: defaults)
+    let group = CodespacePool(id: UUID(), enabled: true, scope: RepositoryScope(rawValue: "*")!,
+                              source: .repository(testBox.repository), tests: true, agents: false, reservation: .automatic)
+    state.codespaces.save([group])
     for pr in state.pullRequests {
         state.codespaceTests[pr.key] = CodespaceTest(status: .queued, startedAt: Date(), updatedAt: Date())
     }
@@ -113,12 +142,16 @@ import Testing
 private let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test", repository: "sample/atlas",
                                          state: "Available", lastUsedAt: nil)
 
+private let spareBox = CLIRunner.Codespace(name: "spare", displayName: "Spare", repository: testBox.repository,
+                                          state: "Available", lastUsedAt: nil)
+
+@MainActor private func testerInventory() async throws -> [CLIRunner.Codespace] { [testBox, spareBox] }
+
 @Test @MainActor func lowDiskRetriesTheWholeStackOnAnotherTester() async throws {
     let state = queuedStack()
-    let spare = CLIRunner.Codespace(name: "spare", displayName: "Spare", repository: testBox.repository,
-                                  state: "Available", lastUsedAt: nil)
+    let spare = spareBox
     let members = state.pullRequests
-    let first = state.launchTest(members, codespace: testBox, hasAlternative: true, ssh: { _, _, _ in
+    let first = state.launchTest(members, codespace: testBox, hasAlternative: true, inventory: testerInventory, ssh: { _, _, _ in
         Data("low 63488".utf8)
     }) { _, _ in
         Issue.record("Launched on the full tester")
@@ -135,7 +168,7 @@ private let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test",
         #expect(state.testCandidates([testBox, spare], since: test.startedAt).map(\.name) == [spare.name])
     }
 
-    let second = state.launchTest(members, codespace: spare, ssh: { _, _, _ in Data("ready".utf8) }) { _, _ in
+    let second = state.launchTest(members, codespace: spare, inventory: testerInventory, ssh: { _, _, _ in Data("ready".utf8) }) { _, _ in
         "spare-run"
     }
     await second?.value
@@ -174,7 +207,7 @@ private let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test",
 
 @Test @MainActor func failedDiskProbeRequeuesTheStackForAnotherTester() async throws {
     let state = queuedStack()
-    let task = state.launchTest(state.pullRequests, codespace: testBox, hasAlternative: true, ssh: { _, _, _ in nil }) { _, _ in
+    let task = state.launchTest(state.pullRequests, codespace: testBox, hasAlternative: true, inventory: testerInventory, ssh: { _, _, _ in nil }) { _, _ in
         Issue.record("Launched without checking disk space")
         return "unexpected"
     }
@@ -193,7 +226,7 @@ private let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test",
     defer { fixture.cleanUp() }
     let tree = try fixture.testWorktree()
     let state = queuedStack()
-    let task = state.launchTest(state.pullRequests, codespace: testBox, ssh: { _, script, _ in
+    let task = state.launchTest(state.pullRequests, codespace: testBox, inventory: testerInventory, ssh: { _, script, _ in
         try fixture.preflight(script)
     }) { _, _ in
         Issue.record("Tester launched with insufficient space")
@@ -214,7 +247,7 @@ private let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test",
 
 @Test @MainActor func cancellingDuringPreparationReleasesTheStackWithoutLaunching() async throws {
     let state = queuedStack()
-    let task = state.launchTest(state.pullRequests, codespace: testBox, ssh: { _, _, _ in
+    let task = state.launchTest(state.pullRequests, codespace: testBox, inventory: testerInventory, ssh: { _, _, _ in
         Issue.record("Cleanup ran after cancellation")
         return Data("ready".utf8)
     }) { _, _ in
@@ -235,7 +268,7 @@ private let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test",
     let tree = try fixture.testWorktree()
     let state = queuedStack()
     var launches = 0
-    let task = state.launchTest(state.pullRequests, codespace: testBox, ssh: { _, script, _ in
+    let task = state.launchTest(state.pullRequests, codespace: testBox, inventory: testerInventory, ssh: { _, script, _ in
         try fixture.preflight(script, enoughAfterRemoving: tree)
     }) { _, _ in
         #expect(!FileManager.default.fileExists(atPath: tree.path))
@@ -339,6 +372,11 @@ private struct DiskFixture {
     @discardableResult
     func git(_ arguments: String...) throws -> String {
         try run("/usr/bin/git", arguments)
+    }
+
+    func reading(free: String) throws -> String {
+        try run("/bin/bash", ["-c", CodespaceRunner.diskReadingScript, "disk-test", root.path],
+                extraEnvironment: ["FREE_KIB": free])
     }
 
     func check(free: Int, enoughAfterRemoving tree: URL? = nil, forTests: Bool = false) throws -> String {
