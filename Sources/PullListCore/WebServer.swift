@@ -600,7 +600,8 @@ enum WebPages {
     header.board-header { flex-wrap: wrap; gap: 6px 10px; }
     .board-header, .tabs, body > .notice, body > main { max-width: 1080px; margin-inline: auto; }
     body > header:has(.back), body > main.item { max-width: 740px; margin-inline: auto; }
-    .repos { margin-left: auto; font-size: 14px; }
+    .board-filters { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+    .repos { font-size: 14px; }
     .repos summary { cursor: pointer; padding: 12px 4px; font-weight: 600; }
     .repos.filtered summary { text-decoration: underline; text-underline-offset: 4px; }
     .unread { background: transparent; color: inherit; border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px; font-size: 14px; }
@@ -1223,7 +1224,7 @@ enum WebPages {
         <button class="unread" aria-pressed="\(unreadOnly)">Unread only</button></form>
         """
         let controls = selected ? "" : autoControl(auto: auto, onAllowed: autoOnAllowed) + poolHTML(pool)
-            + repositoryMenu(repositories, tab: active, redacted: redacted) + unreadControl
+            + "<div class=\"board-filters\">" + repositoryMenu(repositories, tab: active, redacted: redacted) + unreadControl + "</div>"
         let empty: String
         if repositories.isEmpty {
             empty = "<p>Nothing open</p>"

@@ -214,12 +214,15 @@ struct ContentView: View {
                 }
                 .pickerStyle(.inline)
             } label: {
-                Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
-                    .labelStyle(.titleAndIcon)
+                ViewThatFits(in: .horizontal) {
+                    Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
+                        .labelStyle(.titleAndIcon)
+                    Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
+                        .labelStyle(.iconOnly)
+                }
             }
             .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Sort By")
+            .help("Sorted by \(state.sortMode.label)")
 
             repositoryMenu
 
