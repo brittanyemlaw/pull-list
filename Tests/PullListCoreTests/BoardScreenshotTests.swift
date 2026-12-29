@@ -279,6 +279,45 @@ struct MacInterfaceTests {
         try await checkWebBoardNavigation()
     }
 
+    @Test func rowContextMenuKeepsWorkingElsewhere() async throws {
+        _ = NSApplication.shared
+        let pr = item(42, "Offline maps", .success, .none)
+        let state = AppState(previewItems: [pr])
+        let frame = NSRect(x: 100, y: 100, width: 900, height: 60)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: WorkItemRow(pr: pr, state: state, accessory: nil, listWidth: frame.width, inline: true))
+        window.contentView = host
+        window.setContentSize(frame.size)
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+
+        for (title, blocked) in [("Working Elsewhere", false), ("Blocked", true), ("Blocked", false)] {
+            try await Task.sleep(for: .milliseconds(50))
+            window.layoutIfNeeded()
+            let observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
+                                                                  object: nil, queue: .main) { notification in
+                guard let menu = notification.object as? NSMenu else { return }
+                MainActor.assumeIsolated {
+                    RunLoop.main.perform(inModes: [.eventTracking, .default]) {
+                        MainActor.assumeIsolated {
+                            defer { menu.cancelTracking() }
+                            let index = menu.indexOfItem(withTitle: title)
+                            if index >= 0 { menu.performActionForItem(at: index) }
+                        }
+                    }
+                }
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            let click = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 120, y: frame.height / 2),
+                                                       modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+                                                       clickCount: 1, pressure: 1))
+            window.sendEvent(click)
+            try #require(state.annotation(for: pr).workingElsewhere)
+            try #require((state.annotation(for: pr).priority == .blocked) == blocked)
+        }
+    }
+
     @Test func newIssueSheetAllowsEditingSuggestedRepository() async throws {
         _ = NSApplication.shared
         let visible = item(1, "Visible", .none, .none)
@@ -506,6 +545,32 @@ struct MacInterfaceTests {
     return !document.querySelector('.layer') && document.activeElement === document.querySelector('.board a[href*="pane=chat"]');
     """, arguments: [:], in: nil, contentWorld: .page)
     #expect(closed as? Bool == true)
+
+    for (title, blocked) in [("Working Elsewhere", false), ("Blocked", true), ("Blocked", false)] {
+        let actions = WebPages.actions(try #require(state.webItem(key: pr.key)))
+        let submission = try await web.callAsyncJavaScript("""
+        let posted;
+        window.fetch = async (href, options) => {
+          if (href === '/menu' && options.method === 'POST') posted = options.body.toString();
+          const html = href === '/actions?key=' + key ? actions : board;
+          return {ok: true, url: location.href, text: async () => html};
+        };
+        document.querySelector('.board a.more').click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const buttons = document.querySelectorAll('.layer:modal .menu button');
+        const button = [...buttons].find(b => b.firstChild.textContent === title);
+        button.click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        return posted;
+        """, arguments: ["actions": actions, "board": board, "key": WebPages.query(pr.key), "title": title],
+             in: nil, contentWorld: .page)
+        let fields = WebPages.form(try #require(submission as? String))
+        let key = try #require(fields["key"])
+        let command = try #require(fields["cmd"])
+        try #require(state.runFromWeb(key: key, command: command, fields: fields) != nil)
+        try #require(state.annotation(for: pr).workingElsewhere)
+        try #require((state.annotation(for: pr).priority == .blocked) == blocked)
+    }
 }
 
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
