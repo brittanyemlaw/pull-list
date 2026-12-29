@@ -631,7 +631,7 @@ enum WebPages {
     .item .top h2 { flex: 1; min-width: 0; margin: 0; font-size: 17px; overflow-wrap: anywhere; }
     .item, .item * { min-width: 0; overflow-wrap: anywhere; }
     html:has(dialog[open]) { overflow: hidden; }
-    .layer { position: fixed; inset: 0 0 0 auto; margin: 0; border: 0; width: min(100%, 740px); height: 100%; max-width: none; max-height: none; overflow-y: auto; overscroll-behavior: contain; background: Canvas; color: CanvasText; box-shadow: -8px 0 24px rgba(0,0,0,.18); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    .layer { position: fixed; inset: 0 0 0 auto; z-index: 10; margin: 0; border: 0; width: min(100%, 740px); height: 100%; max-width: none; max-height: none; overflow-y: auto; overscroll-behavior: contain; background: Canvas; color: CanvasText; box-shadow: -8px 0 24px rgba(0,0,0,.18); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
     .layer::backdrop { background: rgba(0,0,0,.3); }
     @media (horizontal-viewport-segments: 2) { .layer { left: 50%; left: env(viewport-segment-left 1 0); width: auto; padding-left: 0; } }
     header a.back { color: inherit; text-decoration: none; font-size: 17px; font-weight: 600; }
