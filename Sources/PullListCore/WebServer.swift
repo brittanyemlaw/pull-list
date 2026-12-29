@@ -355,10 +355,10 @@ final class WebServer {
             }
             let showingRollout = request.uri.queryParameters["rollout"] != nil
             let id = tabID(request)
-            let (rows, repositories, tabs, unread, hideRequested, redacted, auto, pool, autoOnAllowed, rollout, error) = await MainActor.run {
+            let (rows, repositories, tabs, unread, hideRequested, labels, choices, redacted, auto, pool, autoOnAllowed, rollout, error) = await MainActor.run {
                 let state = AppState.shared
                 return (state.webRows(in: id), state.repositories(in: id), state.boardTabs, state.unreadOnly(in: id),
-                        state.hideRequested(in: id), state.redacted,
+                        state.hideRequested(in: id), state.labelFilter(in: id), state.labelChoices(in: id), state.redacted,
                         state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows, state.errorMessage)
             }
             if request.uri.queryParameters["tab"] != nil && !tabs.contains(where: { $0.id == id }) {
@@ -370,7 +370,8 @@ final class WebServer {
                 : request.uri.queryParameters["stale"] != nil ? "That had already changed, so nothing was done. Here's the current list." : error
             return html(WebPages.list(rows, repositories: repositories, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice,
                                       rollout: rollout, showingRollout: showingRollout, boardTabs: tabs, tabID: id,
-                                      unreadOnly: unread, hideRequested: hideRequested, redacted: redacted))
+                                      unreadOnly: unread, hideRequested: hideRequested, labelFilter: labels,
+                                      labelChoices: choices, redacted: redacted))
         }
         router.get("/pair") { _, _ -> Response in
             html(WebPages.pair(error: nil))
@@ -1196,14 +1197,45 @@ enum WebPages {
             """
         }.joined()
         return """
-        <details class="repos\(filtered ? " filtered" : "")"><summary>\(filtered ? "Repos (filtered)" : "Repos")</summary>
+        <details name="filters" class="repos\(filtered ? " filtered" : "")"><summary>\(filtered ? "Repos (filtered)" : "Repos")</summary>
         <div><p>Hiding repositories doesn’t pause Auto.</p>\(settings)\(showAll)\(options)</div></details>
+        """
+    }
+
+    private static let clearLabels = """
+    <form class="act" method="post" action="/repositories"><input type="hidden" name="clearLabels" value="1"><button>Clear labels</button></form>
+    """
+
+    private static func labelMenu(_ filter: LabelFilter, choices: [String], redacted: Bool) -> String {
+        let active = !filter.names.isEmpty
+        let modes: [(LabelFilter.Mode, String)] = [(.showOnly, "Show only"), (.hide, "Hide")]
+        let controls = modes.map { mode, title in
+            """
+            <form method="post" action="/repositories">
+            <input type="hidden" name="labelMode" value="\(mode.rawValue)">
+            <button aria-pressed="\(filter.mode == mode)">\(title)</button></form>
+            """
+        }.joined()
+        let options = choices.map { name in
+            let selected = filter.contains(name)
+            return """
+            <form method="post" action="/repositories">
+            <input type="hidden" name="label" value="\(escape(name))">
+            <input type="hidden" name="selected" value="\(selected ? "0" : "1")">
+            <button aria-pressed="\(selected)">\(escape(Redactor.text(name, redacted)))</button></form>
+            """
+        }.joined()
+        return """
+        <details name="filters" class="repos labels\(active ? " filtered" : "")"><summary>\(active ? "Labels (filtered)" : "Labels")</summary>
+        <div><p>PRs use their linked issue’s labels.</p>\(controls)\(active ? clearLabels : "")
+        <hr>\(choices.isEmpty ? "<p>No issue labels</p>" : options)</div></details>
         """
     }
 
     static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil,
                      rollout: [RolloutRow]? = nil, showingRollout: Bool = false, boardTabs: [BoardTab] = [],
-                     tabID: UUID? = nil, unreadOnly: Bool = false, hideRequested: Bool = false, redacted: Bool = false) -> String {
+                     tabID: UUID? = nil, unreadOnly: Bool = false, hideRequested: Bool = false,
+                     labelFilter: LabelFilter = LabelFilter(), labelChoices: [String] = [], redacted: Bool = false) -> String {
         let selected = showingRollout && rollout != nil
         let current = " aria-current=\"page\""
         let active = boardTabs.first { $0.id == tabID }
@@ -1235,15 +1267,17 @@ enum WebPages {
         }
         let controls = selected ? "" : autoControl(auto: auto, onAllowed: autoOnAllowed) + poolHTML(pool)
             + "<div class=\"board-filters\">" + repositoryMenu(repositories, tab: active, redacted: redacted)
+            + labelMenu(labelFilter, choices: labelChoices, redacted: redacted)
             + filterControls(turnOff: false) + "</div>"
+        let clear = labelFilter.names.isEmpty ? "" : clearLabels
         let empty: String
         if repositories.isEmpty {
-            empty = "<p>Nothing open</p>"
-        } else if (unreadOnly || hideRequested) && repositories.contains(where: \.visible) {
-            let message = hideRequested ? "No items match these filters" : "No unread items in visible repositories"
-            empty = "<p>\(message)</p>" + filterControls(turnOff: true)
+            empty = "<p>Nothing open</p>" + clear
+        } else if (unreadOnly || hideRequested || !labelFilter.names.isEmpty) && repositories.contains(where: \.visible) {
+            let message = hideRequested || !labelFilter.names.isEmpty ? "No items match these filters" : "No unread items in visible repositories"
+            empty = "<p>\(message)</p>" + filterControls(turnOff: true) + clear
         } else {
-            empty = "<p>All repositories hidden</p>\(showAll)"
+            empty = "<p>All repositories hidden</p>\(showAll)" + clear
         }
         let focusedRow = rows.first {
             if case .item(let row, _) = $0.content { return row.focused }

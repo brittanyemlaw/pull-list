@@ -225,6 +225,7 @@ struct ContentView: View {
             .help("Sorted by \(state.sortMode.label)")
 
             repositoryMenu
+            labelMenu
 
             Toggle(isOn: Binding(
                 get: { state.unreadOnly(in: selectedTab) },
@@ -330,6 +331,42 @@ struct ContentView: View {
         .accessibilityLabel("Refresh")
         .disabled(state.isLoading)
         .keyboardShortcut("r")
+    }
+
+    private var labelMenu: some View {
+        let id = selectedTab
+        let filter = state.labelFilter(in: id)
+        let choices = state.labelChoices(in: id)
+        return Menu {
+            Picker("Issue labels", selection: Binding(
+                get: { filter.mode },
+                set: { mode in state.updateLabels(in: id) { $0.mode = mode } }
+            )) {
+                Text("Show only").tag(LabelFilter.Mode.showOnly)
+                Text("Hide").tag(LabelFilter.Mode.hide)
+            }
+            .pickerStyle(.inline)
+            Button("Clear labels") { state.updateLabels(in: id) { $0.names.removeAll() } }
+                .disabled(filter.names.isEmpty)
+            Divider()
+            if choices.isEmpty { Text("No issue labels") }
+            ForEach(choices, id: \.self) { name in
+                Toggle(isOn: Binding(
+                    get: { filter.contains(name) },
+                    set: { state.setLabel(name, selected: $0, in: id) }
+                )) {
+                    Text(verbatim: Redactor.text(name, state.redacted))
+                }
+            }
+        } label: {
+            Label(filter.names.isEmpty ? "Labels" : "Labels (filtered)",
+                  systemImage: filter.names.isEmpty ? "tag" : "tag.fill")
+                .labelStyle(.iconOnly)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Filter by issue labels. PRs use their linked issue.")
+        .disabled(!state.signedIn)
     }
 
     private var repositoryMenu: some View {
@@ -440,21 +477,24 @@ struct ContentView: View {
                 }
                 .overlay {
                     if rows.isEmpty {
+                        let filteringLabels = !state.labelFilter(in: selectedTab).names.isEmpty
                         if state.repositories(in: selectedTab).allSatisfy({ !$0.visible }) {
                             ContentUnavailableView {
                                 Label("All repositories hidden", systemImage: "line.3.horizontal.decrease.circle")
                             } actions: {
                                 Button("Show All") { state.showAllRepositories(in: selectedTab) }
+                                if filteringLabels { clearLabels }
                             }
-                        } else if (state.unreadOnly(in: selectedTab) || state.hideRequested(in: selectedTab)) &&
+                        } else if (filteringLabels || state.unreadOnly(in: selectedTab) || state.hideRequested(in: selectedTab)) &&
                                     (searchTerm.isEmpty || state.boardRows(in: selectedTab).isEmpty) {
                             ContentUnavailableView {
-                                if state.hideRequested(in: selectedTab) {
+                                if filteringLabels || state.hideRequested(in: selectedTab) {
                                     Label("No items match these filters", systemImage: "eye.slash")
                                 } else {
                                     Label("No unread items in visible repositories", systemImage: "envelope")
                                 }
                             } actions: {
+                                if filteringLabels { clearLabels }
                                 if state.unreadOnly(in: selectedTab) {
                                     Button("Turn off Unread only") { state.setUnreadOnly(false, in: selectedTab) }
                                 }
@@ -484,9 +524,17 @@ struct ContentView: View {
             }
         } else if state.isLoading {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if !state.labelFilter(in: selectedTab).names.isEmpty {
+            ContentUnavailableView {
+                Label("Nothing open", systemImage: "tray")
+            } actions: { clearLabels }
         } else {
             ContentUnavailableView("nothing open", systemImage: "tray")
         }
+    }
+
+    private var clearLabels: some View {
+        Button("Clear labels") { state.updateLabels(in: selectedTab) { $0.names.removeAll() } }
     }
 
     private func errorBanner(_ error: String) -> some View {

@@ -31,7 +31,11 @@ Use **Unread only** (the envelope beside the Mac repository filter) to see just 
 
 Use **Hide Requested** (the eye on Mac) to hide PRs only while their main pill is Requested. A failing check or merge conflict brings a PR back. If Requested takes over again, the PR disappears until the next change.
 
-Each tab shares both settings across devices. New tabs copy them, and **Show All** only changes repository visibility.
+Use **Labels** (the tag on Mac) to **Show only** or **Hide** work with any selected GitHub issue label. Names match across repositories regardless of case. Each issue and sub-issue uses its own labels. PRs use the deepest linked issue on the board, even if another filter hides it. Unlinked PRs and unlabeled issues stay visible in **Hide** and drop out of **Show only**.
+
+Choose from labels on all loaded issues, including hidden ones. **Clear labels** or uncheck the last label to turn the filter off. Filtering doesn’t change what Pull List refreshes or automates.
+
+Each tab shares these settings across devices. New tabs copy them, and **Show All** only changes repository visibility.
 
 Use the repository menu to rename or remove a custom tab. Removing a tab doesn’t remove work. Signing out clears custom tabs and resets Board.
 

@@ -342,6 +342,7 @@ struct MacInterfaceTests {
         item(45, "Add a keyboard shortcut to recenter the map", .success, .none, draft: true),
     ])
 
+    state.pullRequests[0].issueLabels = ["Maps & trails"]
     for name in ["Maps", "Trail maintenance", "Route planning", "Offline downloads"] {
         _ = try #require(state.createTab(name, copying: nil, includeNew: true))
     }
@@ -537,7 +538,8 @@ struct MacInterfaceTests {
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: assets) }
     let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
-                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
+                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs,
+                             labelFilter: state.labelFilter(in: nil), labelChoices: state.labelChoices(in: nil))
         .replacingOccurrences(of: "\"/logo.svg\"", with: "\"logo.svg\"")
         .replacingOccurrences(of: "\"/app.js\"", with: "\"app.js\"")
     let page = assets.appendingPathComponent("web.html")
@@ -621,6 +623,21 @@ struct MacInterfaceTests {
         #expect(location == "/?tab=\(created.id)")
         #expect(created.includeNew && created.name == "Routes")
         if state.pullRequests.contains(where: { $0.number == 42 }) {
+            let labelSubmission = try await web.evaluateJavaScript("""
+            (() => {
+              const summary = document.querySelector('.labels summary');
+              summary.click();
+              const label = document.querySelector('.labels[open] input[name=label]');
+              if (!label || label.form.getBoundingClientRect().right > innerWidth) return null;
+              summary.click();
+              return new URLSearchParams(new FormData(label.form)).toString();
+            })()
+            """)
+            let labelFields = WebPages.form(try #require(labelSubmission as? String))
+            #expect(labelFields == ["label": "Maps & trails", "selected": "1"])
+            #expect(preview.filterFromWeb(labelFields, in: created.id))
+            #expect(Set(preview.webRows(in: created.id).map(\.id)) == ["40", "41", "42"])
+            #expect(preview.boardRows().count == state.pullRequests.count)
             let cancelled = try await web.evaluateJavaScript("""
             (() => {
               const button = document.querySelector('button.merge');

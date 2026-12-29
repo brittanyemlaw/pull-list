@@ -47,6 +47,14 @@ import Testing
     #expect(mac.filterFromWeb(["labelMode": "hide"]))
     let tab = try #require(mac.createTab("Copy", copying: nil, includeNew: true))
     #expect(mac.boardRows(in: tab).isEmpty)
+    let page = WebPages.list(mac.webRows(in: tab), repositories: mac.repositories(in: tab),
+                             boardTabs: mac.boardTabs, tabID: tab, labelFilter: mac.labelFilter(in: tab),
+                             labelChoices: mac.labelChoices(in: tab))
+    #expect(page.contains("aria-pressed=\"true\">A&amp;B"))
+    #expect(page.contains("aria-pressed=\"true\">Hide</button>"))
+    #expect(page.contains("No items match these filters"))
+    #expect(page.contains("action=\"/repositories?tab=\(tab)\"><input type=\"hidden\" name=\"clearLabels\""))
+    #expect(page.components(separatedBy: "<main").last?.contains("Clear labels") == true)
     #expect(mac.filterFromWeb(["label": "Map", "selected": "1"], in: tab))
     #expect(mac.filterFromWeb(["show": "all"], in: tab))
     #expect(!mac.filterFromWeb(["label": "Unknown", "selected": "1"], in: tab))
