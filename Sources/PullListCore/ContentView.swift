@@ -256,13 +256,20 @@ struct ContentView: View {
                 return count > 0
             }
             let gutter: CGFloat = searchTerm.isEmpty && hasGroups ? 22 : 0
+            let indentWidth: CGFloat = 20
+            let pillWidth = ChipMetrics.total(lanes: state.visibleLanes, companion: companionColumn)
+            let stacked = Set(rows.compactMap { row -> String? in
+                guard case .item = row.content else { return nil }
+                let width = listWidth - CGFloat(row.depth) * indentWidth - gutter
+                return ChipMetrics.budget(listWidth: width) < pillWidth ? row.id : nil
+            })
             VStack(spacing: 0) {
                 if let error = state.errorMessage {
                     errorBanner(state.redacted ? "sync failed" : error)
                 }
                 List {
                     ForEach(rows) { row in
-                        let indent = CGFloat(row.depth) * 20
+                        let indent = CGFloat(row.depth) * indentWidth
                         switch row.content {
                         case .heading(let title):
                             HStack(spacing: 12) {
@@ -279,7 +286,7 @@ struct ContentView: View {
                             HStack(spacing: 0) {
                                 if expandable { disclosure(row.id, label: "\(count) items") }
                                 WorkItemRow(pr: item, state: state, listWidth: listWidth - indent - gutter,
-                                            companionColumn: companionColumn, childCount: count)
+                                            inline: !stacked.contains(row.id), companionColumn: companionColumn, childCount: count)
                                     .padding(.leading, expandable ? 0 : gutter)
                                     .background(BoardTableReader(viewport: viewport))
                             }
@@ -293,7 +300,7 @@ struct ContentView: View {
                     } : nil)
                 }
                 .onChange(of: BoardOrder(ids: rows.map(\.id), search: searchTerm, collapsed: collapsed,
-                                         sort: state.sortMode, move: moveRevision)) { old, new in
+                                         sort: state.sortMode, move: moveRevision, stacked: stacked)) { old, new in
                     viewport.preserve(from: old, to: new)
                 }
                 .overlay {
@@ -522,6 +529,7 @@ struct WorkItemRow: View {
     let pr: WorkItem
     let state: AppState
     var listWidth: CGFloat = .infinity
+    let inline: Bool
     var companionColumn = false
     var childCount = 0
 
@@ -626,10 +634,6 @@ struct WorkItemRow: View {
 
     private var pillBudget: CGFloat {
         ChipMetrics.budget(listWidth: listWidth)
-    }
-
-    private var inline: Bool {
-        pillBudget >= ChipMetrics.total(lanes: state.visibleLanes, companion: companionColumn)
     }
 
     private var pillLayout: PillLayout {

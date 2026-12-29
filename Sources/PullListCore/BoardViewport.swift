@@ -6,6 +6,7 @@ struct BoardOrder: Equatable {
     let collapsed: Set<String>
     let sort: SortMode
     let move: Int
+    var stacked: Set<String> = []
 
     func targetRow(for first: Int, in new: BoardOrder) -> Int? {
         if let row = new.ids.firstIndex(of: ids[first]) { return row }
@@ -42,22 +43,32 @@ struct BoardOrder: Equatable {
         // List applies its diff after onChange. Only correct an unchanged scroll origin.
         pending = Task { @MainActor [weak table] in
             guard !Task.isCancelled, let table, let window = table.window,
-                  table.numberOfRows == new.ids.count, table.visibleRect.origin == origin else { return }
+                  table.visibleRect.origin == origin else { return }
+            window.layoutIfNeeded()
+            guard !Task.isCancelled, table.numberOfRows == new.ids.count else { return }
             if replacing && measuredHeight == nil {
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0
                     table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: target))
                 }
                 window.layoutIfNeeded()
-                guard !Task.isCancelled, table.numberOfRows == new.ids.count,
-                      table.visibleRect.origin == origin else { return }
+                guard !Task.isCancelled, table.numberOfRows == new.ids.count else { return }
             }
-            let rect = table.rect(ofRow: target)
-            let height = measuredHeight ?? rect.height
-            let offset = replacing ? min(clipped, max(0, height - 1)) : clipped
-            let y = rect.minY + offset
-            guard y != origin.y else { return }
+            func targetY() -> CGFloat {
+                let rect = table.rect(ofRow: target)
+                let height = measuredHeight ?? rect.height
+                return rect.minY + min(clipped, max(0, height - 1))
+            }
+            let y = targetY()
+            guard y != table.visibleRect.minY else { return }
             table.scroll(NSPoint(x: origin.x, y: y))
+            // Bringing the target onscreen can replace estimated heights above it.
+            window.layoutIfNeeded()
+            guard !Task.isCancelled, table.numberOfRows == new.ids.count else { return }
+            let finalY = targetY()
+            if finalY != table.visibleRect.minY {
+                table.scroll(NSPoint(x: origin.x, y: finalY))
+            }
         }
     }
 }
