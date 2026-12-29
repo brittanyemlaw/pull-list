@@ -26,13 +26,13 @@ struct BoardOrder: Equatable {
         guard old.search == new.search, old.collapsed == new.collapsed,
               old.sort == new.sort, old.move == new.move, let table else { return }
         let origin = table.visibleRect.origin
+        let height = table.frame.height
         let visibleRows = table.rows(in: table.visibleRect)
         let first = visibleRows.location
         guard origin.y > 0, old.ids.indices.contains(first), first < table.numberOfRows,
               let target = old.targetRow(for: first, in: new) else { return }
         let clipped = origin.y - table.rect(ofRow: first).minY
         let replacing = old.ids[first] != new.ids[target]
-        print("anchor capture", first, old.ids[first], target, origin.y, clipped, table.frame.height)
         // Invalidating a visible successor's height can replace its measurement with an estimate.
         let measuredHeight: CGFloat?
         if replacing, let previous = old.ids.firstIndex(of: new.ids[target]), visibleRows.contains(previous) {
@@ -41,13 +41,13 @@ struct BoardOrder: Equatable {
             measuredHeight = nil
         }
 
-        // List applies its diff after onChange. Only correct an unchanged scroll origin.
+        // List applies its diff after onChange. AppKit can move the origin by the
+        // change in document height, keeping the distance to the bottom fixed.
         pending = Task { @MainActor [weak table] in
-            if let table {
-                print("anchor task", target, table.visibleRect.minY, table.rect(ofRow: target), table.frame.height, Task.isCancelled)
-            }
             guard !Task.isCancelled, let table, let window = table.window,
-                  table.visibleRect.origin == origin else { return }
+                  table.visibleRect.origin == origin ||
+                  (table.visibleRect.minX == origin.x && table.visibleRect.minY - origin.y == table.frame.height - height)
+            else { return }
             window.layoutIfNeeded()
             guard !Task.isCancelled, table.numberOfRows == new.ids.count else { return }
             if replacing && measuredHeight == nil {
@@ -64,15 +64,13 @@ struct BoardOrder: Equatable {
                 return rect.minY + min(clipped, max(0, height - 1))
             }
             let y = targetY()
-            print("anchor layout", target, table.visibleRect.minY, y)
             guard y != table.visibleRect.minY else { return }
             table.scroll(NSPoint(x: origin.x, y: y))
             // Bringing the target onscreen can replace estimated heights above it.
             window.layoutIfNeeded()
             guard !Task.isCancelled, table.numberOfRows == new.ids.count else { return }
             let finalY = targetY()
-            print("anchor final", target, table.visibleRect.minY, finalY)
-            if finalY != table.visibleRect.minY {
+            if finalY != y && finalY != table.visibleRect.minY {
                 table.scroll(NSPoint(x: origin.x, y: finalY))
             }
         }
