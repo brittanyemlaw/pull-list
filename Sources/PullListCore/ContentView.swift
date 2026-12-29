@@ -114,6 +114,9 @@ struct ContentView: View {
                     proxy.scrollTo(id, anchor: .center)
                 }
             }
+            if state.focus.complete && !showingRollout {
+                Text("Focus complete").font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
             Button {
                 renaming = false
                 tabName = ""
@@ -235,10 +238,6 @@ struct ContentView: View {
                 }
 
             Spacer()
-
-            if state.focus.complete {
-                Text("Focus complete").font(.caption).foregroundStyle(.secondary)
-            }
 
             if let usage = state.codespaceUsage {
                 Label("\(usage.inUse)/\(usage.total) codespaces" + (usage.queued > 0 ? " · \(usage.queued) queued" : ""), systemImage: "shippingbox")
