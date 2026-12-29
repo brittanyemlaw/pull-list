@@ -13,3 +13,4 @@ You probably don't want to just use Pull List as it is. Part of the beauty is th
   <figcaption><em>Pull List developing Pull List, December 2026</em></figcaption>
 </figure>
 
+[Usage guide](docs/usage.md) · [Testing from a Codespace](docs/usage.md#testing-from-a-codespace)

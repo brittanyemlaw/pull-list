@@ -1169,7 +1169,11 @@ public final class AppState {
         let head = pr.originHead
         let flags = rolloutAccount.flatMap { annotation(for: pr).rollouts[$0]?.flags }
         let blockers = lastRound == nil ? agentRuns[pr.key]?.issues?.filter { $0.status == .blocked } : nil
-        let prompt = AgentPrompt.render(for: pr, kind: kind, lastRound: lastRound, humanInput: humanInput, notes: annotation(for: pr).autofixNotes, flags: flags, blockers: blockers)
+        let notes = annotation(for: pr).autofixNotes
+        func render(_ logs: [String: String]) -> String {
+            AgentPrompt.render(for: pr, kind: kind, lastRound: lastRound, humanInput: humanInput, notes: notes, flags: flags, blockers: blockers, failureLogs: logs)
+        }
+        let prompt = render([:])
         var run = AgentRun(
             phase: .starting, kind: kind, repo: pr.repo, headRef: head ?? "", baseRef: base, headOid: pr.headOid,
             prompt: prompt, startedAt: Date(), updatedAt: Date(), progress: "\(kind.label) starting"
@@ -1182,24 +1186,6 @@ public final class AppState {
         run.round = round
         run.previous = previous
         let job = AgentDispatch.job(kind, for: pr.repo, pools: codespaces.pools)
-        if kind.isFix, job.environment == .codespace, let head {
-            run.phase = .starting
-            run.progress = Self.preparingCodespace
-            run.model = job.model
-            agentRuns[pr.key] = run
-            agentStore.save(agentRuns)
-            launchCodespaceAutofix(pr, prompt: prompt, head: head, reviewOnly: run.isFixhelpReview, job: job)
-            return
-        }
-        if kind.isFix, job.environment == .cli, let head {
-            run.phase = .starting
-            run.progress = "\(kind.label) starting"
-            run.model = job.model
-            agentRuns[pr.key] = run
-            agentStore.save(agentRuns)
-            launchCLIAutofix(pr, prompt: prompt, head: head, reviewOnly: run.isFixhelpReview, job: job)
-            return
-        }
         if kind == .plan, job.environment == .codespace {
             run.phase = .starting
             run.progress = "planning"
@@ -1234,14 +1220,32 @@ public final class AppState {
             pollAgents()
             return
         }
+        run.model = job.model
         agentRuns[pr.key] = run
-        let model = job.model
-        agentRuns[pr.key]?.model = model
         agentStore.save(agentRuns)
         let key = pr.key
         Task {
+            // Send excerpts to the agent without saving CI logs in the run history.
+            var request = prompt
+            if run.workAtStart?.failing == true {
+                let logs = await GitHubClient.failureLogs(for: pr)
+                guard agentRuns[key]?.startedAt == run.startedAt else { return }
+                guard itemForAgent(pr).headOid == pr.headOid else {
+                    failCLI(key, "PR head changed while fetching CI logs. Start a new round.")
+                    return
+                }
+                request = render(logs)
+            }
+            if kind.isFix, job.environment == .codespace, let head {
+                launchCodespaceAutofix(pr, prompt: request, head: head, reviewOnly: run.isFixhelpReview, job: job)
+                return
+            }
+            if kind.isFix, job.environment == .cli, let head {
+                launchCLIAutofix(pr, prompt: request, head: head, reviewOnly: run.isFixhelpReview, job: job)
+                return
+            }
             do {
-                let task = try await AgentClient.start(repo: pr.repo, prompt: prompt, head: head, base: base, model: model)
+                let task = try await AgentClient.start(repo: pr.repo, prompt: request, head: head, base: base, model: job.model)
                 updateRun(key) {
                     $0.phase = .running
                     $0.updateCloudTask(task)
@@ -1730,7 +1734,7 @@ public final class AppState {
     private func sweepInterruptedCLIRuns() {
         var changed = false
         for (key, run) in agentRuns {
-            if run.phase == .starting, run.progress == "planning" || run.progress == "autofix starting" || run.progress == Self.preparingCodespace || run.progress == "preparing the codespace" || run.progress == "preparing the agents codespace", run.cliBase == nil, run.taskID == nil {
+            if run.phase == .starting, run.progress == "planning" || run.progress == "autofix starting" || run.progress == "fixhelp starting" || run.progress == Self.preparingCodespace || run.progress == "preparing the codespace" || run.progress == "preparing the agents codespace", run.cliBase == nil, run.taskID == nil {
                 agentRuns[key]?.phase = .failed
                 agentRuns[key]?.progress = nil
                 agentRuns[key]?.error = CLIRunner.interrupted
@@ -1746,6 +1750,7 @@ public final class AppState {
 
     private func launchCodespaceAutofix(_ pr: WorkItem, prompt: String, head: String, reviewOnly: Bool, job: AgentJob) {
         let key = pr.key
+        updateRun(key) { $0.progress = Self.preparingCodespace }
         let model = job.model
         let path = CodespaceRunner.worktree("autofix", CLIRunner.scope(pr) + "-" + UUID().uuidString)
         runInCodespace(for: pr.repo) { codespace, pool in

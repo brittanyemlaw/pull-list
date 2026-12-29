@@ -851,7 +851,7 @@ enum GitHubClient {
         }
     }
 
-    static func checkRuns(repo: String, sha: String, name: String) async -> CheckContext? {
+    private static func matchingRuns(repo: String, sha: String, name: String) async throws -> [CheckRunPage.Run] {
         var components = URLComponents()
         components.queryItems = [
             URLQueryItem(name: "check_name", value: name),
@@ -859,31 +859,34 @@ enum GitHubClient {
             URLQueryItem(name: "per_page", value: "20"),
         ]
         let query = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B") ?? ""
-        guard let data = try? await API.rest("GET", "repos/\(repo)/commits/\(sha)/check-runs?\(query)"),
-              let page = try? JSONDecoder().decode(CheckRunPage.self, from: data)
-        else { return nil }
+        let data = try await API.rest("GET", "repos/\(repo)/commits/\(sha)/check-runs?\(query)")
+        let page = try JSONDecoder().decode(CheckRunPage.self, from: data)
+        return page.check_runs.filter { $0.name == name }.sorted { ($0.started_at ?? "") > ($1.started_at ?? "") }
+    }
 
-        let runs = page.check_runs.filter { $0.name == name }
-        guard let latest = runs.max(by: { ($0.started_at ?? "") < ($1.started_at ?? "") }) else {
+    static func checkRuns(repo: String, sha: String, name: String) async -> CheckContext? {
+        guard let runs = try? await matchingRuns(repo: repo, sha: sha, name: name) else { return nil }
+        guard let latest = runs.first else {
             return CheckContext(name: name, status: nil, conclusion: nil, url: nil, runs: 0)
         }
         let target = latest.rerunTarget
         let attempts = target?.kind == .workflowRun
             ? runs.filter { $0.rerunTarget == target }.count
             : runs.count
-        return CheckContext(
-            name: name,
-            status: latest.status.uppercased(),
-            conclusion: latest.conclusion?.uppercased(),
-            url: latest.html_url,
-            runs: attempts,
-            rerun: target
-        )
+        var context = latest.context
+        context.runs = attempts
+        context.rerun = target
+        return context
     }
 
     struct CheckRunPage: Decodable {
         struct Run: Decodable {
             struct App: Decodable { let slug: String? }
+            struct Output: Decodable {
+                let title: String?
+                let summary: String?
+                let text: String?
+            }
             let id: Int
             let name: String
             let status: String
@@ -892,6 +895,11 @@ enum GitHubClient {
             let html_url: String?
             let details_url: String?
             let app: App?
+            let output: Output?
+
+            var context: CheckContext {
+                CheckContext(name: name, status: status.uppercased(), conclusion: conclusion?.uppercased(), url: html_url)
+            }
 
             var rerunTarget: RerunTarget? {
                 if let started = started_at.flatMap({ ISO8601DateFormatter().date(from: $0) }),
@@ -909,6 +917,56 @@ enum GitHubClient {
             }
         }
         let check_runs: [Run]
+    }
+
+    static func failureLogs(for pr: WorkItem) async -> [String: String] {
+        guard let sha = pr.headOid, !sha.isEmpty else { return [:] }
+        // Bound downloads per launch. The prompt still lists every failing check.
+        let names = (pr.failingChecks ?? []).sorted().prefix(4)
+        return await withTaskGroup(of: (String, String).self) { group in
+            for name in names {
+                group.addTask {
+                    do {
+                        let run = try await matchingRuns(repo: pr.repo, sha: sha, name: name).first
+                        guard let run else { return (name, "No matching check run found.") }
+                        let detail = await failureDetail(run) { job in
+                            try await API.jobLogTail(repo: pr.repo, job: job)
+                        }
+                        return (name, detail)
+                    } catch {
+                        return (name, "Check lookup failed. Logs unavailable.")
+                    }
+                }
+            }
+            var results: [String: String] = [:]
+            for await (name, detail) in group { results[name] = detail }
+            return results
+        }
+    }
+
+    static func failureDetail(_ run: CheckRunPage.Run, log: (Int) async throws -> Data) async -> String {
+        let outcome = run.context.outcome
+        guard outcome == .failure || outcome == .error else {
+            return "Latest check is \(run.conclusion ?? run.status); ignoring the earlier failure."
+        }
+        var details = [run.html_url].compactMap { $0 }
+        var output = [run.output?.title, run.output?.summary, run.output?.text].compactMap { $0 }.joined(separator: "\n")
+        if run.app?.slug == "github-actions" {
+            do {
+                let data = try await log(run.id)
+                let text = String(decoding: data, as: UTF8.self)
+                    .replacingOccurrences(of: #"\x1B\[[0-9;?]*[A-Za-z]"#, with: "", options: .regularExpression)
+                    .replacingOccurrences(of: #"(?m)^\d{4}-\d\d-\d\dT[\d:.]+Z "#, with: "", options: .regularExpression)
+                let lines = text.split(whereSeparator: \.isNewline)
+                let end = lines.lastIndex(where: { $0.hasPrefix("##[error]") }).map { $0 + 1 } ?? lines.endIndex
+                let excerpt = lines[..<end].suffix(60).joined(separator: "\n")
+                if !excerpt.isEmpty { output = excerpt }
+            } catch {
+                details.append("Job log unavailable.")
+            }
+        }
+        details.append(output.isEmpty ? "No check output available." : String(decoding: output.utf8.suffix(4_000), as: UTF8.self))
+        return details.joined(separator: "\n")
     }
 
     struct NewIssue: Sendable {
