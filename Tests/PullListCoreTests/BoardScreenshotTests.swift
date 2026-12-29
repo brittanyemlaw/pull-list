@@ -170,6 +170,12 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     let rows = BoardRow.rows(state.sorted, annotations: state.annotations)
     let row = try #require(rows.firstIndex { $0.id == items[41].id })
     try #require(rows[row + 1].id == heading)
+    // Let AppKit lay out both rows before scrolling to the bottom of the item.
+    list.scrollRowToVisible(row - 1)
+    window.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(20))
+    scroll(to: row)
+    try await check(items[41].id, "before deep scroll")
     let deepClip = list.rect(ofRow: row).height - 2
     scroll(to: row, clipped: deepClip)
     try await check(items[41].id, "deeply clipped item", expectedClip: deepClip)
