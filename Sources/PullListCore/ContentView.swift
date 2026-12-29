@@ -2734,7 +2734,7 @@ struct AgentSettingsDetail: View {
                 Text("Use owner/repo, owner, or * for all repositories. This also applies on this Mac.")
                     .font(.caption)
                 if !places.contains(.codespace) {
-                    Text("Only This Mac is available. Enable an agent pool covering \(scope) in Settings > Codespaces.")
+                    Text("Only This Mac is available. Enable an agent group covering \(scope) in Settings > Codespaces.")
                         .font(.callout)
                 }
             }
@@ -2780,7 +2780,9 @@ struct AgentSettingsDetail: View {
                 ExtraRepositoriesEditor(kind: kind)
             }
             if kind == .test || chosen == .codespace {
-                Text("Configure a matching \(kind == .test ? "test" : "agent") pool in Settings > Codespaces. Selecting an agent environment alone doesn't enable a pool.")
+                Text(kind == .test
+                     ? "Tests require a matching test group in Settings > Codespaces."
+                     : "If no enabled agent group matches the repository, this runs using Copilot CLI on this Mac.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -2799,7 +2801,7 @@ struct AgentSettingsDetail: View {
         case .plan: return "Sent to the agent for each planning round. {url}, {repo}, {number} and {base} are filled in, {lastRound} gets the previous round's JSON (or \"first round\") and {humanInput} gets your comments (or \"none\"). Either is added at the end if missing. Pull List always adds the reply format (the plan JSON's fields, status meanings and question rules), so the prompt doesn't need to describe it."
         case .build: return "Sent to the agent when you click build on a planned issue. It starts from the default branch and opens a pull request; Pull List doesn't read a reply. {url}, {repo}, {number} and {base} are filled in, and {plan} gets the plan's JSON (added at the end if missing)."
         case .adr: return "Sent to the agent when you click draft ADR on a planned issue whose plan chose the ADR path. It starts from the default branch, writes the ADR following the repo's conventions, and opens a draft pull request; after that it's an ordinary pull request. {url}, {repo}, {number} and {base} are filled in, and {plan} gets the plan's JSON (added at the end if missing)."
-        case .test: return "Runs for draft PRs covered by a test pool. {url}, {repo}, {number}, {head} and {base} are filled in. {codespace} is the assigned Codespace. Tests wait when all matches are busy. Pull List adds a fresh working directory and instructions for the reply (passed, failed or blocked, with a summary and details). A failed test sends its findings to autofix and is tested again after."
+        case .test: return "Runs for draft PRs covered by a test group. {url}, {repo}, {number}, {head} and {base} are filled in. {codespace} is the assigned Codespace. Tests wait when all matches are busy. Pull List adds a fresh working directory and instructions for the reply (passed, failed or blocked, with a summary and details). A failed test sends its findings to autofix and is tested again after."
         case .chat: return "Sent ahead of your first message when you choose Ask Copilot… on a pull request or issue. It runs in a checkout of the pr's branch (or the repo's default branch for issues), and later messages continue the same session. {url}, {repo}, {number}, {head} and {base} are filled in."
         }
     }
