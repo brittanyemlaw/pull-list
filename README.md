@@ -147,7 +147,7 @@ In **Settings › Agents**, select an agent to choose its environment, model, an
 | Cloud agent | Runs against the item's repository using GitHub's Copilot cloud agent. Requires access to cloud agent tasks. |
 | Copilot app | Opens a local project for planning, builds, or ADRs. The app chooses the model. |
 | This Mac | Runs Copilot CLI in local Git worktrees using your access. Install and sign in to [GitHub CLI](https://cli.github.com/) and Copilot CLI first. |
-| Codespace | Runs Copilot CLI in a reserved Codespace using that Codespace's access. If it can read but can't push to the primary repo, a write task can fall back to your Mac. |
+| Codespace | Runs Copilot CLI in a reserved Codespace using that Codespace's access. By default, a write task falls back to your Mac if the Codespace can read but can't push to the primary repo. |
 
 For Plan, Build, and Draft ADR outside the cloud, you can add extra repositories. A repository override replaces the owner's list, and an owner override replaces the default. Leave an override empty to include no extras. For example, put `team/api` and `team/docs` on the `team` owner so personal projects don't pick them up.
 
@@ -162,6 +162,8 @@ New installations have no pools. A pool tells Pull List **which work it covers**
 3. Choose a source repository or enter individual Codespace names, not display names.
 4. Select **Test pull requests**, **Run agents**, or both. For agents, choose **Automatic** to reserve a Codespace or **Dedicated** to name one.
 5. Click **Verify** to check access and tools on running Codespaces without starting stopped ones. Save the pool and choose the Codespace environment for any agents you want to run there.
+
+**Never fall back to this Mac** is off by default. Turn it on in an agent pool to make Autofix, Fixhelp write rounds, Build and Draft ADR fail instead of running locally when the Codespace can't push to the PR or issue repository. Fixhelp can still review, and Build can still read extra repositories it can't push to.
 
 **Agents always have a reserved Codespace.** Tests can't use it, even through another pool. You need at least two Codespaces to run both roles. A tests-only pool doesn't reserve one. Enabled pools allow background discovery and read-only checks of Pull List's test worktrees. Jobs can start stopped Codespaces and incur charges.
 
@@ -207,7 +209,7 @@ Only `id`, `label`, and `match` are required. Matching is a case-insensitive sub
 
 Choose **Settings › General › Export Settings…** to save `pull-list-settings.json`. It includes your prompts, models, agent environments, clone path, repository overrides, workflow preferences, Codespace pools, repository test exclusions, active check lanes, disabled plugins, sort order, board color scheme, and screenshot redaction preference. Importing a file without a color scheme selects **Interaction Based**.
 
-On the receiving Mac, choose **Import Settings…**, review the file, then click **Replace Settings**. This replaces the settings above rather than merging them. Empty lists clear previous entries. Export your current setup first if you want a backup.
+On the receiving Mac, choose **Import Settings…**, review the file, then click **Replace Settings**. This replaces the settings above rather than merging them. Empty lists clear previous entries. Pools keep their **Never fall back to this Mac** setting. Older files leave it off. Export your current setup first if you want a backup.
 
 **Auto and web access are never exported. Import turns both off.** Re-enable them in Workflow and Web if needed. Your local port, paired devices, sign-in, per-item notes, chats, and run history stay on the Mac.
 
@@ -219,7 +221,11 @@ To use the board on another device, leave Pull List running on your Mac. In **Se
 
 The certificate is self-signed. Compare its SHA-256 fingerprint with the one in Settings before proceeding. Click **Pair a Device** on the Mac and enter the six-digit code in the browser. The code expires after five minutes or five attempts. Use **Revoke** in Settings to remove a device.
 
-Paired devices can merge PRs and add them to merge queues using your Mac's GitHub account, with the same confirmation as on the Mac. They can also approve proposals and retry jobs. The web view blocks free-text instructions to agents that run on the Mac or could fall back to it. It also blocks turning on Auto when an agent could run locally.
+Paired devices can merge PRs and add them to merge queues using your Mac's GitHub account, with the same confirmation as on the Mac. They can also approve proposals and retry jobs. Only the Mac can turn on Auto.
+
+You can type instructions for cloud agents and for Codespace agents that can't fall back to the Mac. For Codespace Autofix and Fixhelp, turn on **Never fall back to this Mac** in the matching agent pool. **Next Round** checks the agent that will receive your reply. **Ask Autofix** checks Autofix, and **Autofix Notes** requires both Autofix and Fixhelp to qualify. Build and Draft ADR use the approved plan.
+
+Saved notes stay with the PR. If you later allow local runs on the Mac, those runs can use the notes without asking again.
 
 ## Local data and privacy
 

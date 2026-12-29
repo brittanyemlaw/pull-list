@@ -22,7 +22,7 @@ public final class AppState {
     // Keep unverified reports across relaunches, but never carry them into another sign-in.
     private var pendingAccount = "pending:\(UUID())"
     private let rolloutDefaults: UserDefaults?
-    private let boardDefaults: UserDefaults?
+    let boardDefaults: UserDefaults?
     private var hiddenRepositories: Set<String> {
         didSet { boardDefaults?.set(hiddenRepositories.sorted(), forKey: "hiddenRepositories") }
     }
@@ -1150,11 +1150,16 @@ public final class AppState {
         )
     }
 
+    func roundAgent(for pr: WorkItem, continuing: Bool) -> AgentKind {
+        if pr.isIssue { return .plan }
+        if continuing, agentRuns[pr.key]?.kind == .fixhelp { return .fixhelp }
+        return pr.isDraft ? .autofix : .fixhelp
+    }
+
     private func launchAgent(_ pr: WorkItem, lastRound: String?, humanInput: String?, round: Int, previous: PlanSnapshot?, kind forced: AgentKind? = nil) {
         guard canRunAgent(pr), let base = pr.baseRef else { return }
         if agentRuns[pr.key]?.isActive == true { return }
-        let continuing = lastRound != nil ? agentRuns[pr.key]?.kind : nil
-        let kind: AgentKind = forced ?? (pr.isIssue ? .plan : continuing == .fixhelp ? .fixhelp : pr.isDraft ? .autofix : .fixhelp)
+        let kind = forced ?? roundAgent(for: pr, continuing: lastRound != nil)
         let head = pr.originHead
         let flags = rolloutAccount.flatMap { annotation(for: pr).rollouts[$0]?.flags }
         let blockers = lastRound == nil ? agentRuns[pr.key]?.issues?.filter { $0.status == .blocked } : nil

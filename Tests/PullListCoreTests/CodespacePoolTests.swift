@@ -25,6 +25,39 @@ private func pool(_ scope: String, tests: Bool = true, agents: Bool = true,
     }
 }
 
+@Test @MainActor func webNotesFollowCurrentAgentPoolsWithoutDiscardingSavedText() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let pr = BlockedFindingTests().pull()
+    let state = AppState(previewItems: [pr], previewDefaults: defaults)
+    for kind in [AgentKind.autofix, .fixhelp, .build, .adr] {
+        defaults.set("codespace", forKey: AgentDispatch.environmentKey(kind))
+        #expect(state.agentOnMac(kind, pr))
+    }
+    var wildcard = try pool("*")
+    wildcard.neverFallBack = true
+    let owner = try pool("sample")
+    var exact = try pool(pr.repo)
+    exact.neverFallBack = true
+    state.codespaces.save([wildcard, owner, exact])
+    #expect(!state.webCanTurnAutoOn)
+    #expect(!state.agentOnMac(.build, pr))
+    #expect(!state.agentOnMac(.adr, pr))
+    #expect(state.webItem(key: pr.key)?.notesEditable == true)
+    #expect(state.runFromWeb(key: pr.key, command: "notes", fields: ["text": "Keep the API"]) != nil)
+    exact.enabled = false
+    state.codespaces.save([wildcard, owner, exact])
+    #expect(state.runFromWeb(key: pr.key, command: "notes", fields: ["text": "Replace"]) == "/?refused=text")
+    #expect(state.runFromWeb(key: pr.key, command: "askAutofix", fields: ["text": "Push"]) == "/?refused=text")
+    state.codespaces.save([wildcard, try pool(pr.repo, agents: false)])
+    #expect(!state.notesOnMac(pr))
+    defaults.set("cli", forKey: AgentDispatch.environmentKey(.autofix))
+    #expect(state.notesOnMac(pr))
+    let notes = state.annotation(for: pr).autofixNotes
+    #expect(AgentPrompt.render(for: pr, kind: .autofix, notes: notes, defaults: defaults).contains("Keep the API"))
+}
+
 private func space(_ name: String, repo: String = "team/dev", state: String = "Available") -> CLIRunner.Codespace {
     CLIRunner.Codespace(name: name, displayName: name, repository: repo, state: state, lastUsedAt: nil)
 }

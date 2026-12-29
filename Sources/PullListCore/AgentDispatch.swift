@@ -94,11 +94,11 @@ extension AgentKind {
         case (.plan, .codespace):
             return "Read-only worktrees of the default branch of the item's repo plus your extra repos, in the matching agent pool. The agent uses the Codespace's GitHub access. Commit, push, comments, edits, pr create and gh api are denied."
         case (.autofix, .codespace):
-            return "A worktree of the pull request's branch in the matching agent pool, using the Codespace's GitHub access. It can commit, push the branch and comment; force-push, merge, close, ready, pr edit and pr create are denied. If the Codespace can't push to the pull request's repo, the run goes to this Mac instead and says so."
+            return "A worktree of the pull request's branch in the matching agent pool, using the Codespace's GitHub access. It can commit, push the branch and comment; force-push, merge, close, ready, pr edit and pr create are denied. If the Codespace can't push, the run moves to this Mac by default. Turn on Never fall back to this Mac in the pool to fail instead and allow typed web instructions."
         case (.fixhelp, .codespace):
-            return "Same as autofix in the codespace, except the first round is review only: commit, push, comments, reviews and gh api are denied too, so it works for any repo."
+            return "The first round is review only: commit, push, comments, reviews and gh api are denied too. Later rounds follow Autofix's fallback rules. Turn on Never fall back to this Mac in the pool to allow typed web instructions and fail if the Codespace can't push."
         case (.build, .codespace):
-            return "Fresh worktrees on a new branch in the matching agent pool. It commits, pushes and opens draft pull requests in the repos the Codespace can push to; for extra repos it can only read, it describes the changes in the pull request instead. If it can't push to the issue's own repo, the build runs on this Mac and says so."
+            return "Fresh worktrees on a new branch in the matching agent pool. It commits, pushes and opens draft pull requests in the repos the Codespace can push to; for extra repos it can only read, it describes the changes in the pull request instead. If it can't push to the issue's own repo, the build runs on this Mac unless the pool has Never fall back to this Mac on. Then it fails instead."
         case (.chat, .codespace):
             return "A checkout of the pull request's branch (or the default branch for issues) in the matching agent pool, using the Codespace's GitHub access. A conversation stays where it started. Force-push, merge, close and issue close are denied."
         case (.chat, .cli):
