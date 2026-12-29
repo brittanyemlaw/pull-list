@@ -355,9 +355,10 @@ final class WebServer {
             }
             let showingRollout = request.uri.queryParameters["rollout"] != nil
             let id = tabID(request)
-            let (rows, repositories, tabs, unread, redacted, auto, pool, autoOnAllowed, rollout, error) = await MainActor.run {
+            let (rows, repositories, tabs, unread, hideRequested, redacted, auto, pool, autoOnAllowed, rollout, error) = await MainActor.run {
                 let state = AppState.shared
-                return (state.webRows(in: id), state.repositories(in: id), state.boardTabs, state.unreadOnly(in: id), state.redacted,
+                return (state.webRows(in: id), state.repositories(in: id), state.boardTabs, state.unreadOnly(in: id),
+                        state.hideRequested(in: id), state.redacted,
                         state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows, state.errorMessage)
             }
             if request.uri.queryParameters["tab"] != nil && !tabs.contains(where: { $0.id == id }) {
@@ -368,7 +369,8 @@ final class WebServer {
                 : refused != nil ? AppState.macTextRefusal
                 : request.uri.queryParameters["stale"] != nil ? "That had already changed, so nothing was done. Here's the current list." : error
             return html(WebPages.list(rows, repositories: repositories, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice,
-                                      rollout: rollout, showingRollout: showingRollout, boardTabs: tabs, tabID: id, unreadOnly: unread, redacted: redacted))
+                                      rollout: rollout, showingRollout: showingRollout, boardTabs: tabs, tabID: id,
+                                      unreadOnly: unread, hideRequested: hideRequested, redacted: redacted))
         }
         router.get("/pair") { _, _ -> Response in
             html(WebPages.pair(error: nil))
@@ -600,13 +602,13 @@ enum WebPages {
     header.board-header { flex-wrap: wrap; gap: 6px 10px; }
     .board-header, .tabs, body > .notice, body > main { max-width: 1080px; margin-inline: auto; }
     body > header:has(.back), body > main.item { max-width: 740px; margin-inline: auto; }
-    .board-filters { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+    .board-filters { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; margin-left: auto; }
     .repos { font-size: 14px; }
     .repos summary { cursor: pointer; padding: 12px 4px; font-weight: 600; }
     .repos.filtered summary { text-decoration: underline; text-underline-offset: 4px; }
-    .unread { background: transparent; color: inherit; border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px; font-size: 14px; }
-    .unread[aria-pressed=true] { background: var(--accent); color: white; }
-    .unread[aria-pressed=true]::before { content: "✓ "; }
+    .board-filters > form button { background: transparent; color: inherit; border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px; font-size: 14px; }
+    .board-filters > form button[aria-pressed=true] { background: var(--accent); color: white; }
+    .board-filters > form button[aria-pressed=true]::before { content: "✓ "; }
     .repos > div { position: absolute; top: 100%; right: 8px; width: min(340px, 95%); max-height: 65dvh; overflow: auto; overscroll-behavior: contain; background: Canvas; border: 1px solid var(--line); border-radius: 10px; padding: 8px; box-shadow: 0 4px 16px #0002; }
     .repos button { display: block; width: 100%; text-align: left; min-height: 44px; overflow-wrap: anywhere; background: transparent; color: inherit; border: 0; }
     .repos button[aria-pressed]::before { content: ""; display: inline-block; width: 20px; }
@@ -1201,7 +1203,7 @@ enum WebPages {
 
     static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil,
                      rollout: [RolloutRow]? = nil, showingRollout: Bool = false, boardTabs: [BoardTab] = [],
-                     tabID: UUID? = nil, unreadOnly: Bool = false, redacted: Bool = false) -> String {
+                     tabID: UUID? = nil, unreadOnly: Bool = false, hideRequested: Bool = false, redacted: Bool = false) -> String {
         let selected = showingRollout && rollout != nil
         let current = " aria-current=\"page\""
         let active = boardTabs.first { $0.id == tabID }
@@ -1218,22 +1220,28 @@ enum WebPages {
         <label><input type="checkbox" name="include" value="1"\((active?.includeNew ?? true) ? " checked" : "")> Include new repositories</label>
         <button>Create Tab</button></form></details></nav>
         """
-        let unreadControl = """
-        <form class="act" method="post" action="/repositories">
-        <input type="hidden" name="unread" value="\(unreadOnly ? "0" : "1")">
-        <button class="unread" aria-pressed="\(unreadOnly)">Unread only</button></form>
-        """
+        let filters = [("unread", "Unread only", unreadOnly), ("hideRequested", "Hide Requested", hideRequested)]
+        func filterControls(turnOff: Bool) -> String {
+            filters.map { field, label, enabled in
+                if turnOff && !enabled { return "" }
+                let button = turnOff ? "<button>Turn off \(label)</button>"
+                    : "<button class=\"\(field)\" aria-pressed=\"\(enabled)\">\(label)</button>"
+                return """
+                <form class="act" method="post" action="/repositories">
+                <input type="hidden" name="\(field)" value="\(enabled ? "0" : "1")">
+                \(button)</form>
+                """
+            }.joined()
+        }
         let controls = selected ? "" : autoControl(auto: auto, onAllowed: autoOnAllowed) + poolHTML(pool)
-            + "<div class=\"board-filters\">" + repositoryMenu(repositories, tab: active, redacted: redacted) + unreadControl + "</div>"
+            + "<div class=\"board-filters\">" + repositoryMenu(repositories, tab: active, redacted: redacted)
+            + filterControls(turnOff: false) + "</div>"
         let empty: String
         if repositories.isEmpty {
             empty = "<p>Nothing open</p>"
-        } else if unreadOnly && repositories.contains(where: \.visible) {
-            empty = """
-            <p>No unread items in visible repositories</p>
-            <form class="act" method="post" action="/repositories"><input type="hidden" name="unread" value="0">
-            <button>Turn off Unread only</button></form>
-            """
+        } else if (unreadOnly || hideRequested) && repositories.contains(where: \.visible) {
+            let message = hideRequested ? "No items match these filters" : "No unread items in visible repositories"
+            empty = "<p>\(message)</p>" + filterControls(turnOff: true)
         } else {
             empty = "<p>All repositories hidden</p>\(showAll)"
         }

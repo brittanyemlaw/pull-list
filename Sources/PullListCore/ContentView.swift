@@ -237,6 +237,17 @@ struct ContentView: View {
             .help("Unread only: show blue-highlighted rows")
             .disabled(!state.signedIn)
 
+            Toggle(isOn: Binding(
+                get: { state.hideRequested(in: selectedTab) },
+                set: { state.setHideRequested($0, in: selectedTab) }
+            )) {
+                Label("Hide Requested", systemImage: state.hideRequested(in: selectedTab) ? "eye.slash.fill" : "eye")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .help("Hide Requested: hide PRs waiting for team feedback")
+            .disabled(!state.signedIn)
+
             TextField("Search title or number", text: $search, prompt: Text("Title or number"))
                 .textFieldStyle(.roundedBorder)
                 .frame(minWidth: 120, maxWidth: 220)
@@ -435,12 +446,21 @@ struct ContentView: View {
                             } actions: {
                                 Button("Show All") { state.showAllRepositories(in: selectedTab) }
                             }
-                        } else if state.unreadOnly(in: selectedTab) &&
+                        } else if (state.unreadOnly(in: selectedTab) || state.hideRequested(in: selectedTab)) &&
                                     (searchTerm.isEmpty || state.boardRows(in: selectedTab).isEmpty) {
                             ContentUnavailableView {
-                                Label("No unread items in visible repositories", systemImage: "envelope")
+                                if state.hideRequested(in: selectedTab) {
+                                    Label("No items match these filters", systemImage: "eye.slash")
+                                } else {
+                                    Label("No unread items in visible repositories", systemImage: "envelope")
+                                }
                             } actions: {
-                                Button("Turn off Unread only") { state.setUnreadOnly(false, in: selectedTab) }
+                                if state.unreadOnly(in: selectedTab) {
+                                    Button("Turn off Unread only") { state.setUnreadOnly(false, in: selectedTab) }
+                                }
+                                if state.hideRequested(in: selectedTab) {
+                                    Button("Turn off Hide Requested") { state.setHideRequested(false, in: selectedTab) }
+                                }
                             }
                         } else if !searchTerm.isEmpty {
                             ContentUnavailableView.search(text: searchTerm)
