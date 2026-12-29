@@ -40,10 +40,19 @@ jobs:
           ref: ${{ matrix.sha }}
           persist-credentials: false
       - name: Run Swift tests and capture macOS and web boards
+        shell: bash
         env:
           PULL_LIST_SCREENSHOTS: ${{ runner.temp }}/board
-        run: swift test
+        run: |
+          log="$RUNNER_TEMP/swift-test.log"
+          swift test 2>&1 | tee "$log"
+          # The runner can exit zero before Swift Testing reports its result.
+          if ! grep -Eq 'Test run with [1-9][0-9]* tests? .*passed after' "$log"; then
+            echo "::error::Swift Testing did not report a passing run."
+            exit 1
+          fi
       - name: Check screenshots
+        if: ${{ !cancelled() }}
         id: screenshots
         env:
           SIDE: ${{ matrix.side }}

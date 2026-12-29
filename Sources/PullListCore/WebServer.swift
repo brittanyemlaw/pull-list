@@ -537,6 +537,8 @@ enum WebPages {
     h1 .logo { width: 20px; height: 20px; margin-right: 7px; }
     header form { margin: 0; }
     header.board-header { flex-wrap: wrap; gap: 6px 10px; }
+    .board-header, .tabs, body > .notice, body > main { max-width: 1080px; margin-inline: auto; }
+    body > header:has(.back), body > main.item { max-width: 740px; margin-inline: auto; }
     .repos { margin-left: auto; font-size: 14px; }
     .repos summary { cursor: pointer; padding: 12px 4px; font-weight: 600; }
     .repos.filtered summary { text-decoration: underline; text-underline-offset: 4px; }
@@ -587,7 +589,7 @@ enum WebPages {
     .board > li.group-heading:not([hidden]) { display: flex; align-items: center; padding-block: 2px; font-size: 13px; font-weight: 500; opacity: .7; break-after: avoid; }
     .emoji { grid-area: emoji; font-size: 24px; line-height: 30px; text-align: center; }
     .main { grid-area: main; min-width: 0; }
-    .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: inherit; text-decoration: none; padding: 2px 0; }
+    .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; color: inherit; text-decoration: none; padding: 2px 0; }
     .title.high { font-weight: 700; }
     .meta { font-size: 13px; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .num { font: 600 13px ui-monospace, monospace; color: color-mix(in srgb, CanvasText 70%, Canvas); background: color-mix(in srgb, var(--kind-tint) 16%, transparent); border-radius: 5px; padding: 2px 6px; margin-right: 6px; }
@@ -595,7 +597,7 @@ enum WebPages {
     .num.pr { --kind-tint: #a371f7; }
     .pillcell { grid-area: pill; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
     .pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow: hidden; font-size: 13px; font-weight: 500; padding: 4px 10px; border-radius: 999px; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) 13%, transparent); border: 1px solid color-mix(in srgb, var(--c) 25%, transparent); }
-    form.act { display: inline; margin: 0; }
+    form.act { display: inline; min-width: 0; margin: 0; }
     .pill.merge { background: #1a7f37; color: white; }
     .pill.queue { --c: CanvasText; }
     .merge-confirm .pill { white-space: normal; }
@@ -618,28 +620,25 @@ enum WebPages {
     @media (prefers-color-scheme: light) {
       a.pill.t-gray { color: #57606a; }
     }
-    @container (min-width: 560px) {
-      li { grid-template-columns: 34px minmax(0, 1fr) auto 36px; grid-template-areas: "emoji main pill more"; align-items: center; }
-      .title { -webkit-line-clamp: 1; }
-      .pillcell { justify-self: end; justify-content: flex-end; max-width: 360px; }
-    }
-    @container (min-width: 1100px) {
-      ul { columns: 2; column-gap: 0; column-rule: 1px solid var(--line); }
+    @container (min-width: 820px) {
+      .board > li { grid-template-columns: 34px minmax(0, 1fr) auto 36px; grid-template-areas: "emoji main pill more"; align-items: center; }
+      .board .pillcell { justify-self: end; justify-content: flex-end; max-width: 360px; }
+      .board a.more { align-self: center; }
     }
     @media (horizontal-viewport-segments: 2) {
-      main { container-type: normal; }
-      ul { columns: 2; column-gap: calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0)); }
-      li { grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; }
+      .board-header, .tabs, body > .notice, body > main { max-width: none; container-type: normal; }
+      .board, .rollout { columns: 2; column-gap: calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0)); }
     }
     a.more { grid-area: more; align-self: start; display: flex; align-items: center; justify-content: center; width: 36px; height: 32px; border-radius: 8px; color: inherit; opacity: calc(.6 * var(--dim, 1)); text-decoration: none; font-size: 20px; line-height: 1; -webkit-tap-highlight-color: transparent; }
     a.more:active { background: var(--line); }
-    @container (min-width: 560px) { a.more { align-self: center; } }
     .item { padding: 6px 16px 24px; }
     .item .top { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
     .item .top h2 { flex: 1; min-width: 0; margin: 0; font-size: 17px; overflow-wrap: anywhere; }
     .item, .item * { min-width: 0; overflow-wrap: anywhere; }
-    .layer { position: fixed; inset: 0; z-index: 10; overflow-y: auto; overscroll-behavior: contain; background: Canvas; box-shadow: -8px 0 24px rgba(0,0,0,.18); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-    @media (horizontal-viewport-segments: 2) { .layer { left: 50%; left: env(viewport-segment-left 1 0); padding-left: 0; } }
+    html:has(dialog[open]) { overflow: hidden; }
+    .layer { position: fixed; inset: 0 0 0 auto; z-index: 10; margin: 0; border: 0; width: min(100%, 740px); height: 100%; max-width: none; max-height: none; overflow-y: auto; overscroll-behavior: contain; background: Canvas; color: CanvasText; box-shadow: -8px 0 24px rgba(0,0,0,.18); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    .layer::backdrop { background: rgba(0,0,0,.3); }
+    @media (horizontal-viewport-segments: 2) { .layer { left: 50%; left: env(viewport-segment-left 1 0); width: auto; padding-left: 0; } }
     header a.back { color: inherit; text-decoration: none; font-size: 17px; font-weight: 600; }
     header a.more { margin-left: auto; }
     .item h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; opacity: .6; margin: 18px 0 8px; }
@@ -691,7 +690,16 @@ enum WebPages {
     input[name=code] { font: 600 24px ui-monospace, monospace; letter-spacing: 4px; }
     p { padding: 0 14px; }
     .error { color: #cf222e; }
-    .notice { margin: 0; padding: 10px 14px; background: rgba(210,153,34,.15); border-bottom: 1px solid var(--line); font-size: 14px; }
+    .notice { margin-block: 0; padding: 10px 14px; background: rgba(210,153,34,.15); border-bottom: 1px solid var(--line); font-size: 14px; }
+    :is(a, button, summary, textarea, input) { scroll-margin-top: 110px; }
+    :focus-visible, label.choice:has(input:focus-visible) { outline: 2px solid Highlight; outline-offset: 2px; }
+    .menu :focus-visible { outline-offset: -3px; }
+    button:enabled { cursor: pointer; }
+    @media (hover: hover) {
+      a:hover, summary:hover { text-decoration: underline; }
+      .repos button:hover, .menu :is(a, button):hover, .board .disclosure:hover, a.more:hover { background: var(--line); }
+      button:enabled:hover, a.pill:hover { box-shadow: inset 0 0 0 1px currentColor; }
+    }
     </style>
     """
 
@@ -780,7 +788,7 @@ enum WebPages {
       if (onList) updateGroups();
 
       const swap = html => {
-        if (document.querySelector('dialog[open]')) return;
+        if (document.querySelector('.merge-confirm[open]')) return;
         const next = new DOMParser().parseFromString(html, 'text/html');
         const y = scrollY;
         document.body.replaceChildren(...next.body.childNodes);
@@ -788,43 +796,67 @@ enum WebPages {
         scrollTo(0, y);
       };
 
-      const fill = (layer, href, html) => {
+      const fill = (layer, href, html, polling = false) => {
         const page = new DOMParser().parseFromString(html, 'text/html');
-        if (!page.querySelector('main.item')) return false;
+        const main = page.querySelector('main.item');
+        if (!main) return false;
         const y = layer.scrollTop;
-        layer.replaceChildren(...page.body.querySelectorAll('header, main'));
+        if (polling) {
+          layer.querySelector('main').replaceWith(main);
+        } else {
+          layer.replaceChildren(page.querySelector('header'), main);
+          if (layer.open) layer.querySelector('.back').focus({ preventScroll: true });
+        }
+        layer.setAttribute('aria-label', main.querySelector('h2').textContent);
         layer.dataset.href = href;
         layer.scrollTop = y;
         return true;
       };
 
+      let opening = false;
       setInterval(async () => {
         const layer = top();
-        if (!layer || document.hidden || !layer.querySelector('main[data-poll]')) return;
-        const typing = [...layer.querySelectorAll('textarea')].some(t => t.value || t === document.activeElement);
-        if (typing || layer.style.transform) return;
+        const main = layer?.querySelector('main[data-poll]');
+        const busy = () => document.hidden || opening || layer !== top() || !main.isConnected ||
+          layer.style.transform || main.contains(document.activeElement) ||
+          [...main.querySelectorAll('textarea')].some(t => t.value);
+        if (!main || busy()) return;
         try {
           const response = await fetch(layer.dataset.href, { credentials: 'same-origin' });
-          if (response.ok) fill(layer, layer.dataset.href, await response.text());
+          if (!response.ok) return;
+          const html = await response.text();
+          if (!busy()) fill(layer, layer.dataset.href, html, true);
         } catch (e) {}
       }, 3000);
 
-      const open = async href => {
+      const open = async link => {
+        if (opening) return;
+        opening = true;
+        const href = link.getAttribute('href');
+        const parent = top();
         try {
           const response = await fetch(href, { credentials: 'same-origin' });
-          const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-          if (!page.querySelector('main.item')) return location.assign(href);
-          const layer = document.createElement('div');
+          const html = await response.text();
+          if (!link.isConnected || parent !== top() || parent?.style.transform) return;
+          const layer = document.createElement('dialog');
           layer.className = 'layer';
-          layer.dataset.href = href;
-          layer.append(...page.body.querySelectorAll('header, main'));
+          if (!fill(layer, href, html)) return location.assign(href);
+          layer.addEventListener('cancel', e => { e.preventDefault(); close(layer); });
+          layer.addEventListener('click', e => {
+            if (e.target === layer && e.clientX < layer.getBoundingClientRect().left) close(layer);
+          });
           layer.style.transform = 'translateX(100%)';
           document.body.append(layer);
+          link.focus({ preventScroll: true });
+          layer.showModal();
+          layer.querySelector('.back').focus({ preventScroll: true });
           layer.getBoundingClientRect();
           layer.style.transition = 'transform .22s ease-out';
           layer.style.transform = '';
         } catch (error) {
           location.assign(href);
+        } finally {
+          opening = false;
         }
       };
 
@@ -832,6 +864,7 @@ enum WebPages {
         layer.style.transition = 'transform .2s ease-in';
         layer.style.transform = 'translateX(100%)';
         setTimeout(() => {
+          layer.close();
           layer.remove();
         }, 190);
       };
@@ -859,11 +892,16 @@ enum WebPages {
           pull = 0;
         });
 
+        const busy = () => document.hidden || opening || start !== null ||
+          document.activeElement !== document.body || document.querySelector('dialog[open], .repos[open]');
         setInterval(async () => {
-          if (document.hidden || top() || document.querySelector('dialog[open]')) return;
+          if (busy()) return;
+          const board = document.querySelector('main');
           try {
             const response = await fetch(new URLSearchParams(location.search).has('rollout') ? '/?rollout=1' : '/', { credentials: 'same-origin' });
-            if (response.ok && new URL(response.url).pathname === '/') swap(await response.text());
+            if (!response.ok || new URL(response.url).pathname !== '/') return;
+            const html = await response.text();
+            if (board.isConnected && !busy()) swap(html);
           } catch (e) {}
         }, \(AppState.boardRefreshSeconds * 1000));
       }
@@ -871,7 +909,9 @@ enum WebPages {
       let from = null, dx = 0, dragged = null;
       addEventListener('touchstart', e => {
         const x = e.touches[0].clientX;
-        dragged = x < 28 ? top() : null;
+        const layer = top();
+        const left = layer?.getBoundingClientRect().left;
+        dragged = x >= left && x < left + 28 ? layer : null;
         from = dragged ? x : null;
         dx = 0;
         if (dragged) dragged.style.transition = 'none';
@@ -893,6 +933,15 @@ enum WebPages {
         }
       });
 
+      document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape' || top() || document.querySelector('dialog[open]')) return;
+        const repos = document.querySelector('.repos[open]');
+        if (repos) {
+          repos.open = false;
+          repos.querySelector('summary').focus();
+        }
+      });
+
       document.addEventListener('click', e => {
         const merge = e.target.closest('button.merge[type="button"]');
         if (merge) {
@@ -906,6 +955,7 @@ enum WebPages {
           updateGroups();
           return;
         }
+        if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         const back = e.target.closest('a.back');
         if (back) {
           e.preventDefault();
@@ -914,7 +964,7 @@ enum WebPages {
           return;
         }
         const link = e.target.closest('a[href^="/item"], a[href^="/actions"]');
-        if (link && onList) { e.preventDefault(); open(link.getAttribute('href')); }
+        if (link && onList) { e.preventDefault(); open(link); }
       });
 
       document.addEventListener('submit', async e => {
