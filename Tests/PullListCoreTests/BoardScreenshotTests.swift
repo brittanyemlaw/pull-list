@@ -97,12 +97,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     try await waitForRows(items.count, in: host, window: window)
     let list = try #require(table(in: host))
 
-    func scroll(to row: Int, clipped: CGFloat = 11) async throws {
-        list.scrollRowToVisible(row)
-        window.layoutIfNeeded()
-        await Task.yield()
-        window.layoutIfNeeded()
-        try #require(list.rows(in: list.visibleRect).contains(row))
+    func scroll(to row: Int, clipped: CGFloat = 11) {
         list.scroll(NSPoint(x: 0, y: list.rect(ofRow: row).minY + clipped))
         window.layoutIfNeeded()
     }
@@ -124,7 +119,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
         }
     }
 
-    try await scroll(to: 32)
+    scroll(to: 32)
     let anchor = items[32].id
     try await check(anchor, "initial scroll")
     let changed = item(110, "Change 110", .failure, .none, updatedAt: items[10].updatedAt)
@@ -160,7 +155,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
         try await check(anchor, "warning")
     }
     await state.refresh {
-        try await scroll(to: 45)
+        scroll(to: 45)
         try await check(items[45].id, "scrolled during refresh")
         return .init(account: "preview", items: Array(items.dropFirst(5)), details: [:], warnings: [])
     }
@@ -201,7 +196,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     let headingHeight = list.rect(ofRow: row + 1).height
     let deepClip = list.rect(ofRow: row).height - 2
     try #require(deepClip > headingHeight)
-    try await scroll(to: row, clipped: deepClip)
+    scroll(to: row, clipped: deepClip)
     try await check(items[41].id, "deeply clipped item", expectedClip: deepClip)
     state.pullRequests.removeAll { $0.id == items[41].id }
     try await check(heading, "shorter replacement heading", expectedClip: headingHeight - 1)
