@@ -3,7 +3,7 @@ import os
 import Testing
 @testable import PullListCore
 
-@MainActor
+@Suite(.serialized) @MainActor
 struct RolloutTests {
     let issue = "team/app#1"
     let report = """
@@ -97,7 +97,7 @@ struct RolloutTests {
             #expect(release.wait(timeout: .now() + 30) == .success)
         }
 
-        func waitForStart() async {
+        @MainActor func waitForStart() async {
             let entered = await withCheckedContinuation { continuation in
                 DispatchQueue.global().async {
                     continuation.resume(returning: started.wait(timeout: .now() + 30) == .success)
