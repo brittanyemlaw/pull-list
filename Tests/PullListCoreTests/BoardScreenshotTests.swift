@@ -277,10 +277,10 @@ struct MacInterfaceTests {
         defer { window.orderOut(nil) }
 
         func tagMenu(in element: any NSAccessibilityProtocol) -> (any NSAccessibilityProtocol)? {
-            if element.accessibilityHelp() == "Filter by issue labels. PRs use their linked issue." ||
-                [element.accessibilityLabel(), element.accessibilityTitle()].contains(where: {
-                    $0 == "Labels" || $0 == "Labels (filtered)"
-                }) { return element }
+            let names = ["Labels", "Labels (filtered)"]
+            if names.contains(element.accessibilityLabel() ?? "") { return element }
+            if names.contains(element.accessibilityTitle() ?? "") { return element }
+            if element.accessibilityHelp() == "Filter by issue labels. PRs use their linked issue." { return element }
             for case let child as any NSAccessibilityProtocol in element.accessibilityChildren() ?? [] {
                 if let menu = tagMenu(in: child) { return menu }
             }
