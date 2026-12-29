@@ -606,7 +606,7 @@ enum AgentPrompt {
         case .test: return defaultTestPrompt
         case .chat: return defaultChatPrompt
         case .focus: return """
-        Pick the one item where my attention would make the most useful progress now. Weigh priority, dependencies, age and what would otherwise stay stuck. An unhighlighted action like planning an issue can beat a highlighted row. Prefer work I can advance over blocked work, work underway elsewhere, waiting or steps Auto will handle. Pick NONE if nothing would benefit from human input.
+        Rank up to five items where my attention would make the most useful progress now. Weigh new feedback, reviews, dependencies, age, priority and what would otherwise stay stuck. An unhighlighted action like planning an issue can beat a highlighted row. Skip blocked work, work underway, waiting and steps Auto will handle. Pick NONE if nothing would benefit from human input.
         """
         }
     }

@@ -84,21 +84,23 @@ Open **Settings › Workflow** (`⌘,`) to choose which steps belong on your boa
 
 | Setting | Effect |
 | --- | --- |
-| Copilot Focus | Ask Copilot to highlight one useful next item in orange, independently of Auto and review requests. |
+| Copilot Prioritize | Rank up to five items and highlight one at a time in orange, independently of Auto and review requests. |
 | Request Copilot reviews | Offer to request a missing or stale review. Existing reviews and findings still count when this is off. |
 | Group Codespace tests by emoji | Test PRs together when they share an emoji, repository owner, and test pool. Each PR gets its own result. |
 | Batch issues for rollout | A merged PR linked to or referencing an open issue replaces its planning step with `merged`. Mark the issue batched here or from its menu. This is a local marker, not a deployment. |
 | Hidden issue types | Enter comma-separated names to hide those issue rows on the next refresh. Eligible children still appear. |
 
-### Copilot Focus
+### Copilot Prioritize
 
-Focus is off by default. It requires Copilot CLI 1.0.115 or newer on the Mac or Codespace running it. It can suggest an unhighlighted item, like an issue you could start planning, or pick nothing. Look for the orange highlight on Mac and web, or an orange dot on a collapsed group. Other highlights keep their usual color. The choice stays in memory and never changes the order of the board.
+Prioritize is off by default. It requires Copilot CLI 1.0.115 or newer on the Mac or Codespace running it. Look for the orange highlight on Mac and web, or an orange dot on a collapsed group. Copilot can suggest an item without a blue highlight, like an issue you could start planning. Other highlights keep their usual color. The queue stays in memory and never changes the order of the board.
 
-In **Settings › Agents › Focus**, set the scope to `*` (all repositories, the default), `owner`, or `owner/repo` and click **Apply**. Focus runs on this Mac by default. Codespace is available only if an enabled agent pool covers the whole scope. The most specific match wins. Without a match, Focus uses this Mac. **A run can start a stopped Codespace and incur charges.** Runs also count toward Copilot usage.
+Start work or handle a suggested step and the queue moves on, even if the issue or PR stays open. When the queue drops to one item, Copilot ranks the board again. The last suggestion stays orange while you wait. New work, feedback or priority changes can also prompt Copilot to keep or replace the current suggestion. An unchanged refresh or a timestamp change alone doesn't trigger another request. If the scope is empty or Copilot picks nothing, the toolbar says **Focus complete**.
 
-After the first successful refresh, Focus sends Copilot the general and Focus prompts plus in-scope titles, item keys, priorities, dates, relationships, attention and workflow steps. It doesn't send bodies, discussions, notes or transcripts. It runs without tools or a checkout and takes no action on GitHub. Focus skips repositories you hide on the board. Search and collapsed groups don't limit what it sees.
+In **Settings › Agents › Prioritize**, set the scope to `*` (all repositories, the default), `owner`, or `owner/repo` and click **Apply**. Prioritize runs on this Mac by default. Codespace is available only if an enabled agent pool covers the whole scope. The most specific match wins. Without a match, Prioritize uses this Mac. **A run can start a stopped Codespace and incur charges.** Runs also count toward Copilot usage.
 
-Focus asks again when those details or its settings change, including local changes between refreshes. An unchanged refresh doesn't cost another request. If a run fails, use **Retry Focus** on the Mac after fixing the problem. Settings exports include the Focus toggle and scope; older files leave it off.
+After the first successful refresh, Prioritize sends Copilot the general and Prioritize prompts, the queue and in-scope titles, item keys, priorities, dates, relationships, attention and workflow steps. It doesn't send bodies, discussions, notes or transcripts. It runs without tools or a checkout and takes no action on GitHub. It skips repositories hidden on the main Board tab. Search, other tabs and collapsed groups don't limit what it sees.
+
+If a run fails, use **Retry Prioritize** on the Mac after fixing the problem. Existing Focus settings and saved prompts still work. Settings exports keep the same toggle and scope keys.
 
 ### Rollout
 

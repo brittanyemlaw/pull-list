@@ -26,7 +26,7 @@ extension AgentKind {
         case .adr: return "Draft ADR"
         case .test: return "Codespace test"
         case .chat: return "Ask Copilot"
-        case .focus: return "Focus"
+        case .focus: return "Prioritize"
         }
     }
 
@@ -47,7 +47,7 @@ extension AgentKind {
     func unsupported(in environment: AgentEnvironment) -> String? {
         switch (self, environment) {
         case (.focus, .app), (.focus, .cloud):
-            return "Focus needs Copilot CLI to return a choice without using tools."
+            return "Prioritize needs Copilot CLI to rank items without using tools."
         case (.autofix, .app), (.fixhelp, .app):
             return "Pull List can't read findings back from a Copilot app project yet."
         case (.test, .cloud):

@@ -2242,8 +2242,7 @@ public final class AppState {
     var focusRequest: FocusRequest? {
         guard signedIn, hasSyncedThisLaunch, UserDefaults.standard.bool(forKey: FocusRequest.enabledKey),
               let scope = RepositoryScope(rawValue: UserDefaults.standard.string(forKey: FocusRequest.scopeKey) ?? "*") else { return nil }
-        let request = FocusRequest(state: self, scope: scope)
-        return request.items.isEmpty ? nil : request
+        return FocusRequest(state: self, scope: scope)
     }
 
     func focusSettingsChanged() {
@@ -2262,9 +2261,10 @@ public final class AppState {
 
     func updateFocus(_ request: FocusRequest?, retry: Bool = false) {
         focus.update(request, retry: retry) { [weak self] request in
-            guard let self, self.focusRequest == request else { throw CancellationError() }
+            guard let self else { throw CancellationError() }
+            try self.checkFocus(request)
             let answer = try await self.runFocus(request)
-            guard self.focusRequest == request else { throw CancellationError() }
+            try self.checkFocus(request)
             return answer
         }
     }

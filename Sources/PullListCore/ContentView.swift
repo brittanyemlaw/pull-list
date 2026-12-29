@@ -50,8 +50,8 @@ struct ContentView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(containsFocus ? "Expand \(label), contains Copilot Focus" : collapsed.contains(id) ? "Expand \(label)" : "Collapse \(label)")
-        .help(containsFocus ? "Contains Copilot Focus" : label)
+        .accessibilityLabel(containsFocus ? "Expand \(label), contains Copilot Prioritize" : collapsed.contains(id) ? "Expand \(label)" : "Collapse \(label)")
+        .help(containsFocus ? "Contains Copilot Prioritize" : label)
     }
 
     var body: some View {
@@ -236,6 +236,10 @@ struct ContentView: View {
 
             Spacer()
 
+            if state.focus.complete {
+                Text("Focus complete").font(.caption).foregroundStyle(.secondary)
+            }
+
             if let usage = state.codespaceUsage {
                 Label("\(usage.inUse)/\(usage.total) codespaces" + (usage.queued > 0 ? " · \(usage.queued) queued" : ""), systemImage: "shippingbox")
                     .font(.caption)
@@ -372,8 +376,8 @@ struct ContentView: View {
                 }
                 if let error = state.focus.error {
                     HStack {
-                        Text(state.redacted ? "Focus failed" : "Focus: \(error)")
-                        Button("Retry Focus") { state.updateFocus(state.focusRequest, retry: true) }
+                        Text(state.redacted ? "Prioritize failed" : "Prioritize: \(error)")
+                        Button("Retry Prioritize") { state.updateFocus(state.focusRequest, retry: true) }
                     }
                     .padding(8)
                 }
@@ -980,8 +984,8 @@ struct WorkItemRow: View {
             HStack(spacing: 8) {
                 if state.focus.key == pr.key {
                     Image(systemName: "scope").foregroundStyle(.orange)
-                        .accessibilityLabel("Copilot Focus")
-                        .help("Copilot Focus")
+                        .accessibilityLabel("Copilot Prioritize")
+                        .help("Copilot Prioritize")
                 }
                 Text(verbatim: Redactor.number(pr.number, state.redacted))
                     .font(.system(size: 13, weight: .bold, design: .monospaced))
@@ -2745,7 +2749,7 @@ struct AgentSettingsDetail: View {
 
     static func promptHelp(_ kind: AgentKind) -> String {
         switch kind {
-        case .focus: return "Pull List adds the board summary and asks for one item or no pick."
+        case .focus: return "Pull List adds the board and current queue. Copilot ranks up to five items or picks none."
         case .autofix: return "Sent to the agent when you start autofix on a pull request. {url}, {repo}, {number}, {head} and {base} are filled in."
         case .fixhelp: return "Used instead of autofix once a pr is ready for review. The first round only proposes: Pull List tells it not to commit, push, post, resolve or edit anything, and to report every change as a proposal. Next Round makes only what you accepted. {url}, {repo}, {number}, {head} and {base} are filled in."
         case .plan: return "Sent to the agent for each planning round. {url}, {repo}, {number} and {base} are filled in, {lastRound} gets the previous round's JSON (or \"first round\") and {humanInput} gets your comments (or \"none\"). Either is added at the end if missing. Pull List always adds the reply format (the plan JSON's fields, status meanings and question rules), so the prompt doesn't need to describe it."

@@ -4,10 +4,11 @@ import Testing
 
 @MainActor
 struct FocusTests {
-    private func item(_ number: Int, repo: String = "team/api", parent: String? = nil, issue: Bool = true, title: String? = nil) -> WorkItem {
+    private func item(_ number: Int, repo: String = "team/api", parent: String? = nil, issue: Bool = true, title: String? = nil,
+                      updated: TimeInterval = 100, feedback: Date? = nil) -> WorkItem {
         WorkItem(id: String(number), kind: issue ? .issue : .pullRequest, number: number, title: title ?? "Task \(number)",
-                 repo: repo, url: "https://example.org/\(number)", isDraft: !issue, updatedAt: Date(timeIntervalSince1970: 100),
-                 checks: .none, review: .none, copilot: .absent, lastFeedbackAt: nil, mergeable: nil, lanes: [:],
+                 repo: repo, url: "https://example.org/\(number)", isDraft: !issue, updatedAt: Date(timeIntervalSince1970: updated),
+                 checks: .none, review: .none, copilot: .absent, lastFeedbackAt: feedback, mergeable: nil, lanes: [:],
                  queueState: nil, queuePosition: nil, headOid: nil, checksDeferred: false, headCommittedAt: nil,
                  copilotReviewedAt: nil, relations: [.assigned], parentID: parent, baseRef: "main")
     }
@@ -65,7 +66,7 @@ struct FocusTests {
         #expect(request.items.first?.highlighted == false)
         #expect(request.items.first?.steps == ["unplanned:manual:plan"])
         #expect(request.items.last?.highlighted == true)
-        #expect(throws: CLIRunner.Failure.self) { try request.choice(outside.key) }
+        #expect(throws: CLIRunner.Failure.self) { try request.choices(outside.key) }
         state.focus.update(request) { _ in issue.key }
         await state.focus.task?.value
         #expect(state.focus.key == issue.key)
@@ -95,7 +96,7 @@ struct FocusTests {
         let filtered = snapshot()
         #expect(filtered.items.map(\.key) == [child.key])
         #expect(filtered.items.first?.parent == nil)
-        #expect(throws: CLIRunner.Failure.self) { try filtered.choice(parent.key) }
+        #expect(throws: CLIRunner.Failure.self) { try filtered.choices(parent.key) }
 
         state.setRepository(child.repo, visible: false)
         #expect(snapshot().items.isEmpty)
@@ -171,17 +172,148 @@ struct FocusTests {
         #expect(focus.key == nil)
     }
 
-    @Test func focusInsideNestedBlockedGroup() throws {
+    @Test func validatesTheWholeRanking() throws {
+        let items = (1...6).map { item($0) }
+        let state = AppState(previewItems: items)
+        let request = FocusRequest(state: state, scope: try #require(RepositoryScope(rawValue: "*")))
+        let keys = items.map(\.key)
+        let valid = keys.prefix(5).reversed()
+        #expect(try request.choices(valid.joined(separator: "\n")) == Array(valid))
+        for invalid in ["", keys.joined(separator: "\n"), "\(keys[0])\n\(keys[0])",
+                        "\(keys[0])\nNONE", "\(keys[0])\nother/private#1", "1. \(keys[0])"] {
+            #expect(throws: CLIRunner.Failure.self) { try request.choices(invalid) }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func localProgressAndRefill(keep: Bool) async throws {
+        let items = (1...5).map { item($0) }
+        let keys = items.map(\.key)
+        let state = AppState(previewItems: items)
+        let focus = state.focus
+        let scope = try #require(RepositoryScope(rawValue: "*"))
+        func snapshot() -> FocusRequest { FocusRequest(state: state, scope: scope) }
+        focus.update(snapshot()) { _ in keys.prefix(4).joined(separator: "\n") }
+        await focus.task?.value
+        state.pullRequests[0] = item(1, updated: 200)
+        state.annotations[keys[2]] = Annotation(priority: .blocked)
+        focus.update(snapshot()) { _ in Issue.record("Routine change"); return "NONE" }
+        #expect(focus.queue == [keys[0], keys[1], keys[3]])
+        state.annotations[keys[0]] = Annotation()
+        state.annotations[keys[0]]?.workingElsewhere = true
+        focus.update(snapshot()) { _ in Issue.record("Still two left"); return "NONE" }
+        await focus.task?.value
+        #expect(focus.key == keys[1])
+        state.pullRequests.removeAll { $0.key == keys[1] }
+        var runs = 0
+        focus.update(snapshot()) { request in
+            runs += 1
+            #expect(request.queue == [keys[3]])
+            #expect(focus.key == keys[3])
+            return keep ? keys[3] : keys[4]
+        }
+        await focus.task?.value
+        focus.update(snapshot()) { _ in Issue.record("Repeated short list"); return "NONE" }
+        await focus.task?.value
+        #expect(runs == 1)
+        #expect(focus.key == (keep ? keys[3] : keys[4]))
+    }
+
+    @Test(arguments: [true, false])
+    func newWorkCanInterrupt(keep: Bool) async throws {
+        let state = AppState(previewItems: [item(1), item(2)])
+        let scope = try #require(RepositoryScope(rawValue: "*"))
+        func snapshot() -> FocusRequest { FocusRequest(state: state, scope: scope) }
+        let focus = state.focus
+        let keys = state.pullRequests.map(\.key)
+        focus.update(snapshot()) { _ in keys.joined(separator: "\n") }
+        await focus.task?.value
+        let new = item(3)
+        state.pullRequests.append(new)
+        state.annotations[keys[1]] = Annotation(priority: .high)
+        focus.update(snapshot()) { request in
+            #expect(request.queue == keys)
+            #expect(focus.key == keys[0])
+            return keep ? keys[0] : new.key
+        }
+        await focus.task?.value
+        #expect(focus.key == (keep ? keys[0] : new.key))
+        state.pullRequests[1] = item(2, feedback: .now)
+        focus.update(snapshot()) { _ in "invalid" }
+        await focus.task?.value
+        #expect(focus.error != nil)
+        #expect(!focus.complete)
+        #expect(focus.key == (keep ? keys[0] : new.key))
+        focus.update(snapshot(), retry: true) { _ in "NONE" }
+        await focus.task?.value
+        #expect(focus.complete)
+        #expect(focus.key == nil)
+        #expect(focus.error == nil)
+    }
+
+    @Test func completionWaitsForSyncAndReopensForActionableWork() async throws {
+        let state = AppState(previewItems: [])
+        let scope = try #require(RepositoryScope(rawValue: "*"))
+        func snapshot() -> FocusRequest { FocusRequest(state: state, scope: scope) }
+        let focus = state.focus
+        #expect(!focus.complete)
+        focus.update(snapshot()) { _ in Issue.record("Empty board"); return "NONE" }
+        #expect(focus.complete)
+        #expect(WebPages.list([], repositories: [], focusComplete: focus.complete).contains("Focus complete"))
+        let issue = item(1)
+        state.pullRequests = [issue]
+        state.annotations[issue.key] = Annotation(priority: .blocked)
+        focus.update(snapshot()) { _ in "NONE" }
+        #expect(!focus.complete)
+        await focus.task?.value
+        #expect(focus.complete)
+        state.pullRequests = [item(1, updated: 200)]
+        focus.update(snapshot()) { _ in Issue.record("Timestamp only"); return "NONE" }
+        await focus.task?.value
+        state.annotations[issue.key]?.priority = .normal
+        focus.update(snapshot()) { _ in issue.key }
+        await focus.task?.value
+        #expect(!focus.complete)
+        #expect(focus.key == issue.key)
+        focus.update(nil) { _ in Issue.record("Disabled"); return "NONE" }
+        #expect(!focus.complete)
+        #expect(focus.key == nil)
+    }
+
+    @Test func progressDuringRefillFiltersLateAnswer() async throws {
+        let state = AppState(previewItems: [item(1), item(2), item(3)])
+        let focus = state.focus
+        let scope = try #require(RepositoryScope(rawValue: "*"))
+        func snapshot() -> FocusRequest { FocusRequest(state: state, scope: scope) }
+        let keys = state.pullRequests.map(\.key)
+        focus.update(snapshot()) { _ in keys.prefix(2).joined(separator: "\n") }
+        await focus.task?.value
+        state.pullRequests.removeFirst()
+        focus.update(snapshot()) { _ in
+            state.pullRequests.removeFirst()
+            focus.update(snapshot()) { _ in Issue.record("Already refilling"); return "NONE" }
+            #expect(focus.key == nil)
+            #expect(!focus.complete)
+            return keys.suffix(2).joined(separator: "\n")
+        }
+        await focus.task?.value
+        #expect(focus.queue == [keys[2]])
+    }
+
+    @Test func focusInsideNestedBlockedGroup() async throws {
         let parent = item(1)
         let child = item(2, parent: parent.id)
         let other = item(3, parent: parent.id)
-        let state = AppState(previewItems: [parent, child, other])
+        let nested = item(4, parent: child.id)
+        let state = AppState(previewItems: [parent, child, other, nested])
         state.annotations[child.key] = Annotation(priority: .blocked)
         state.annotations[other.key] = Annotation(priority: .blocked)
-        state.focus.key = child.key
+        let scope = try #require(RepositoryScope(rawValue: "*"))
+        state.focus.update(FocusRequest(state: state, scope: scope)) { _ in nested.key }
+        await state.focus.task?.value
         let rows = state.boardRows()
         #expect(BoardRow.ancestors(of: child.id, in: rows) == [parent.id, "blocked:1"])
         let html = WebPages.list(state.webRows(), repositories: state.boardRepositories)
-        #expect(html.components(separatedBy: "contains Copilot Focus").count == 3)
+        #expect(html.components(separatedBy: "contains Copilot Prioritize").count == 4)
     }
 }

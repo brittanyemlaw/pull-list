@@ -355,10 +355,10 @@ final class WebServer {
             }
             let showingRollout = request.uri.queryParameters["rollout"] != nil
             let id = tabID(request)
-            let (rows, repositories, tabs, redacted, auto, pool, autoOnAllowed, rollout, error) = await MainActor.run {
+            let (rows, repositories, tabs, redacted, auto, pool, autoOnAllowed, rollout, error, focusComplete) = await MainActor.run {
                 let state = AppState.shared
                 return (state.webRows(in: id), state.repositories(in: id), state.boardTabs, state.redacted,
-                        state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows, state.errorMessage)
+                        state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows, state.errorMessage, state.focus.complete)
             }
             if request.uri.queryParameters["tab"] != nil && !tabs.contains(where: { $0.id == id }) {
                 return redirect("/?stale=1")
@@ -368,7 +368,7 @@ final class WebServer {
                 : refused != nil ? AppState.macTextRefusal
                 : request.uri.queryParameters["stale"] != nil ? "That had already changed, so nothing was done. Here's the current list." : error
             return html(WebPages.list(rows, repositories: repositories, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice,
-                                      rollout: rollout, showingRollout: showingRollout, boardTabs: tabs, tabID: id, redacted: redacted))
+                                      rollout: rollout, showingRollout: showingRollout, boardTabs: tabs, tabID: id, redacted: redacted, focusComplete: focusComplete))
         }
         router.get("/pair") { _, _ -> Response in
             html(WebPages.pair(error: nil))
@@ -1197,7 +1197,7 @@ enum WebPages {
 
     static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil,
                      rollout: [RolloutRow]? = nil, showingRollout: Bool = false, boardTabs: [BoardTab] = [],
-                     tabID: UUID? = nil, redacted: Bool = false) -> String {
+                     tabID: UUID? = nil, redacted: Bool = false, focusComplete: Bool = false) -> String {
         let selected = showingRollout && rollout != nil
         let current = " aria-current=\"page\""
         let active = boardTabs.first { $0.id == tabID }
@@ -1214,7 +1214,8 @@ enum WebPages {
         <label><input type="checkbox" name="include" value="1"\((active?.includeNew ?? true) ? " checked" : "")> Include new repositories</label>
         <button>Create Tab</button></form></details></nav>
         """
-        let controls = selected ? "" : autoControl(auto: auto, onAllowed: autoOnAllowed) + poolHTML(pool) + repositoryMenu(repositories, tab: active, redacted: redacted)
+        let status = focusComplete ? "<small>Focus complete</small>" : ""
+        let controls = selected ? "" : status + autoControl(auto: auto, onAllowed: autoOnAllowed) + poolHTML(pool) + repositoryMenu(repositories, tab: active, redacted: redacted)
         let empty = repositories.isEmpty ? "<p>Nothing open</p>" : "<p>All repositories hidden</p>\(showAll)"
         let focusedRow = rows.first {
             if case .item(let row, _) = $0.content { return row.focused }
@@ -1223,8 +1224,8 @@ enum WebPages {
         let ancestors = focusedRow.map { BoardEntry<WebRow>.ancestors(of: $0.id, in: rows) } ?? []
         let items = rows.map { entry -> String in
             let containsFocus = ancestors.contains(entry.id)
-            let hint = containsFocus ? ", contains Copilot Focus" : ""
-            let dot = containsFocus ? #"<span class="focus-inside" title="Contains Copilot Focus"></span>"# : ""
+            let hint = containsFocus ? ", contains Copilot Prioritize" : ""
+            let dot = containsFocus ? #"<span class="focus-inside" title="Contains Copilot Prioritize"></span>"# : ""
             let depth = "data-depth=\"\(entry.depth)\" style=\"--depth:\(entry.depth)\""
             let row: WebRow
             let childCount: Int
@@ -1249,7 +1250,7 @@ enum WebPages {
             return """
             <li id="\(anchor(row.key))" class="\(classes)" \(depth)><div class="emoji">\(escape(row.emoji))\(disclosure)</div><div class="main">\
             <a class="title\(row.priority == "high" ? " high" : "")" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num \(row.isIssue ? "issue" : "pr")">#\(row.number)</span>\(escape(row.title))</a>\
-            <div class="meta">\(row.focused ? "Copilot Focus · " : "")\(escape(row.repo))\(row.isIssue ? " · issue" : "")\(row.priority == "normal" ? "" : " · \(escape(row.priority))")\(lanes)</div></div>\
+            <div class="meta">\(row.focused ? "Copilot Prioritize · " : "")\(escape(row.repo))\(row.isIssue ? " · issue" : "")\(row.priority == "normal" ? "" : " · \(escape(row.priority))")\(lanes)</div></div>\
             <div class="pillcell">\(shipping)\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>\
             <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></li>
             """
