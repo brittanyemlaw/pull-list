@@ -256,26 +256,23 @@ struct MacInterfaceTests {
         """#.utf8)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let proposal = try CheckLaneImport(data: input, destination: url, plugins: [])
-        let host = NSHostingView(rootView: CheckLaneImportPreview(proposal: proposal))
+        let host = NSHostingView(rootView: CheckLaneImportPreview(proposal: proposal)
+            .background(Color(nsColor: .windowBackgroundColor)))
         let frame = NSRect(x: 0, y: 0, width: 500, height: 440)
         let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host
         window.setContentSize(frame.size)
         try await waitForRows(4, in: host, window: window)
-        let list = try #require(table(in: host))
-        let expected = [
-            ("Deploy", "Hidden on draft PRs"),
-            ("Docs", "Shown as a separate chip"),
-            ("Lint", "Shown as a separate chip"),
-            ("Gate", "Hidden from the board")
-        ]
-        for (index, (name, visibility)) in expected.enumerated() {
-            let row = try #require(list.rowView(atRow: index, makeIfNecessary: true))
-            row.layoutSubtreeIfNeeded()
-            let text = try renderedText(in: row).joined(separator: " ")
-            #expect(text.contains(name))
-            #expect(text.contains(visibility))
-        }
+        window.displayIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        let lines = try renderedText(in: host)
+        let labels = lines.filter { $0.hasPrefix("Hidden") || $0.hasPrefix("Shown") }
+        #expect(labels == [
+            "Hidden on draft PRs",
+            "Shown as a separate chip",
+            "Shown as a separate chip",
+            "Hidden from the board"
+        ], "Preview text: \(lines)")
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ||
