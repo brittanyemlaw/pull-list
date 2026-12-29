@@ -621,7 +621,7 @@ enum WebPages {
     header button { min-height: 36px; }
     main { container-type: inline-size; padding: 0 0 24px; }
     .tabs { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); padding-inline: 14px; }
-    .tabs section { display: flex; gap: 16px; overflow-x: auto; }
+    .tabs section { position: relative; display: flex; gap: 16px; overflow-x: auto; }
     .tabs a { flex: none; max-width: 60vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 10px 4px; text-decoration: none; color: inherit; }
     .tabs summary { cursor: pointer; list-style: none; padding: 6px 10px; font-size: 22px; }
     .tabs summary::-webkit-details-marker { display: none; }

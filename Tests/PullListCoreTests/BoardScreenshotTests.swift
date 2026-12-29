@@ -314,11 +314,12 @@ struct MacInterfaceTests {
     let row = state.webRow(pr)
     let panel = WebItem(row: row, menu: [], notes: "", run: nil, test: nil, chat: state.chats[pr.key],
                         canRunAgent: false, buildDisabled: false, pane: .chat, canChat: true)
+    let tabs = (1...20).map { BoardTab(id: UUID(), name: "Region \($0)", includeNew: true, visible: []) }
     let board = WebPages.list([
         BoardEntry(id: "group", depth: 0, content: .heading("Maps")),
         BoardEntry(id: "nested", depth: 1, content: .heading("Regions")),
         BoardEntry(id: pr.key, depth: 2, content: .item(row, childCount: 0))
-    ], repositories: state.boardRepositories, rollout: [])
+    ], repositories: state.boardRepositories, rollout: [], boardTabs: tabs)
     let html = board.replacingOccurrences(of: "\"/logo.svg\"", with: "\"data:,\"")
         .replacingOccurrences(of: "<script src=\"/app.js\"></script>", with: """
         <script>
@@ -330,13 +331,19 @@ struct MacInterfaceTests {
         """)
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
-    let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 390, height: 700), configuration: configuration)
+    let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 2560, height: 700), configuration: configuration)
     _ = try #require(web.loadHTMLString(html, baseURL: URL(string: "https://board.invalid/")))
     for _ in 0..<250 {
         if !web.isLoading { break }
         try await Task.sleep(for: .milliseconds(20))
     }
     try #require(!web.isLoading)
+    let boardVisible = try await web.callAsyncJavaScript("""
+    const strip = document.querySelector('.tabs section');
+    const board = strip.querySelector('a[aria-current]').getBoundingClientRect();
+    return strip.scrollWidth > strip.clientWidth && board.left >= strip.getBoundingClientRect().left;
+    """, arguments: [:], in: nil, contentWorld: .page)
+    #expect(boardVisible as? Bool == true)
     for width in [390, 768, 1180, 1600] {
         web.setFrameSize(NSSize(width: width, height: 700))
         let fits = try await web.callAsyncJavaScript("""
