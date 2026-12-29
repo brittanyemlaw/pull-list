@@ -3,13 +3,205 @@ import Testing
 @testable import PullListCore
 
 private func pool(_ scope: String, tests: Bool = true, agents: Bool = true,
-                  reservation: CodespacePool.Reservation = .automatic) throws -> CodespacePool {
+                  reservation: CodespacePool.Reservation = .automatic,
+                  source: CodespacePool.Source = .repository("team/dev")) throws -> CodespacePool {
     CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: scope)),
-                  source: .repository("team/dev"), tests: tests, agents: agents, reservation: reservation)
+                  source: source, tests: tests, agents: agents, reservation: reservation)
 }
 
 private func space(_ name: String, repo: String = "team/dev", state: String = "Available") -> CLIRunner.Codespace {
     CLIRunner.Codespace(name: name, displayName: name, repository: repo, state: state, lastUsedAt: nil)
+}
+
+@Test @MainActor func agentsFallBackToMacWithoutAnEnabledAgentGroup() throws {
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let testsOnly = try pool("team", agents: false)
+    let agents = try pool("team/dev", tests: false)
+    for kind in [AgentKind.plan, .autofix, .fixhelp, .build, .adr, .chat] {
+        defaults.set("codespace", forKey: AgentDispatch.environmentKey(kind))
+        #expect(AgentDispatch.environment(for: kind, repo: "team/dev", pools: [testsOnly], defaults: defaults) == .cli)
+        #expect(AgentDispatch.environment(for: kind, repo: "team/dev", pools: [testsOnly, agents], defaults: defaults) == .codespace)
+    }
+
+    @Test @MainActor func rotationCountsTheWholeAccountAndWaitsForAnIdleSpaceInAnotherGroup() async throws {
+        let rotation = CodespaceRotation()
+        let tests = try pool("team", agents: false, source: .names(["busy", "old", "newer"]))
+        let agents = try pool("other", tests: false, source: .names(["agent"]))
+        let newer = CLIRunner.Codespace(name: "newer", displayName: "newer", repository: "team/dev",
+                                       state: "Available", lastUsedAt: Date())
+        var stops: [String] = []
+        var shutdownChecks = 0
+        let started = try await rotation.prepare("agent", groups: { [tests, agents] }, busy: { ["busy"] },
+                                                 isCurrent: { true }, inventory: {
+            if !stops.isEmpty { shutdownChecks += 1 }
+            return [space("outside"), space("busy"), newer, space("launching", state: "Starting"),
+                    space("old", state: shutdownChecks == 0 ? "Available" : shutdownChecks == 1 ? "ShuttingDown" : "Shutdown"),
+                    space("agent", state: "Shutdown")]
+        }, stop: { stops.append($0) }, start: { target, _ in
+            #expect(target.name == "agent")
+            #expect(shutdownChecks == 2)
+            return true
+        }, pollInterval: .zero)
+        #expect(started)
+        #expect(stops == ["old"])
+    }
+
+    @Test @MainActor func concurrentGroupsCannotBothClaimTheLastAccountSlot() async throws {
+        let rotation = CodespaceRotation()
+        let tests = try pool("team", agents: false, source: .names(["tester"]))
+        let agents = try pool("other", tests: false, source: .names(["agent"]))
+        let outside = (1...4).map { space("outside-\($0)") }
+        var started: Set<String> = []
+        @MainActor func attempt(_ name: String, forTests: Bool) async throws -> Bool {
+            do {
+                return try await rotation.prepare(name, forTests: forTests, groups: { [tests, agents] },
+                                                  busy: { ["tester", "agent"] }, isCurrent: { true }, inventory: {
+                    outside + ["tester", "agent"].map { space($0, state: started.contains($0) ? "Available" : "Shutdown") }
+                }, stop: { Issue.record("Stopped a busy or unmanaged Codespace: \($0)") }, start: { target, isTest in
+                    #expect(isTest == forTests)
+                    await Task.yield()
+                    started.insert(target.name)
+                    return true
+                }, pollInterval: .zero)
+            } catch is CodespaceRotation.Full {
+                return false
+            }
+        }
+        async let test = attempt("tester", forTests: true)
+        async let agent = attempt("agent", forTests: false)
+        let results = try await [test, agent]
+        #expect(results.filter { $0 }.count == 1)
+        #expect(started.count == 1)
+    }
+}
+
+@Test @MainActor func agentDiskRefreshChecksDistinctRunningReservations() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let state = AppState(previewItems: [], previewDefaults: defaults)
+    let settings = state.codespaces
+    try settings.save([pool("*", tests: false), pool("team", tests: false, reservation: .dedicated("one")),
+                       pool("team/api", tests: false, reservation: .dedicated("two")),
+                       pool("other", tests: false, reservation: .dedicated("off"))])
+    let list = [space("one"), space("two"), space("off", state: "Shutdown"), space("unused")]
+    var checks: [String] = []
+    await settings.refresh(for: state, force: false, inventory: { _ in list }) { name in
+        checks.append(name)
+        return name == "one" ? 18 * 1024 * 1024 : 0
+    }
+    #expect(checks.sorted() == ["one", "two"])
+    #expect(state.codespaceUsage == nil)
+    #expect(state.agentDiskUsage?.disk == .free(0))
+    #expect(state.agentDiskUsage?.help.contains("off: Stopped") == true)
+    await settings.refresh(for: state, force: false, inventory: { _ in Issue.record("Not due"); return [] })
+    await settings.refresh(for: state, force: true, inventory: { _ in list }) { name in
+        name == "one" ? 18 * 1024 * 1024 : nil
+    }
+    #expect(state.agentDiskUsage?.disk == .free(18 * 1024 * 1024))
+    let help = try #require(state.agentDiskUsage?.help)
+    #expect(help.contains("one: 18 GiB free"))
+    #expect(help.contains("two: Check failed"))
+    do {
+        let previous = UserDefaults.standard.object(forKey: "redacted")
+        defer { UserDefaults.standard.set(previous, forKey: "redacted") }
+        state.redacted = true
+        let masked = try #require(state.agentDiskUsage?.help)
+        #expect(masked == """
+        Agent disk space on /workspaces
+        ********: Stopped
+        ********: 18 GiB free
+        ********: Check failed
+        """)
+    }
+    try await settings.discover { _ in [space("new")] }
+    #expect(state.agentDiskUsage?.disk == .unavailable("Not checked"))
+    #expect(settings.agentDisks.isEmpty)
+}
+
+@Test @MainActor func discoveryDoesNotDelayAgentDiskRefresh() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let state = AppState(previewItems: [], previewDefaults: defaults)
+    let settings = state.codespaces
+    try settings.save([pool("*", tests: false)])
+    let inventory: CodespacePools.Inventory = { _ in [space("one")] }
+    let start = Date(timeIntervalSince1970: 1_700_000_000)
+    var elapsed = 0
+    settings.now = { start.addingTimeInterval(TimeInterval(elapsed)) }
+    var checks: [Int] = []
+    func refresh() async {
+        await settings.refresh(for: state, force: false, inventory: inventory) { _ in
+            checks.append(elapsed)
+            return 8 * 1024 * 1024
+        }
+    }
+
+    await refresh()
+    for seconds in [60, 180, 299] {
+        elapsed = seconds
+        try await settings.discover(inventory: inventory)
+        await refresh()
+    }
+    #expect(checks == [0])
+    elapsed = 301
+    await refresh()
+    #expect(checks == [0, 301])
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_RUNNING_CODESPACE"] != nil))
+@MainActor func liveAgentDiskRefresh() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    let running = try #require(environment["PULL_LIST_RUNNING_CODESPACE"])
+    let stopped = try #require(environment["PULL_LIST_STOPPED_CODESPACE"])
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let state = AppState(previewItems: [], previewDefaults: defaults)
+    let pools = try [running, stopped].enumerated().map { index, name in
+        CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: "team/repo\(index)")),
+                      source: .names([name]), tests: false, agents: true, reservation: .dedicated(name))
+    }
+    state.codespaces.save(pools)
+    let before = try CLIRunner.codespaces(for: pools)
+    try #require(before.first { $0.name == stopped }?.state == "Shutdown")
+    try #require(before.first { $0.name == running }?.available == true)
+    let df = try #require(CodespaceRunner.ssh(running, "df -Pk /workspaces", timeout: 30))
+    let row = try #require(String(decoding: df, as: UTF8.self).split(separator: "\n").dropFirst().first)
+    let fields = row.split(whereSeparator: \.isWhitespace)
+    try #require(fields.count >= 4)
+    let free = try #require(Int(fields[3]))
+
+    await state.codespaces.refresh(for: state, force: true)
+
+    let after = try CLIRunner.codespaces(for: pools)
+    #expect(after.first { $0.name == stopped }?.state == "Shutdown")
+    #expect(state.codespaces.agentDisks[stopped] == nil)
+    let usage = try #require(state.agentDiskUsage)
+    #expect(usage.disk.label == AgentDisk.free(free).label)
+    #expect(usage.help.contains("\(running): \(usage.disk.label)"))
+    #expect(usage.help.contains("\(stopped): Stopped"))
+}
+
+@Test @MainActor func agentDiskRefreshIgnoresResultsAfterEditingPools() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let state = AppState(previewItems: [], previewDefaults: defaults)
+    let settings = state.codespaces
+    let original = try pool("*", tests: false)
+    settings.save([original])
+    await settings.refresh(for: state, force: true, inventory: { _ in [space("one")] }) { _ in
+        settings.save([])
+        settings.save([original])
+        return 123
+    }
+    #expect(settings.agentDisks.isEmpty)
+    try settings.save([pool("*", agents: false)])
+    #expect(state.agentDiskUsage == nil)
 }
 
 @Test func cancelledStartupDoesNotStartAStoppedCodespace() async {

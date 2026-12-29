@@ -124,6 +124,29 @@ import Testing
     #expect(signedBackIn.boardTabs.isEmpty)
 }
 
+@MainActor @Test func openingAnIssueWithOnlyNewCommentsRemovesItFromUnread() {
+    let latest = Date(timeIntervalSince1970: 1_700_000_000)
+    // An invalid URL keeps the Mac open action from launching a browser.
+    let issue = WorkItem(id: "1", kind: .issue, number: 1, title: "Map", repo: "sample/atlas",
+                         url: "https://[", isDraft: false, updatedAt: latest, checks: .none, review: .none,
+                         copilot: .absent, lastFeedbackAt: latest, mergeable: nil, lanes: [:],
+                         queueState: nil, queuePosition: nil, headOid: nil, checksDeferred: false,
+                         headCommittedAt: nil, copilotReviewedAt: nil, relations: [.assigned])
+    let changes = item(2, "Trail", .success, .changesRequested)
+    let state = AppState(previewItems: [issue, changes])
+    state.annotations[issue.key] = Annotation(lastSeenFeedbackAt: latest.addingTimeInterval(-60))
+    state.setUnreadOnly(true, in: nil)
+    #expect(state.attention(for: issue) == "new comments")
+    #expect(Set(state.boardRows().map(\.id)) == ["1", "2"])
+
+    state.open(issue)
+
+    #expect(state.annotation(for: issue).lastSeenFeedbackAt == latest)
+    #expect(state.boardRows().map(\.id) == ["2"])
+    state.setUnreadOnly(false, in: nil)
+    #expect(Set(state.boardRows().map(\.id)) == ["1", "2"])
+}
+
 @MainActor @Test func unreadOnlyGroupsMatchingChildrenBeforeSearch() {
     let parent = item(1, "Parent", .success, .changesRequested)
     let child = item(2, "Trail", .success, .changesRequested, parent: "1", repo: "a/routes")

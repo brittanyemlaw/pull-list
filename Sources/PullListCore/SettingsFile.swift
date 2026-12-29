@@ -93,7 +93,7 @@ struct SettingsFile: Codable {
             throw Failure(message: "Invalid repository in the list of disabled Codespace tests.")
         }
         guard Set(pools.map(\.id)).count == pools.count else {
-            throw Failure(message: "Each Codespace pool must have a unique ID.")
+            throw Failure(message: "Each Codespace group must have a unique ID.")
         }
         for pool in pools {
             let checked: CodespacePool
@@ -102,7 +102,7 @@ struct SettingsFile: Codable {
                 throw Failure(message: error.message)
             }
             guard checked.source == pool.source, checked.reservation == pool.reservation || pool.reservation == .shared else {
-                throw Failure(message: "Invalid Codespace pool for \(pool.scope.rawValue).")
+                throw Failure(message: "Invalid Codespace group for \(pool.scope.rawValue).")
             }
             if let conflict = pool.conflict(in: pools) { throw Failure(message: conflict) }
         }

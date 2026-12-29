@@ -45,9 +45,9 @@ struct SettingsTransferView: View {
         .sheet(item: $preview) { proposal in
             VStack(alignment: .leading, spacing: 12) {
                 Text("Replace settings?").font(.title2.bold())
-                Text("This replaces General, Workflow, board preferences, plugin choices, agent settings, Codespace pools and check lanes. Auto and web access will turn off.")
-                Text("Only import a file you trust. Prompts can direct agents to change code. Enabled pools allow background Codespace checks.")
-                Text("\(proposal.settings.agents.count) agents · \(proposal.settings.pools.count) pools · \(proposal.settings.lanes.count) check lanes").bold()
+                Text("This replaces General, Workflow, board preferences, plugin choices, agent settings, Codespace groups and check lanes. Auto and web access will turn off.")
+                Text("Only import a file you trust. Prompts can direct agents to change code. Enabled groups allow background checks and automatic Codespace rotation.")
+                Text("\(proposal.settings.agents.count) agents · \(proposal.settings.pools.count) groups · \(proposal.settings.lanes.count) check lanes").bold()
                 ScrollView {
                     Text(verbatim: proposal.json)
                         .font(.system(.caption, design: .monospaced))
