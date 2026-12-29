@@ -233,14 +233,16 @@ private struct BoardHeader<RepositoryMenu: View>: View {
                 }
                 .pickerStyle(.inline)
             } label: {
-                ViewThatFits(in: .horizontal) {
-                    Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
-                        .labelStyle(.titleAndIcon)
+                if narrowHeader {
                     Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
                         .labelStyle(.iconOnly)
+                } else {
+                    Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
+                        .labelStyle(.titleAndIcon)
                 }
             }
             .menuStyle(.borderlessButton)
+            .fixedSize()
             .help("Sorted by \(state.sortMode.label)")
 
             repositoryMenu
