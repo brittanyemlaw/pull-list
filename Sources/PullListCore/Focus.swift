@@ -23,7 +23,7 @@ struct FocusRequest: Equatable, Sendable {
 
         func needsRanking(after old: Item) -> Bool {
             if priority != old.priority && priority != Priority.blocked.rawValue { return true }
-            if let feedback, feedback > (old.feedback ?? .distantFuture) { return true }
+            if let feedback, feedback > (old.feedback ?? .distantPast) { return true }
             return currentAction != nil && currentAction != old.currentAction
         }
     }
