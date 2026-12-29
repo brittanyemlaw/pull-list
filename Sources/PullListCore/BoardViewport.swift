@@ -44,6 +44,9 @@ struct BoardOrder: Equatable {
         // List applies its diff after onChange. AppKit can move the origin by the
         // change in document height, keeping the distance to the bottom fixed.
         pending = Task { @MainActor [weak table] in
+            if let table, old.ids.count == 74 {
+                print("Restoring board", first, target, origin.y, height, table.visibleRect.minY, table.frame.height, table.numberOfRows, table.rect(ofRow: target))
+            }
             guard !Task.isCancelled, let table, let window = table.window,
                   table.visibleRect.origin == origin ||
                   (table.visibleRect.minX == origin.x && table.visibleRect.minY - origin.y == table.frame.height - height)
@@ -64,12 +67,14 @@ struct BoardOrder: Equatable {
                 return rect.minY + min(clipped, max(0, height - 1))
             }
             let y = targetY()
+            if old.ids.count == 74 { print("Measured board", y, table.visibleRect.minY) }
             guard y != table.visibleRect.minY else { return }
             table.scroll(NSPoint(x: origin.x, y: y))
             // Measuring rows can move the target or the viewport.
             window.layoutIfNeeded()
             guard !Task.isCancelled, table.numberOfRows == new.ids.count else { return }
             let finalY = targetY()
+            if old.ids.count == 74 { print("Final board", finalY, table.visibleRect.minY) }
             if finalY != table.visibleRect.minY {
                 table.scroll(NSPoint(x: origin.x, y: finalY))
             }
