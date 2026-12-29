@@ -1,10 +1,20 @@
 import SwiftUI
 
 struct BoardTab: Identifiable, Codable, Sendable {
+    enum Side: String { case before, after }
+
     let id: UUID
     var name: String
     var includeNew: Bool
     var visible: Set<String>
+}
+
+extension Array where Element == BoardTab {
+    func neighbor(of id: UUID, on side: BoardTab.Side) -> UUID? {
+        guard let index = firstIndex(where: { $0.id == id }) else { return nil }
+        let next = index + (side == .before ? -1 : 1)
+        return indices.contains(next) ? self[next].id : nil
+    }
 }
 
 struct BoardRepository: Sendable {

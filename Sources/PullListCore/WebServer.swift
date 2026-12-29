@@ -450,7 +450,8 @@ final class WebServer {
             let body = try await request.body.collect(upTo: 4096)
             let fields = WebPages.form(String(buffer: body))
             let target = request.uri.queryParameters["tab"].map(String.init)
-            return redirect(await AppState.shared.editTabFromWeb(fields, target: target))
+            let rollout = request.uri.queryParameters["rollout"] != nil
+            return redirect(await AppState.shared.editTabFromWeb(fields, target: target, rollout: rollout))
         }
         router.post("/repositories") { request, _ -> Response in
             if let refusal = await refuse(request) { return refusal }
@@ -507,11 +508,17 @@ final class WebServer {
 }
 
 extension AppState {
-    func editTabFromWeb(_ fields: [String: String], target: String?) -> String {
+    func editTabFromWeb(_ fields: [String: String], target: String?, rollout: Bool = false) -> String {
         let id = target.flatMap(UUID.init(uuidString:))
         let stale = "/?stale=1"
         guard target == nil || boardTab(id) != nil else { return stale }
         switch fields["op"] {
+        case "move":
+            guard fields.count == 4, let moved = fields["moved"].flatMap(UUID.init(uuidString:)),
+                  let neighbor = fields["neighbor"].flatMap(UUID.init(uuidString:)),
+                  let side = fields["side"].flatMap(BoardTab.Side.init(rawValue:)),
+                  moveTab(moved, side, neighbor) else { return stale }
+            return WebPages.tabPath(rollout ? "/?rollout=1" : "/", id)
         case "create":
             guard let name = fields["name"],
                   fields.count == 2 || (fields.count == 3 && fields["include"] == "1"),
