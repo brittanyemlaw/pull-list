@@ -26,12 +26,12 @@ struct CodespacePool: Codable, Identifiable, Equatable, Sendable {
         let sources = Set(known.map { $0.repository.lowercased() })
         guard sources.count == 1, let source = sources.first, RepositoryScope(repository: source) != nil,
               let scope = RepositoryScope(rawValue: "*") else {
-            throw CLIRunner.Failure(message: "Couldn't identify the previous Codespace repository. Add a pool in Settings > Codespaces.")
+            throw CLIRunner.Failure(message: "Couldn't identify the previous Codespace repository. Add a group in Settings > Codespaces.")
         }
         let members = list.filter { $0.repository.lowercased() == source }
         let named = members.filter { $0.displayName.caseInsensitiveCompare("agents") == .orderedSame }
         guard named.count <= 1 else {
-            throw CLIRunner.Failure(message: "Multiple Codespaces are named agents. Add a pool and choose the dedicated name in Settings > Codespaces.")
+            throw CLIRunner.Failure(message: "Multiple Codespaces are named agents. Add a group and choose the dedicated name in Settings > Codespaces.")
         }
         return Self(id: UUID(), enabled: true, scope: scope, source: .repository(source),
                     tests: true, agents: true, reservation: named.first.map { .dedicated($0.name) } ?? .automatic)
@@ -46,7 +46,7 @@ struct CodespacePool: Codable, Identifiable, Equatable, Sendable {
         guard enabled, pools.contains(where: {
             $0.id != id && $0.enabled && $0.scope == scope && (($0.tests && tests) || ($0.agents && agents))
         }) else { return nil }
-        return "Another enabled pool already handles this role for \(scope.rawValue). Edit or disable it first."
+        return "Another enabled group already handles this role for \(scope.rawValue). Edit or disable it first."
     }
 
     func contains(_ item: CLIRunner.Codespace) -> Bool {
@@ -70,7 +70,7 @@ struct CodespacePool: Codable, Identifiable, Equatable, Sendable {
         let members = members(in: list)
         switch source {
         case .repository(let repo) where members.isEmpty:
-            return "No Codespaces found for \(repo). Create one on GitHub or change the pool source."
+            return "No Codespaces found for \(repo). Create one on GitHub or change the group source."
         case .names(let names):
             let found = Set(members.map(\.name))
             let missing = names.filter { !found.contains($0) }
@@ -78,7 +78,7 @@ struct CodespacePool: Codable, Identifiable, Equatable, Sendable {
         default: break
         }
         if agents, case .dedicated(let name) = reservation, !members.contains(where: { $0.name == name }) {
-            return "The dedicated Codespace \(name) isn't in this pool."
+            return "The dedicated Codespace \(name) isn't in this group."
         }
         return nil
     }
@@ -88,7 +88,7 @@ struct CodespacePool: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-/// A Codespace can appear in several pools. Reservations and busy names apply across all of them.
+/// A Codespace can appear in several groups. Reservations and busy names apply across all of them.
 struct CodespaceRouting {
     let list: [CLIRunner.Codespace]
     let reservations: [UUID: String]
@@ -123,6 +123,10 @@ struct CodespaceRouting {
     }
 
     var busy: Set<String> { busyTests.union(busyAgents) }
+
+    var runningReservations: Set<String> {
+        Set(reservations.values).intersection(list.filter(\.available).map(\.name))
+    }
 
     func agent(in pool: CodespacePool, pinned: String?) throws -> CLIRunner.Codespace {
         guard pool.enabled, pool.agents else { throw CLIRunner.Failure(message: "Enable agents in Settings > Codespaces.") }
