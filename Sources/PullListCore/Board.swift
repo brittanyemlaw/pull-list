@@ -7,6 +7,29 @@ struct BoardTab: Identifiable, Codable, Sendable {
     var visible: Set<String>
     var unreadOnly: Bool?
     var hideRequested: Bool?
+    var labelFilter: LabelFilter?
+}
+
+struct LabelFilter: Codable, Sendable, Equatable {
+    enum Mode: String, Codable, Sendable { case showOnly, hide }
+
+    var mode: Mode = .showOnly
+    var names: Set<String> = []
+
+    func contains(_ name: String) -> Bool {
+        names.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    func matchingIssues(in items: [WorkItem]) -> Set<String> {
+        guard !names.isEmpty else { return [] }
+        return Set(items.lazy.filter { $0.isIssue && $0.issueLabels?.contains(where: contains) == true }.map(\.id))
+    }
+
+    func includes(_ item: WorkItem, matching: Set<String>) -> Bool {
+        guard !names.isEmpty else { return true }
+        let issue = item.isIssue ? item.id : item.parentID
+        return (issue.map(matching.contains) ?? false) == (mode == .showOnly)
+    }
 }
 
 struct BoardRepository: Sendable {
