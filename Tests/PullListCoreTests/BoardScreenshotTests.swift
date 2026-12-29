@@ -343,7 +343,7 @@ struct MacInterfaceTests {
         case 47: run.planStatus = .completeWithQuestions
         case 48:
             run.planStatus = .complete
-            agents.annotations[row.key] = Annotation(priority: .low)
+            agents.annotations[row.key] = Annotation(priority: .blocked)
         case 49: run.planStatus = .needsWork
         case 50: run.phase = .running
         default:
@@ -546,13 +546,13 @@ struct MacInterfaceTests {
         if rollout {
             let fits = try await web.evaluateJavaScript("document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2")
             try #require(fits as? Bool == true)
-        } else if let low = state.pullRequests.first(where: { state.annotation(for: $0).priority == .low }) {
+        } else if let blocked = state.pullRequests.first(where: { state.annotation(for: $0).priority == .blocked }) {
             let opacity = try await web.evaluateJavaScript("""
             (() => {
                 const next = new DOMParser().parseFromString(document.documentElement.outerHTML, 'text/html');
                 document.head.querySelectorAll('style').forEach(style => style.remove());
                 document.body.replaceChildren(...next.body.childNodes);
-                const row = document.getElementById('\(WebPages.anchor(low.key))');
+                const row = document.getElementById('\(WebPages.anchor(blocked.key))');
                 const effective = el => el ? Number(getComputedStyle(el).opacity) * effective(el.parentElement) : 1;
                 return ['.main', '.pill', '.more'].map(selector => effective(row.querySelector(selector)));
             })()

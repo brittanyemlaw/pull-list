@@ -361,10 +361,17 @@ struct ContentView: View {
             let gutter: CGFloat = searchTerm.isEmpty && hasGroups ? 22 : 0
             let indentWidth: CGFloat = 20
             let pillWidth = ChipMetrics.total(lanes: state.visibleLanes, companion: companionColumn)
+            let accessories = Dictionary(uniqueKeysWithValues: rows.compactMap { row -> (String, AnyView)? in
+                guard case .item(let item, _) = row.content,
+                      let accessory = state.plugins.lazy.compactMap({ $0.accessory(for: item) }).first else { return nil }
+                return (row.id, accessory)
+            })
+            let rowWidth = { (row: BoardRow) in
+                listWidth - CGFloat(row.depth) * indentWidth - gutter - (accessories[row.id] == nil ? 0 : 26 + 12)
+            }
             let stacked = Set(rows.compactMap { row -> String? in
                 guard case .item = row.content else { return nil }
-                let width = listWidth - CGFloat(row.depth) * indentWidth - gutter
-                return ChipMetrics.budget(listWidth: width) < pillWidth ? row.id : nil
+                return ChipMetrics.budget(listWidth: rowWidth(row)) < pillWidth ? row.id : nil
             })
             VStack(spacing: 0) {
                 if let error = state.errorMessage {
@@ -395,7 +402,7 @@ struct ContentView: View {
                             let expandable = count > 0 && searchTerm.isEmpty
                             HStack(spacing: 0) {
                                 if expandable { disclosure(row.id, label: "\(count) items", containsFocus: hidden.contains(row.id)) }
-                                WorkItemRow(pr: item, state: state, listWidth: listWidth - indent - gutter,
+                                WorkItemRow(pr: item, state: state, accessory: accessories[row.id], listWidth: rowWidth(row),
                                             inline: !stacked.contains(row.id), companionColumn: companionColumn, childCount: count)
                                     .padding(.leading, expandable ? 0 : gutter)
                                     .background(BoardTableReader(viewport: viewport))
@@ -638,6 +645,7 @@ struct PluginSettings: View {
 struct WorkItemRow: View {
     let pr: WorkItem
     let state: AppState
+    let accessory: AnyView?
     var listWidth: CGFloat = .infinity
     let inline: Bool
     var companionColumn = false
@@ -732,7 +740,7 @@ struct WorkItemRow: View {
 
     private var titleText: some View {
         Text(Redactor.title(pr.title, state.redacted))
-            .font(.system(size: 14, weight: titleWeight))
+            .font(.system(size: 14))
             .foregroundStyle(Color.primary)
             .underline(hoveringTitle)
             .lineLimit(1)
@@ -780,8 +788,7 @@ struct WorkItemRow: View {
         }
     }
 
-    private var dimmed: Bool { annotation.priority == .low || parked }
-    private var contentOpacity: Double { scheme == .interactionBased && dimmed ? 0.55 : 1 }
+    private var contentOpacity: Double { scheme == .interactionBased && parked ? 0.55 : 1 }
 
     var body: some View {
         let highlight: Color = state.focus.key == pr.key ? .orange : state.attention(for: pr) == nil ? .clear : .accentColor
@@ -813,13 +820,12 @@ struct WorkItemRow: View {
                 }
                 Spacer(minLength: 8)
             }
-            sessionButton.opacity(contentOpacity)
-            priorityMenu.opacity(contentOpacity)
+            if let accessory { accessory.opacity(contentOpacity) }
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 4)
         .background(highlight.opacity(state.focus.key == pr.key ? 0.13 : 0.07).opacity(contentOpacity))
-        .opacity(scheme == .classic && dimmed ? 0.55 : 1)
+        .opacity(scheme == .classic && parked ? 0.55 : 1)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { state.open(pr) }
         .contextMenu {
@@ -1434,76 +1440,6 @@ struct WorkItemRow: View {
     }
 
 
-    @ViewBuilder
-    private var sessionButton: some View {
-        if let accessory = state.plugins.lazy.compactMap({ $0.accessory(for: pr) }).first {
-            accessory
-        } else {
-            manualWorkingButton
-        }
-    }
-
-    private var manualWorkingButton: some View {
-        let working = state.isWorking(on: pr)
-
-        return Button {
-            state.toggleWorking(pr)
-        } label: {
-            Image(systemName: working ? "hammer.fill" : "hammer")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(working ? Color.white : Color.secondary)
-                .frame(width: 26, height: 22)
-                .background(
-                    working ? Color.purple : Color.secondary.opacity(0.12),
-                    in: RoundedRectangle(cornerRadius: 6)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-
-    private var priorityMenu: some View {
-        Menu {
-            ForEach(Priority.allCases) { priority in
-                Button(priority.label) { state.update(pr) { $0.priority = priority } }
-            }
-        } label: {
-            Text(annotation.priority.label)
-                .font(.system(size: 12, weight: annotation.priority == .normal ? .medium : .bold))
-                .foregroundStyle(priorityForeground)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(priorityBackground, in: Capsule())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .frame(width: ChipMetrics.priority, alignment: .leading)
-    }
-
-    private var titleWeight: Font.Weight {
-        switch annotation.priority {
-        case .high: return .bold
-        case .normal, .low, .blocked: return .regular
-        }
-    }
-
-    private var priorityForeground: Color {
-        switch annotation.priority {
-        case .high: return .white
-        case .blocked: return .primary
-        case .normal, .low: return .secondary
-        }
-    }
-
-    private var priorityBackground: Color {
-        switch annotation.priority {
-        case .blocked: return Color.gray.opacity(0.25)
-        case .high: return .orange
-        case .normal, .low: return Color.secondary.opacity(0.15)
-        }
-    }
-
 }
 
 /// A pill icon: the Octicon for an SF Symbol name, or the symbol itself if there's no match.
@@ -1602,14 +1538,6 @@ enum ChipMetrics {
         fit(ReviewState.allCases.map(\.label) + ["draft", "requested 99d", "99 comments", "test in codespace", "test blocked", "test failed", "test: 99 problems", "testing 45m"], trailing: true)
     }
 
-    static var priority: CGFloat {
-        let font = NSFont.systemFont(ofSize: 12, weight: .bold)
-        let text = Priority.allCases
-            .map { ceil(($0.label as NSString).size(withAttributes: [.font: font]).width) }
-            .max() ?? 0
-        return text + 18 + 4
-    }
-
     static func lane(_ spec: LaneSpec) -> CGFloat {
         fit([LaneState.passing, .pending, .failing].map(spec.text(for:)), trailing: true)
     }
@@ -1622,7 +1550,7 @@ enum ChipMetrics {
 
     static let minTitle: CGFloat = 280
 
-    private static var chrome: CGFloat { 3 + 36 + 26 + priority + 12 * 6 + 8 + 8 + 24 }
+    private static var chrome: CGFloat { 3 + 36 + 12 * 4 + 8 + 8 + 24 }
 
     static func budget(listWidth: CGFloat) -> CGFloat {
         guard listWidth.isFinite else { return .infinity }

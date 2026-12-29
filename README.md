@@ -73,8 +73,10 @@ Pull List checks branch protection and repository rules to identify required CI.
 
 - **Find a row.** Press `⌘F` and enter a title, `#42`, or `owner/repo#42`. Search reveals matches inside collapsed groups. Press `Esc` to clear it.
 - **Expand an issue.** See linked PRs already on the board and open sub-issues assigned to you or unassigned. Once a PR opens, follow its progress on the PR row instead of a `PR opened` pill. Collapsing a group doesn't pause automation.
-- **Set your own order.** Add emoji, set priorities, or drag rows to switch to manual sorting. You can also sort by priority, repository, or last update.
-- **Quiet a row.** The hammer marks it as yours until the next push. **Working Elsewhere** stays on across pushes. **Blocked** also moves the row down in priority. Blocked and Working Elsewhere rows are dimmed and skipped by Auto.
+- **Set your own order.** Add emoji or drag rows to switch to manual sorting. You can also sort by priority (Normal before Blocked), repository, or last update.
+- **Quiet a row.** Right-click on Mac or open the three-dot menu on the web. **Blocked** and **Working Elsewhere** both pause Auto across pushes. If both are on, the row shows Blocked. Uncheck Blocked to restore Normal priority without changing Working Elsewhere.
+
+When you upgrade, High and Low become Normal. Old hammer pauses clear, so Auto can resume work on those rows.
 
 The board refreshes every two minutes unless GitHub's rate limit is low. Press `⌘R` to refresh manually. Pull List loads all open PRs you authored or are assigned to and all open issues assigned to you, excluding archived repositories. It loads PRs five at a time to avoid GitHub timeouts and issues 30 at a time. GitHub returns at most 1,000 results per search. Pull List warns if that leaves anything out. If a page fails, the board keeps its last successful refresh.
 
