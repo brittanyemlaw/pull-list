@@ -498,6 +498,7 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
     var pendingWorkflowRuns: [Int]? = nil
     var humanFeedback: Set<String>? = nil
     var reviewFeedback: Set<String>? = nil
+    var reviewThreadContext: String? = nil
     var failingChecks: Set<String>? = nil
 
     func pendingFeedback(in note: Annotation) -> Set<String> {
