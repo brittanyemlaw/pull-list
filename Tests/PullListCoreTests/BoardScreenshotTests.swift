@@ -182,6 +182,15 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
 
 @Suite(.serialized) @MainActor
 struct MacInterfaceTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ||
+                   ProcessInfo.processInfo.environment["PULL_LIST_HOVER"] == "1"))
+    func agentDiskTooltip() async {
+        // AppKit owns the event loop. A normal exit before the tooltip appears isn't a pass.
+        await #expect(processExitsWith: .exitCode(42)) {
+            try await showDiskTooltip()
+        }
+    }
+
     @Test(arguments: [610, 800, 1180])
     func boardKeepsScrollPosition(width: Int) async throws {
         try await checkScrollPosition(width: width)
@@ -316,15 +325,6 @@ struct MacInterfaceTests {
     request.usesLanguageCorrection = false
     try VNImageRequestHandler(cgImage: #require(bitmap.cgImage)).perform([request])
     return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-}
-
-@Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ||
-               ProcessInfo.processInfo.environment["PULL_LIST_HOVER"] == "1"))
-func agentDiskTooltip() async {
-    // AppKit owns the event loop. A normal exit before the tooltip appears isn't a pass.
-    await #expect(processExitsWith: .exitCode(42)) {
-        try await showDiskTooltip()
-    }
 }
 
 @MainActor private func showDiskTooltip() async throws {
