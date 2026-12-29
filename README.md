@@ -86,7 +86,7 @@ Open **Settings › Workflow** (`⌘,`) to choose which steps belong on your boa
 | --- | --- |
 | Copilot Focus | Ask Copilot to highlight one useful next item in orange, independently of Auto and review requests. |
 | Request Copilot reviews | Offer to request a missing or stale review. Existing reviews and findings still count when this is off. |
-| Group Codespace tests by emoji | Test PRs together when they share an emoji, repository owner, and test pool. Each PR gets its own result. |
+| Group Codespace tests by emoji | Test PRs together when they share an emoji, repository owner, and test group. Each PR gets its own result. |
 | Batch issues for rollout | A merged PR linked to or referencing an open issue replaces its planning step with `merged`. Mark the issue batched here or from its menu. This is a local marker, not a deployment. |
 | Hidden issue types | Enter comma-separated names to hide those issue rows on the next refresh. Eligible children still appear. |
 
@@ -94,7 +94,7 @@ Open **Settings › Workflow** (`⌘,`) to choose which steps belong on your boa
 
 Focus is off by default. It requires Copilot CLI 1.0.115 or newer on the Mac or Codespace running it. It can suggest an unhighlighted item, like an issue you could start planning, or pick nothing. Look for the orange highlight on Mac and web, or an orange dot on a collapsed group. Other highlights keep their usual color. The choice stays in memory and never changes the order of the board.
 
-In **Settings › Agents › Focus**, set the scope to `*` (all repositories, the default), `owner`, or `owner/repo` and click **Apply**. Focus runs on this Mac by default. Codespace is available only if an enabled agent pool covers the whole scope. The most specific match wins. Without a match, Focus uses this Mac. **A run can start a stopped Codespace and incur charges.** Runs also count toward Copilot usage.
+In **Settings › Agents › Focus**, set the scope to `*` (all repositories, the default), `owner`, or `owner/repo` and click **Apply**. Focus runs on this Mac by default. Codespace is available only if an enabled agent group covers the whole scope. The most specific match wins. Without a match, Focus uses this Mac. **A run can start a stopped Codespace and incur charges.** Runs also count toward Copilot usage.
 
 After the first successful refresh, Focus sends Copilot the general and Focus prompts plus in-scope titles, item keys, priorities, dates, relationships, attention and workflow steps. It doesn't send bodies, discussions, notes or transcripts. It runs without tools or a checkout and takes no action on GitHub. Focus skips repositories you hide on the board. Search and collapsed groups don't limit what it sees.
 
@@ -155,29 +155,31 @@ For Plan, Build, and Draft ADR outside the cloud, you can add extra repositories
 
 ## Codespaces
 
-New installations have no pools. A pool tells Pull List **which work it covers** and **which Codespaces it can use**. These can be different repositories. For example, PRs across `team` can use Codespaces created from `team/dev`.
+New installations have no groups. A group tells Pull List **which work it covers** and **which Codespaces it can use**. These can be different repositories. For example, PRs across `team` can use Codespaces created from `team/dev`.
 
-1. Open **Settings › Codespaces › Add Pool…**.
+1. Open **Settings › Codespaces › Add Group…**.
 2. Set **Applies to** to `owner/repo`, `owner`, or `*` for all repositories. The most specific enabled match wins for each role.
 3. Choose a source repository or enter individual Codespace names, not display names.
 4. Select **Test pull requests**, **Run agents**, or both. For agents, choose **Automatic** to reserve a Codespace or **Dedicated** to name one.
-5. Click **Verify** to check access and tools on running Codespaces without starting stopped ones. Save the pool and choose the Codespace environment for any agents you want to run there.
+5. Click **Verify** to check access and tools on running Codespaces without starting stopped ones. Save the group and choose the Codespace environment for any agents you want to run there.
 
-**Agents always have a reserved Codespace.** Tests can't use it, even through another pool. You need at least two Codespaces to run both roles. A tests-only pool doesn't reserve one. Enabled pools allow background discovery and read-only checks of Pull List's test worktrees. Jobs can start stopped Codespaces and incur charges.
+**Agents always have a reserved Codespace.** Tests can't use it, even through another group. You need at least two Codespaces to run both roles. A tests-only group doesn't reserve one. Enabled groups allow background discovery and read-only checks of Pull List's test worktrees. Jobs can start stopped Codespaces and incur charges.
 
-If an agent is set to use a Codespace but no enabled pool covers that repository for agents, it runs using Copilot CLI on this Mac instead. Existing conversations stay where they started.
+If an agent is set to use a Codespace but no enabled group covers that repository for agents, it runs using Copilot CLI on this Mac instead. Existing conversations stay where they started.
 
-The Mac toolbar shows the lowest reported free space on `/workspaces` across agent reservations. It turns orange below 10 GiB. Hover for each Codespace's reading or status. Background pool refreshes (at most every five minutes) and **Settings › Codespaces › Refresh** check running reservations over SSH. These checks don't start stopped Codespaces or remove worktrees.
+**The five running slots belong to the GitHub account, not to each group.** Pull List counts Codespaces outside its groups too, but never stops them. If a job needs a slot, Pull List can stop the least recently used running Codespace in any enabled group that isn't in use by Pull List, including one you started manually. It does not detect work in other apps. It waits for the slot before starting the job's own Codespace, and never deletes anything. If all slots are occupied and none can be freed, tests wait in the queue and agents report why they couldn't start.
+
+The Mac toolbar shows the lowest reported free space on `/workspaces` across agent reservations. It turns orange below 10 GiB. Hover for each Codespace's reading or status. Background group refreshes (at most every five minutes) and **Settings › Codespaces › Refresh** check running reservations over SSH. These checks don't start stopped Codespaces or remove worktrees.
 
 Before launching an agent or test, Pull List checks for 10 GiB of free space in the Codespace's `/workspaces` volume. If space is low, it removes worktrees that no process is using and that are at least 10 minutes old, including local changes and ignored files. Agent launches clean up plan, autofix, build and chat worktrees in current and legacy storage. Test launches clean up only unlocked, registered Git worktrees inside Pull List's test-run folders. Other checkouts, shared caches and tool installations are left alone. Branches stay in their clones, and a resumed chat checks out its worktree again.
 
-If a tester's disk check returns no usable result, Pull List waits five seconds and checks free space again without repeating cleanup. If space is still low or can't be verified, queued tests skip that Codespace and wait for another tester in the same pool. A stack stays together. If no eligible tester passes the check, the test is blocked. A new test or manual retry checks space again. Agents stay on their reserved Codespace and report the failure. If the test folders are empty, check `docker system df` for unused images sharing the disk. Pull List doesn't delete Docker images, containers or volumes.
+If a tester's disk check returns no usable result, Pull List waits five seconds and checks free space again without repeating cleanup. If space is still low or can't be verified, queued tests skip that Codespace and wait for another tester in the same group. A stack stays together. If no eligible tester passes the check, the test is blocked. A new test or manual retry checks space again. Agents stay on their reserved Codespace and report the failure. If the test folders are empty, check `docker system df` for unused images sharing the disk. Pull List doesn't delete Docker images, containers or volumes.
 
 Tests prefer a free Codespace that isn't shutting down. If the selected Codespace is shutting down, Pull List waits up to five minutes for shutdown to finish before requesting a start.
 
 The **Codespace test** agent runs on your Mac and connects over SSH. Its default prompt compares the PR's base and head in isolated worktrees. It asks for evidence appropriate to the change, such as CLI output, API responses, or before-and-after screenshots. For visual changes it can update the PR's screenshots section. Right-click a PR to see results, retry, skip the test, or turn testing off for that repository.
 
-**Upgrading from a version without pools?** If past test assignments or an agent reservation identify one source repository, Pull List creates an editable pool covering all repositories. You can narrow its scope or delete it. Pull List won't recreate a deleted pool.
+**Upgrading?** Existing pools appear as groups without any changes to their settings. If you're upgrading from before pools and past test assignments or an agent reservation identify one source repository, Pull List creates an editable group covering all repositories. You can narrow its scope or delete it. Pull List won't recreate a deleted group.
 
 ## Check lanes
 
@@ -207,13 +209,13 @@ Only `id`, `label`, and `match` are required. Matching is a case-insensitive sub
 
 ## Transfer settings
 
-Choose **Settings › General › Export Settings…** to save `pull-list-settings.json`. It includes your prompts, models, agent environments, clone path, repository overrides, workflow preferences, Codespace pools, repository test exclusions, active check lanes, disabled plugins, sort order, board color scheme, and screenshot redaction preference. Importing a file without a color scheme selects **Interaction Based**.
+Choose **Settings › General › Export Settings…** to save `pull-list-settings.json`. It includes your prompts, models, agent environments, clone path, repository overrides, workflow preferences, Codespace groups, repository test exclusions, active check lanes, disabled plugins, sort order, board color scheme, and screenshot redaction preference. Importing a file without a color scheme selects **Interaction Based**.
 
 On the receiving Mac, choose **Import Settings…**, review the file, then click **Replace Settings**. This replaces the settings above rather than merging them. Empty lists clear previous entries. Export your current setup first if you want a backup.
 
 **Auto and web access are never exported. Import turns both off.** Re-enable them in Workflow and Web if needed. Your local port, paired devices, sign-in, per-item notes, chats, and run history stay on the Mac.
 
-Settings files are plain text. Review prompts, internal links, repository names, and paths before sharing. Only import files you trust: enabled pools allow background Codespace checks, and prompts guide future agent actions. To share just the CI rules, use [Export Check Lanes](#check-lanes) instead.
+Settings files are plain text. Review prompts, internal links, repository names, and paths before sharing. Only import files you trust: enabled groups allow background Codespace checks and automatic rotation, and prompts guide future agent actions. To share just the CI rules, use [Export Check Lanes](#check-lanes) instead.
 
 ## Web access
 
@@ -303,7 +305,7 @@ PULL_LIST_SCREENSHOTS="$PWD/build/screenshots" swift test --filter boardScreensh
 
 Add scenarios to [BoardScreenshotTests.swift](Tests/PullListCoreTests/BoardScreenshotTests.swift) using only public-safe fixtures. Artifacts are retained for 14 days.
 
-To check live disk refresh, use an idle running Codespace and a stopped one. This test uses isolated pools, compares the toolbar reading with `df -Pk /workspaces` over SSH, and checks that the stopped Codespace stays stopped.
+To check live disk refresh, use an idle running Codespace and a stopped one. This test uses isolated groups, compares the toolbar reading with `df -Pk /workspaces` over SSH, and checks that the stopped Codespace stays stopped.
 
 ```sh
 env -u GH_TOKEN -u GITHUB_TOKEN PULL_LIST_RUNNING_CODESPACE=running-name \

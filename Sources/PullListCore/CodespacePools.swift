@@ -18,6 +18,7 @@ final class CodespacePools {
     private(set) var snapshots: [String: CodespaceSnapshot] = [:]
     private(set) var error: String?
     private var preparing: [String: Task<Void, Error>] = [:]
+    @ObservationIgnored private let rotation = CodespaceRotation()
 
     init(defaults: UserDefaults = .standard, loadSaved: Bool = true) {
         self.defaults = defaults
@@ -25,7 +26,7 @@ final class CodespacePools {
         do {
             pools = try JSONDecoder().decode([CodespacePool].self, from: data)
         } catch {
-            self.error = "Couldn't read saved Codespace pools: \(error.localizedDescription)"
+            self.error = "Couldn't read saved Codespace groups: \(error.localizedDescription)"
         }
     }
 
@@ -62,7 +63,7 @@ final class CodespacePools {
         do {
             store(updated, encoded: try JSONEncoder().encode(updated))
         } catch {
-            self.error = "Couldn't save Codespace pools: \(error.localizedDescription)"
+            self.error = "Couldn't save Codespace groups: \(error.localizedDescription)"
         }
     }
 
@@ -116,16 +117,28 @@ final class CodespacePools {
         return routing
     }
 
+    func prepare(_ name: String, forTests: Bool = false, busy: @escaping @MainActor () -> Set<String>,
+                 isCurrent: @escaping @MainActor () -> Bool = { true },
+                 inventory: @escaping @MainActor () async throws -> [CLIRunner.Codespace] = CodespaceRotation.accountInventory) async throws -> Bool {
+        let version = revision
+        return try await rotation.prepare(name, forTests: forTests, groups: { self.pools }, busy: busy,
+                                          isCurrent: { self.revision == version && isCurrent() }, inventory: inventory)
+    }
+
     /// Serialize checkout setup per Codespace, not the agents themselves. They share a clone but never a worktree.
-    func launch(_ selected: CLIRunner.Codespace, operation: @escaping @Sendable (String) async throws -> Void) async throws {
+    func launch(_ selected: CLIRunner.Codespace, busy: @escaping @MainActor () -> Set<String>,
+                operation: @escaping @Sendable (String) async throws -> Void) async throws {
         let previous = preparing[selected.name]
-        let task = Task.detached {
+        let version = revision
+        let task = Task {
             if let previous {
                 _ = await previous.result
             }
-            try await CodespaceRunner.ensureStarted(selected)
-            try CodespaceRunner.ensureDiskSpace(in: selected.name)
-            try await operation(selected.name)
+            _ = try await prepare(selected.name, busy: busy, isCurrent: { self.revision == version })
+            try await Task.detached {
+                try CodespaceRunner.ensureDiskSpace(in: selected.name)
+                try await operation(selected.name)
+            }.value
         }
         preparing[selected.name] = task
         defer {
@@ -166,7 +179,7 @@ final class CodespacePools {
                 snapshots[name] = CodespaceSnapshot(probedAt: Date(), checkouts: checkouts.filter { known.contains($0.repo) })
             } else {
                 snapshots[name] = nil
-                error = "Couldn't check test worktrees in \(name). Verify SSH in the pool editor."
+                error = "Couldn't check test worktrees in \(name). Verify SSH in the group editor."
             }
         }
     }
@@ -235,17 +248,17 @@ extension AppState {
                         operation: @escaping @Sendable (String) async throws -> Void,
                         onFailure: @escaping @MainActor (String) -> Void) {
         guard let pool = CodespacePool.match(repo, role: .agents, in: codespaces.pools) else {
-            onFailure("Enable a pool for agents covering \(repo) in Settings > Codespaces.")
+            onFailure("Enable a group for agents covering \(repo) in Settings > Codespaces.")
             return
         }
         Task {
             do {
                 try await codespaces.discover()
                 guard pool == CodespacePool.match(repo, role: .agents, in: codespaces.pools) else {
-                    throw CLIRunner.Failure(message: "The pool for \(repo) changed. Retry to use its current settings.")
+                    throw CLIRunner.Failure(message: "The group for \(repo) changed. Retry to use its current settings.")
                 }
                 let selected = try codespaceRouting.agent(in: pool, pinned: pinned)
-                try await codespaces.launch(selected, operation: operation)
+                try await codespaces.launch(selected, busy: { self.codespaceRouting.busy }, operation: operation)
             } catch {
                 onFailure((error as? CLIRunner.Failure)?.message ?? error.localizedDescription)
             }

@@ -1314,7 +1314,7 @@ public final class AppState {
         let first = chat.sessionID == nil
         let prompt = first ? AgentPrompt.render(for: pr, kind: .chat) + "\n\n" + message : message
         let resume = chat.sessionID
-        let existing = chat.directory
+        let existing = chat.codespace == nil ? chat.directory : nil
         let model = AgentDispatch.model(for: .chat)
         let scope = CLIRunner.scope(pr, "chat")
         if !chatOnMac(pr) {
@@ -1328,6 +1328,7 @@ public final class AppState {
                 await MainActor.run {
                     self.chats[key]?.base = base
                     self.chats[key]?.directory = folder
+                    self.chats[key]?.codespace = nil
                     self.chatStore.save(self.chats)
                     self.pollAgents()
                 }
@@ -1488,7 +1489,7 @@ public final class AppState {
             let queued = codespaceTests.filter { $0.value.status == .queued }.sorted { $0.value.startedAt < $1.value.startedAt }
             for (key, test) in queued where codespaceTests[key]?.status == .queued {
                 guard let pr = pullRequests.first(where: { $0.key == key }), canTest(pr), let pool = testPool(for: pr.repo) else {
-                    blockTest(key, message: "This PR needs a matching test pool in Settings > Codespaces and Copilot CLI on this Mac.")
+                    blockTest(key, message: "This PR needs a matching test group in Settings > Codespaces and Copilot CLI on this Mac.")
                     continue
                 }
                 let eligible = testStack(for: pr)
@@ -1534,6 +1535,7 @@ public final class AppState {
 
     @discardableResult
     func launchTest(_ members: [WorkItem], codespace item: CLIRunner.Codespace, hasAlternative: Bool = false,
+                    inventory: @escaping @MainActor () async throws -> [CLIRunner.Codespace] = CodespaceRotation.accountInventory,
                     ssh: @escaping @Sendable (String, String, TimeInterval) throws -> Data? = CodespaceRunner.ssh,
                     start: @escaping @MainActor (String, String) throws -> String = { prompt, repo in
                         try CLIRunner.start(prompt: prompt, directory: CLIRunner.testDirectory(for: repo), extraDirs: [], model: AgentDispatch.model(for: .test), denied: CLIRunner.testDenied)
@@ -1552,17 +1554,19 @@ public final class AppState {
         }
         testStore.save(codespaceTests)
         return Task {
+            var dispatchAgain = true
             defer {
                 preparingTestCodespaces.remove(codespace)
                 testStore.save(codespaceTests)
-                if !isPreview { dispatchTests() }
+                if dispatchAgain && !isPreview { dispatchTests() }
             }
             @MainActor func isCurrent(_ member: WorkItem) -> Bool {
                 codespaceTests[member.key]?.status == .running && codespaceTests[member.key]?.runningSince == runningSince
             }
             var started = false
             do {
-                started = try await Task.detached { try await CodespaceRunner.ensureStarted(item, forTests: true) }.value
+                started = try await codespaces.prepare(codespace, forTests: true, busy: { self.codespaceRouting.busy },
+                                                       isCurrent: { members.allSatisfy { isCurrent($0) } }, inventory: inventory)
                 guard members.allSatisfy({ isCurrent($0) }) else { throw CancellationError() }
                 for member in members {
                     codespaceTests[member.key]?.progress = "checking disk space in \(codespace)"
@@ -1584,7 +1588,9 @@ public final class AppState {
                 var message = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
                 let diskCheckFailed = error is CodespaceRunner.DiskCheckFailure
                 if diskCheckFailed { failedDiskChecks[codespace] = (Date(), message) }
-                var retry = diskCheckFailed && hasAlternative
+                let atCapacity = error is CodespaceRotation.Full
+                if atCapacity { dispatchAgain = false }
+                var retry = atCapacity || (diskCheckFailed && hasAlternative)
                 if started {
                     do {
                         try await Task.detached { try CodespaceRunner.stopAfterFailedTestSetup(codespace) }.value
@@ -1600,7 +1606,7 @@ public final class AppState {
                         codespaceTests[member.key]?.status = .queued
                         codespaceTests[member.key]?.runningSince = nil
                         codespaceTests[member.key]?.codespace = nil
-                        codespaceTests[member.key]?.progress = "disk check failed on \(codespace); waiting for another codespace"
+                        codespaceTests[member.key]?.progress = atCapacity ? message : "disk check failed on \(codespace); waiting for another codespace"
                     }
                     if !isPreview { pollAgents() }
                     return
