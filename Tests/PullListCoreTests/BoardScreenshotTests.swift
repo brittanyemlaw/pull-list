@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import SwiftUI
 import Testing
 import WebKit
@@ -243,6 +244,40 @@ private final class BoardLanes: PullListPlugin {
 
 @Suite(.serialized) @MainActor
 struct MacInterfaceTests {
+    @Test func importPreviewShowsLaneVisibility() async throws {
+        _ = NSApplication.shared
+        let input = Data(#"""
+        [
+          {"id":"deploy","label":"Deploy","match":"approval","hideOnDraft":true},
+          {"id":"docs","label":"Docs","match":"docs","hideOnDraft":false},
+          {"id":"lint","label":"Lint","match":"lint"},
+          {"id":"gate","label":"Gate","match":"gate","hidden":true,"hideOnDraft":true}
+        ]
+        """#.utf8)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let proposal = try CheckLaneImport(data: input, destination: url, plugins: [])
+        let host = NSHostingView(rootView: CheckLaneImportPreview(proposal: proposal))
+        let frame = NSRect(x: 0, y: 0, width: 500, height: 440)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        window.setContentSize(frame.size)
+        try await waitForRows(4, in: host, window: window)
+        let list = try #require(table(in: host))
+        let expected = [
+            ("Deploy", "Hidden on draft PRs"),
+            ("Docs", "Shown as a separate chip"),
+            ("Lint", "Shown as a separate chip"),
+            ("Gate", "Hidden from the board")
+        ]
+        for (index, (name, visibility)) in expected.enumerated() {
+            let row = try #require(list.rowView(atRow: index, makeIfNecessary: true))
+            row.layoutSubtreeIfNeeded()
+            let text = try #require(PDFDocument(data: row.dataWithPDF(inside: row.bounds))?.string)
+            #expect(text.contains(name))
+            #expect(text.contains(visibility))
+        }
+    }
+
     @Test(arguments: [false, true])
     func boardRespectsScrollBeforeQueuedCorrection(userScrolled: Bool) async throws {
         @MainActor final class Rows: NSObject, NSTableViewDataSource {

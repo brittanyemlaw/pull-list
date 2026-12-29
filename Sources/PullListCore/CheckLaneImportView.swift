@@ -41,26 +41,7 @@ struct CheckLaneImportView: View {
                 Text("Import check lanes").font(.title2.bold())
                 Text("Matching checks across all repositories will no longer count toward CI or block “ready to ship” in Pull List. This does not change GitHub’s merge rules.")
                     .fixedSize(horizontal: false, vertical: true)
-                List(proposal.incoming) { lane in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: "\(lane.label) (\(lane.id))").bold()
-                        Text("Check name contains: \(lane.match)")
-                        if lane.hidden == true {
-                            Text("Hidden from the board")
-                        } else if lane.hideOnDraft == true {
-                            Text("Hidden on draft PRs")
-                        } else {
-                            Text("Shown as a separate chip")
-                        }
-                        if proposal.replaced.contains(lane.id) {
-                            Text("Replaces an existing lane").foregroundStyle(.orange)
-                        }
-                        if let link = lane.link {
-                            Text(verbatim: "Fallback link: \(link)").foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
+                CheckLaneImportPreview(proposal: proposal)
                 HStack {
                     if state.isLoading { Text("Waiting for board refresh…").foregroundStyle(.secondary) }
                     Spacer()
@@ -96,6 +77,33 @@ struct CheckLaneImportView: View {
             message = "Exported check lanes to \(url.lastPathComponent)."
         } catch {
             failure = error.localizedDescription
+        }
+    }
+}
+
+struct CheckLaneImportPreview: View {
+    let proposal: CheckLaneImport
+
+    var body: some View {
+        List(proposal.incoming) { lane in
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: "\(lane.label) (\(lane.id))").bold()
+                Text("Check name contains: \(lane.match)")
+                if lane.hidden == true {
+                    Text("Hidden from the board")
+                } else if lane.hideOnDraft == true {
+                    Text("Hidden on draft PRs")
+                } else {
+                    Text("Shown as a separate chip")
+                }
+                if proposal.replaced.contains(lane.id) {
+                    Text("Replaces an existing lane").foregroundStyle(.orange)
+                }
+                if let link = lane.link {
+                    Text(verbatim: "Fallback link: \(link)").foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 4)
         }
     }
 }
