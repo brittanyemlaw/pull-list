@@ -4,7 +4,7 @@ This is my personal experiment in the future - and present - of AI driven develo
 
 Pull List has grown from a basic list of GitHub Pull Requests with a series of status indicators into the primary custom tool I use to manage agent-driven development in my daily work. It's a MacOS App (with companion web-ui) centered on the current work, and driving user attention exactly where it needs to be. Agents are given exactly the context they need to accomplish the next task, whether it's drafting a design document or fixing a merge conflict, and the app manages both state and when an agent needs input from a human. 
 
-This has taken my daily workflow from an endless list of AI conversations with a paragraph to read each time I click one - and hopefully I've remembered all my context - to pointed, direct questions that drive the work forward. Modern AI knows how to ask the questions that matter, and Pull List takes advantage of that.
+This has taken my daily workflow from an endless list of AI conversations with a paragraph to read each time I click one and _I've_ remembered all _my_ context - to pointed, direct questions that drive the work forward. Modern AI knows how to ask the questions that matter, and Pull List takes advantage of that.
 
 You probably don't want to just use Pull List as it is. Part of the beauty is that it's tuned to my workflow. What you may want to consider is how you want to apply your time where it matters. And maybe this codebase will get you started.
 
