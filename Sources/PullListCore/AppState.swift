@@ -1150,7 +1150,12 @@ public final class AppState {
         )
     }
 
-    private func launchAgent(_ pr: WorkItem, lastRound: String?, humanInput: String?, round: Int, previous: PlanSnapshot?, kind forced: AgentKind? = nil) {
+    func itemForAgent(_ item: WorkItem) -> WorkItem {
+        item.isIssue ? item : pullRequests.first { $0.id == item.id } ?? item
+    }
+
+    private func launchAgent(_ item: WorkItem, lastRound: String?, humanInput: String?, round: Int, previous: PlanSnapshot?, kind forced: AgentKind? = nil) {
+        let pr = itemForAgent(item)
         guard canRunAgent(pr), let base = pr.baseRef else { return }
         if agentRuns[pr.key]?.isActive == true { return }
         let continuing = lastRound != nil ? agentRuns[pr.key]?.kind : nil
