@@ -234,8 +234,90 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     try #require(table(in: host)?.numberOfRows == count)
 }
 
+@MainActor private final class MenuSelection: NSObject {
+    let title: String
+    var selected = false
+
+    init(_ title: String) {
+        self.title = title
+    }
+
+    @objc func opened(_ notification: Notification) {
+        guard let menu = notification.object as? NSMenu else { return }
+        // AppKit runs a nested event loop while the menu is open.
+        perform(#selector(choose(_:)), with: menu, afterDelay: 0, inModes: [.eventTracking, .default])
+    }
+
+    @objc private func choose(_ menu: NSMenu) {
+        menu.cancelTracking()
+        guard let item = menu.item(withTitle: title), item.isEnabled, !item.isHidden else {
+            Issue.record("Couldn't select \(title) from \(menu.items.map(\.title))")
+            return
+        }
+        menu.performActionForItem(at: menu.index(of: item))
+        selected = true
+    }
+}
+
 @Suite(.serialized) @MainActor
 struct MacInterfaceTests {
+    @Test func nativeLabelMenuFiltersBoardRows() async throws {
+        _ = NSApplication.shared
+        var maps = item(40, "Offline maps", .none, .none, issue: true)
+        maps.issueLabels = ["Maps & trails"]
+        let linked = item(41, "Download regions", .success, .none, parent: maps.id)
+        let other = item(42, "Settings", .none, .none, issue: true)
+        let state = AppState(previewItems: [maps, linked, other])
+        let frame = NSRect(x: 0, y: 0, width: 1180, height: 480)
+        let window = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: ContentView(state: state))
+        window.contentView = host
+        window.setContentSize(frame.size)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        func tagMenu(in element: any NSAccessibilityProtocol) -> (any NSAccessibilityProtocol)? {
+            if element.accessibilityHelp() == "Filter by issue labels. PRs use their linked issue." ||
+                [element.accessibilityLabel(), element.accessibilityTitle()].contains(where: {
+                    $0 == "Labels" || $0 == "Labels (filtered)"
+                }) { return element }
+            for case let child as any NSAccessibilityProtocol in element.accessibilityChildren() ?? [] {
+                if let menu = tagMenu(in: child) { return menu }
+            }
+            return nil
+        }
+
+        func choose(_ title: String) async throws {
+            let button = try #require(tagMenu(in: host))
+            let selection = MenuSelection(title)
+            NotificationCenter.default.addObserver(selection, selector: #selector(MenuSelection.opened(_:)),
+                                                   name: NSMenu.didBeginTrackingNotification, object: nil)
+            defer { NotificationCenter.default.removeObserver(selection) }
+            try #require(button.accessibilityPerformPress())
+            for _ in 0..<100 where !selection.selected {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try #require(selection.selected, "Menu did not select \(title)")
+        }
+
+        func checkRows(_ ids: Set<String>) async throws {
+            try await waitForRows(ids.count, in: host, window: window)
+            let list = try #require(table(in: host))
+            #expect(list.rows(in: list.visibleRect).length == ids.count)
+            #expect(Set(state.boardRows().map(\.id)) == ids)
+        }
+
+        try await checkRows([maps.id, linked.id, other.id])
+        try await choose("Maps & trails")
+        try await checkRows([maps.id, linked.id])
+        try await choose("Hide")
+        try await checkRows([other.id])
+        try await choose("Show only")
+        try await checkRows([maps.id, linked.id])
+        try await choose("Maps & trails")
+        try await checkRows([maps.id, linked.id, other.id])
+    }
+
     @Test(arguments: [false, true])
     func boardRespectsScrollBeforeQueuedCorrection(userScrolled: Bool) async throws {
         @MainActor final class Rows: NSObject, NSTableViewDataSource {
