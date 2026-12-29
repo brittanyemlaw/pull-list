@@ -70,9 +70,9 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
             return false
         }
     }
-    async let test = attempt("tester", forTests: true)
-    async let agent = attempt("agent", forTests: false)
-    let results = try await [test, agent]
+    let test = Task { @MainActor in try await attempt("tester", forTests: true) }
+    let agent = Task { @MainActor in try await attempt("agent", forTests: false) }
+    let results = try await [test.value, agent.value]
     #expect(results.filter { $0 }.count == 1)
     #expect(started.count == 1)
 }
