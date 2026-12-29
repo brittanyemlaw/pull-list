@@ -85,6 +85,8 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     let host = NSHostingView(rootView: ContentView(state: state))
     window.contentView = host
     window.setContentSize(frame.size)
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
     try await waitForRows(items.count, in: host, window: window)
     let list = try #require(table(in: host))
 
@@ -93,8 +95,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
         window.layoutIfNeeded()
     }
 
-    func check(_ id: String, _ phase: String, expectedClip: CGFloat = 11,
-               replacingClip: CGFloat? = nil) async throws {
+    func check(_ id: String, _ phase: String, expectedClip: CGFloat = 11) async throws {
         let rows = BoardRow.rows(state.sorted, annotations: state.annotations)
         for sample in 0..<6 {
             try await Task.sleep(for: .milliseconds(20))
@@ -105,18 +106,9 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
             try #require(table(in: host) === list)
             let row = list.rows(in: list.visibleRect).location
             try #require(rows.indices.contains(row))
-            let rect = list.rect(ofRow: row)
-            let clipped = list.visibleRect.minY - rect.minY
-            let expected: CGFloat
-            if let replacingClip {
-                // AppKit can resize the heading when it moves into the deleted row's slot.
-                try #require(replacingClip > rect.height)
-                expected = rect.height - 1
-            } else {
-                expected = expectedClip
-            }
-            #expect(rows[row].id == id && abs(clipped - expected) <= 1,
-                    "\(phase), sample \(sample): expected \(id) clipped by \(expected), got \(rows[row].id) clipped by \(clipped)")
+            let clipped = list.visibleRect.minY - list.rect(ofRow: row).minY
+            #expect(rows[row].id == id && abs(clipped - expectedClip) <= 1,
+                    "\(phase), sample \(sample): expected \(id) clipped by \(expectedClip), got \(rows[row].id) clipped by \(clipped)")
         }
     }
 
@@ -176,11 +168,13 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     try await Task.sleep(for: .milliseconds(20))
     scroll(to: row)
     try await check(items[41].id, "before deep scroll")
+    let headingHeight = list.rect(ofRow: row + 1).height
     let deepClip = list.rect(ofRow: row).height - 2
+    try #require(deepClip > headingHeight)
     scroll(to: row, clipped: deepClip)
     try await check(items[41].id, "deeply clipped item", expectedClip: deepClip)
     state.pullRequests.removeAll { $0.id == items[41].id }
-    try await check(heading, "shorter replacement heading", replacingClip: deepClip)
+    try await check(heading, "shorter replacement heading", expectedClip: headingHeight - 1)
 }
 
 @MainActor private func waitForRows(_ count: Int, in host: NSView, window: NSWindow) async throws {
