@@ -1864,26 +1864,9 @@ struct AgentResults: View {
                             .foregroundStyle(.purple)
                     }
                 }
-                if let reason = run.pathReason, !state.redacted, !disabled, run.pathOverride == nil {
-                    section("Why \(run.path.label)") { markdown(reason) }
-                }
                 if let doc = run.document, !state.redacted {
                     if !doc.summary.isEmpty {
                         section("Summary") { markdown(doc.summary) }
-                    }
-                    section("Goal") { markdown(doc.goal) }
-                    section("Assessment") { markdown(doc.assessment) }
-                    if !doc.plan.isEmpty {
-                        section("Plan") {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(Array(doc.plan.enumerated()), id: \.offset) { index, step in
-                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                        Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
-                                        markdown(step)
-                                    }
-                                }
-                            }
-                        }
                     }
                     if !doc.questions.isEmpty {
                         section("Questions (\(doc.openQuestions) open)") {
@@ -1923,6 +1906,23 @@ struct AgentResults: View {
                                             .lineLimit(1...5)
                                             .padding(.top, 2)
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !disabled, run.pathOverride == nil, let reason = run.pathReason {
+                        section("Why \(path.label)") { markdown(reason) }
+                    }
+                    section("Goal") { markdown(doc.goal) }
+                    section("Assessment") { markdown(doc.assessment) }
+                    if !doc.plan.isEmpty {
+                        section("Plan") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(Array(doc.plan.enumerated()), id: \.offset) { index, step in
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
+                                        markdown(step)
                                     }
                                 }
                             }

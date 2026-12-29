@@ -272,12 +272,10 @@ extension WebPages {
         let status = run.planStatus ?? .needsWork
         var form = text(status.label + (run.planApproved == true ? " · approved" : "") + (run.descriptionAccurate == false ? " · issue description out of date" : ""))
         let path: PlanPath = item.buildDisabled ? .neither : run.path
-        form += text("Path: \(path.label)" + (item.buildDisabled || run.pathOverride != nil ? " (your choice)" : run.pathReason.map { ", \($0)" } ?? ""))
+        let userChoice = item.buildDisabled || run.pathOverride != nil
+        form += text("Path: \(path.label)" + (userChoice ? " (your choice)" : ""))
         if let doc = run.document {
             if !doc.summary.isEmpty { form += "<h3>Summary</h3>" + text(doc.summary) }
-            if !doc.goal.isEmpty { form += "<h3>Goal</h3>" + text(doc.goal) }
-            if !doc.assessment.isEmpty { form += "<h3>Assessment</h3>" + text(doc.assessment) }
-            if !doc.plan.isEmpty { form += "<h3>Plan</h3><ol>" + doc.plan.map { "<li>\(escape($0))</li>" }.joined() + "</ol>" }
             if !doc.questions.isEmpty {
                 form += "<h3>Questions (\(doc.openQuestions) open)</h3>"
                 for question in doc.questions {
@@ -286,6 +284,10 @@ extension WebPages {
                     form += "<div class=\"finding\(question.answered ? "" : " open")\"><span class=\"tag\">\(question.answered ? "answered" : "open") · \(escape(question.id))</span><p>\(escape(question.question))</p>\(question.answer.map { "<p class=\"answer\">\(escape($0))</p>" } ?? "")\(explain)\(box)</div>"
                 }
             }
+            if !userChoice, let reason = run.pathReason { form += "<h3>Why \(path.label)</h3>" + text(reason) }
+            if !doc.goal.isEmpty { form += "<h3>Goal</h3>" + text(doc.goal) }
+            if !doc.assessment.isEmpty { form += "<h3>Assessment</h3>" + text(doc.assessment) }
+            if !doc.plan.isEmpty { form += "<h3>Plan</h3><ol>" + doc.plan.map { "<li>\(escape($0))</li>" }.joined() + "</ol>" }
             if !doc.sources.isEmpty {
                 form += "<h3>Sources</h3><ul class=\"sources\">" + doc.sources.map { source in
                     source.hasPrefix("http") ? "<li><a href=\"\(escape(source))\" target=\"_blank\" rel=\"noopener noreferrer\">\(escape(source))</a></li>" : "<li>\(escape(source))</li>"
