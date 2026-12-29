@@ -25,18 +25,25 @@ struct BoardOrder: Equatable {
         guard old.search == new.search, old.collapsed == new.collapsed,
               old.sort == new.sort, old.move == new.move, let table else { return }
         let origin = table.visibleRect.origin
-        let first = table.rows(in: table.visibleRect).location
+        let visibleRows = table.rows(in: table.visibleRect)
+        let first = visibleRows.location
         guard origin.y > 0, old.ids.indices.contains(first), first < table.numberOfRows,
               let target = old.targetRow(for: first, in: new) else { return }
         let clipped = origin.y - table.rect(ofRow: first).minY
         let replacing = old.ids[first] != new.ids[target]
+        // Invalidating a visible successor's height can replace its measurement with an estimate.
+        let measuredHeight: CGFloat?
+        if replacing, let previous = old.ids.firstIndex(of: new.ids[target]), visibleRows.contains(previous) {
+            measuredHeight = table.rect(ofRow: previous).height
+        } else {
+            measuredHeight = nil
+        }
 
         // List applies its diff after onChange. Only correct an unchanged scroll origin.
         pending = Task { @MainActor [weak table] in
             guard !Task.isCancelled, let table, let window = table.window,
                   table.numberOfRows == new.ids.count, table.visibleRect.origin == origin else { return }
-            if replacing {
-                // The table can still have the deleted item's height at this index.
+            if replacing && measuredHeight == nil {
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0
                     table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: target))
@@ -46,7 +53,8 @@ struct BoardOrder: Equatable {
                       table.visibleRect.origin == origin else { return }
             }
             let rect = table.rect(ofRow: target)
-            let offset = replacing ? min(clipped, max(0, rect.height - 1)) : clipped
+            let height = measuredHeight ?? rect.height
+            let offset = replacing ? min(clipped, max(0, height - 1)) : clipped
             let y = rect.minY + offset
             guard y != origin.y else { return }
             table.scroll(NSPoint(x: origin.x, y: y))
