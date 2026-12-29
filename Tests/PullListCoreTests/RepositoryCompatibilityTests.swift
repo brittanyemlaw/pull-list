@@ -228,8 +228,8 @@ private func pull(
             let json = """
             {"data":{"node":{"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[
               {"id":"thread","isResolved":false,"comments":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[
-                {"id":"root","createdAt":"2026-12-19T08:00:00Z","author":{"login":"copilot-pull-request-reviewer","__typename":"Bot"}},
-                {"id":"older","createdAt":"2026-12-19T09:00:00Z","lastEditedAt":"2026-12-19T12:00:00Z","author":{"login":"reviewer","__typename":"User"}}
+                {"id":"root","body":"Check the dependency","createdAt":"2026-12-19T08:00:00Z","author":{"login":"copilot-pull-request-reviewer","__typename":"Bot"}},
+                {"id":"older","body":"Waiting","createdAt":"2026-12-19T09:00:00Z","lastEditedAt":"2026-12-19T12:00:00Z","author":{"login":"reviewer","__typename":"User"}}
               ]}}
             ]}}}}
             """
@@ -240,6 +240,7 @@ private func pull(
         let json = """
         {"data":{"node":{"comments":{"pageInfo":{"hasNextPage":false},"nodes":[
           {"id":"agent","createdAt":"2026-12-19T10:00:00Z","body":" (copilot): waiting","author":{"login":"owner","__typename":"User"}},
+          {"id":"bot","createdAt":"2026-12-19T10:00:00Z","body":"Still waiting","author":{"login":"other","__typename":"Bot"}},
           {"id":"reply","createdAt":"2026-12-19T11:00:00Z","body":"Dependency merged","author":{"login":"owner","__typename":"User"}}
         ]}}}}
         """
@@ -247,7 +248,15 @@ private func pull(
     }
     let page = try #require(result.pages.first)
     #expect(result.warnings == ["thread warning"])
-    let threads = try #require(page.data.results.nodes[0]?.reviewThreads?.nodes)
+    let reviews = try #require(page.data.results.nodes[0]?.reviewThreads)
+    #expect(reviews.context == """
+    Thread first: resolved (discussion unavailable)
+    Thread thread: open
+      Original by copilot-pull-request-reviewer: "Check the dependency"
+      Reply by reviewer: "Waiting"
+      Reply by owner: "Dependency merged"
+    """)
+    let threads = reviews.nodes
     #expect(threads.map(\.id) == ["first", "thread"])
     let thread = try #require(threads.last)
     #expect(thread.feedbackVersions == ["root:", "older:2026-12-19T12:00:00Z", "reply:"])

@@ -196,6 +196,34 @@ struct AgentPromptTests {
         }
     }
 
+    @Test func fixRoundsKeepThreadDataOutsideSavedTemplates() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var pr = pullRequest("team/tool", base: "main", head: "feature")
+        let context = #"Thread closed: resolved (discussion unavailable)"#
+        for kind in [AgentKind.autofix, .fixhelp] {
+            defaults.set("Inspect {repo}", forKey: AgentPrompt.key(kind))
+            pr.reviewThreadContext = nil
+            #expect(AgentPrompt.render(for: pr, kind: kind, defaults: defaults).contains("Review threads unavailable"))
+            pr.reviewThreadContext = context + "\nThread live: open\n  Original by reviewer: \"Check {head}\""
+            for round in [nil, "Proposed replying to closed"] {
+                let prompt = AgentPrompt.render(for: pr, kind: kind, lastRound: round, humanInput: "Check CI", defaults: defaults)
+                #expect(prompt.contains("Inspect team/tool"))
+                #expect(prompt.contains("Check CI"))
+                #expect(prompt.contains("Skip resolved threads"))
+                #expect(prompt.contains(context))
+                #expect(prompt.contains("Check {head}"))
+                #expect(prompt.contains(kind == .autofix ? AgentPrompt.autofixResolution :
+                    (round == nil ? AgentPrompt.fixhelpReview : AgentPrompt.fixhelpApply)))
+                #expect(prompt.hasSuffix(AgentPrompt.contract))
+            }
+        }
+        for kind in [AgentKind.plan, .chat, .build, .test] {
+            #expect(!AgentPrompt.render(for: pr, kind: kind, defaults: defaults).contains(context))
+        }
+    }
+
     @Test func alreadyFixedFindingKeepsItsThreadWithoutANewCommit() throws {
         let url = "https://github.com/team/tool/pull/7#discussion_r123"
         let reply = """
