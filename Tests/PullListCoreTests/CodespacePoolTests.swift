@@ -24,7 +24,9 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
         #expect(AgentDispatch.environment(for: kind, repo: "team/dev", pools: [testsOnly], defaults: defaults) == .cli)
         #expect(AgentDispatch.environment(for: kind, repo: "team/dev", pools: [testsOnly, agents], defaults: defaults) == .codespace)
     }
+}
 
+struct CodespaceRotationTests {
     @Test @MainActor func rotationCountsTheWholeAccountAndWaitsForAnIdleSpaceInAnotherGroup() async throws {
         let rotation = CodespaceRotation()
         let tests = try pool("team", agents: false, source: .names(["busy", "old", "newer"]))
