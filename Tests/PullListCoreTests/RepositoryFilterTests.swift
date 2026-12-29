@@ -2,6 +2,75 @@ import Foundation
 import Testing
 @testable import PullListCore
 
+@MainActor @Test func unreadOnlyIsSharedPerTabAndLoadsOlderTabs() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let old = UUID()
+    let saved = """
+    [{"id":"\(old)","name":"Older","visible":["sample/atlas"],"includeNew":false}]
+    """
+    defaults.set(Data(saved.utf8), forKey: "boardTabs")
+    let issue = item(1, "Map", .none, .none, issue: true)
+    let mac = AppState(previewItems: [issue], previewDefaults: defaults)
+    #expect(mac.boardRows().count == 1)
+    mac.setUnreadOnly(true, in: nil)
+    #expect(mac.webRows().isEmpty)
+    #expect(mac.webRows(in: old).count == 1)
+    let copy = try #require(mac.createTab("Copy", copying: nil, includeNew: true))
+    #expect(mac.webRows(in: copy).isEmpty)
+    let html = WebPages.list(mac.webRows(in: copy), repositories: mac.repositories(in: copy),
+                             boardTabs: mac.boardTabs, tabID: copy, unreadOnly: mac.unreadOnly(in: copy))
+    #expect(html.contains("aria-pressed=\"true\">Unread only"))
+    #expect(html.contains("No unread items in visible repositories"))
+    #expect(html.contains("Turn off Unread only"))
+    #expect(html.contains("action=\"/repositories?tab=\(copy)\""))
+    #expect(mac.filterFromWeb(["unread": "0"], in: copy))
+    #expect(mac.boardRows(in: copy).count == 1)
+    #expect(mac.boardRows().isEmpty)
+    #expect(mac.filterFromWeb(["unread": "1"], in: old))
+    mac.renameTab(old, to: "New")
+    mac.setRepository(issue.repo, visible: false, in: old)
+    let hidden = WebPages.list([], repositories: mac.repositories(in: old), unreadOnly: true)
+    #expect(hidden.contains("All repositories hidden"))
+    #expect(!hidden.contains("No unread items"))
+    mac.showAllRepositories(in: old)
+    let next = AppState(previewItems: [issue], previewDefaults: defaults)
+    #expect(next.boardTab(old)?.name == "New")
+    #expect(next.unreadOnly(in: old))
+    #expect(!next.unreadOnly(in: copy))
+    next.removeTab(old)
+    #expect(!next.filterFromWeb(["unread": "0"], in: old))
+    #expect(!next.filterFromWeb(["unread": "0", "show": "all"]))
+    #expect(next.unreadOnly(in: nil))
+    next.signedIn = false
+    let signedBackIn = AppState(previewItems: [issue], previewDefaults: defaults)
+    #expect(!signedBackIn.unreadOnly(in: nil))
+    #expect(signedBackIn.boardTabs.isEmpty)
+}
+
+@MainActor @Test func unreadOnlyGroupsMatchingChildrenBeforeSearch() {
+    let parent = item(1, "Parent", .success, .changesRequested)
+    let child = item(2, "Trail", .success, .changesRequested, parent: "1", repo: "a/routes")
+    let other = item(3, "Other", .none, .none, issue: true, parent: "1")
+    let state = AppState(previewItems: [parent, child, other])
+    state.setUnreadOnly(true, in: nil)
+    guard case .item(_, 1) = state.webRows().first?.content else {
+        Issue.record("Only Trail should count under Parent")
+        return
+    }
+    #expect(state.boardRows(collapsed: ["1"]).map(\.id) == ["1"])
+    #expect(state.boardRows(collapsed: ["1"], search: "Trail").map(\.id) == ["1", "2"])
+    #expect(state.boardRows(search: "Other").isEmpty)
+    state.annotations[parent.key] = Annotation(priority: .blocked)
+    #expect(state.boardRows(collapsed: ["1"]).map(\.id) == ["2"])
+    #expect(state.webRows().first?.depth == 0)
+    state.setRepository(child.repo, visible: false)
+    #expect(state.boardRows().isEmpty)
+    state.annotations[parent.key] = Annotation()
+    #expect(state.webRows().map(\.id) == ["1"])
+}
+
 @MainActor @Test func savedTabsRememberAbsentRepositoriesAcrossPolicyChanges() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -146,16 +215,20 @@ import Testing
     #expect(mac.webRows(in: tab.id).count == 1)
 }
 
-@MainActor @Test func filteredMovePreservesHiddenSlotsAndAutoEligibility() throws {
-    let first = item(1, "Map", .success, .none)
+@MainActor @Test(arguments: [false, true]) func filteredMovePreservesHiddenSlotsAndAutoEligibility(unread: Bool) throws {
+    let first = item(1, "Map", .success, .changesRequested)
     var hidden = item(2, "Trail", .failure, .none, repo: "a/routes")
     hidden.rerunTargets = [RerunTarget(kind: .workflowRun, id: 42)]
-    let last = item(3, "Route", .success, .none)
+    let last = item(3, "Route", .success, .changesRequested)
     let state = AppState(previewItems: [first, hidden, last])
     state.annotations[hidden.key] = Annotation(order: 1)
     state.annotations[first.key] = Annotation(order: 0)
     let tab = try #require(state.createTab("Visible", copying: nil, includeNew: true))
-    state.setRepository(hidden.repo, visible: false, in: tab)
+    if unread {
+        state.setUnreadOnly(true, in: tab)
+    } else {
+        state.setRepository(hidden.repo, visible: false, in: tab)
+    }
     #expect(state.pullRequests == [first, hidden, last])
     #expect(state.step(for: hidden)?.auto == true)
     #expect(state.step(for: hidden)?.action == .rerunChecks)

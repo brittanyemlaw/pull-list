@@ -94,7 +94,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     }
 
     func check(_ id: String, _ phase: String, expectedClip: CGFloat = 11) async throws {
-        let rows = BoardRow.rows(state.sorted, annotations: state.annotations)
+        let rows = state.boardRows()
         for sample in 0..<6 {
             try await Task.sleep(for: .milliseconds(20))
             window.layoutIfNeeded()
@@ -108,6 +108,27 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
             #expect(rows[row].id == id && abs(clipped - expectedClip) <= 1,
                     "\(phase), sample \(sample): expected \(id) clipped by \(expectedClip), got \(rows[row].id) clipped by \(clipped), row \(list.rect(ofRow: row))")
         }
+    }
+
+    if state.sortMode == .custom {
+        func reviewed(_ start: Int) -> [WorkItem] {
+            items.map { item($0.number, $0.title, .pending, .changesRequested, issue: $0.number < start) }
+        }
+        state.pullRequests = reviewed(105)
+        try await waitForRows(items.count, in: host, window: window)
+        scroll(to: 32)
+        try await check(items[32].id, "before filtering")
+        state.setUnreadOnly(true, in: nil)
+        try #require(state.boardRows().count == items.count - 5)
+        try await check(items[32].id, "unread only")
+        await state.refresh {
+            .init(account: "preview", items: reviewed(106), details: [:], warnings: [])
+        }
+        try #require(state.boardRows().count == items.count - 6)
+        try await check(items[32].id, "refresh while filtered")
+        state.setUnreadOnly(false, in: nil)
+        try await check(items[32].id, "restored full board")
+        state.pullRequests = items
     }
 
     scroll(to: 32)
@@ -502,6 +523,17 @@ struct MacInterfaceTests {
         """)
         let fieldsForTab = WebPages.form(try #require(creation as? String))
         let preview = AppState(previewItems: state.pullRequests)
+        let unread = try await web.evaluateJavaScript("""
+        (() => {
+          const button = document.querySelector('button.unread[aria-pressed=false]');
+          if (!button || button.getBoundingClientRect().right > innerWidth) return null;
+          return new URLSearchParams(new FormData(button.form)).toString();
+        })()
+        """)
+        let unreadFields = WebPages.form(try #require(unread as? String))
+        #expect(preview.filterFromWeb(unreadFields))
+        #expect(preview.unreadOnly(in: nil))
+        preview.setUnreadOnly(false, in: nil)
         let location = preview.editTabFromWeb(fieldsForTab, target: nil)
         let created = try #require(preview.boardTabs.first)
         #expect(location == "/?tab=\(created.id)")
