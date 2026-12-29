@@ -280,6 +280,21 @@ struct MacInterfaceTests {
     }
 
     @Test func rowContextMenuKeepsWorkingElsewhere() async throws {
+        @MainActor final class MenuSelection: NSObject {
+            var title = ""
+
+            @objc func opened(_ notification: Notification) {
+                guard let menu = notification.object as? NSMenu else { return }
+                perform(#selector(selectItem(_:)), with: menu, afterDelay: 0, inModes: [.eventTracking, .default])
+            }
+
+            @objc func selectItem(_ menu: NSMenu) {
+                defer { menu.cancelTracking() }
+                let index = menu.indexOfItem(withTitle: title)
+                if index >= 0 { menu.performActionForItem(at: index) }
+            }
+        }
+
         _ = NSApplication.shared
         let pr = item(42, "Offline maps", .success, .none)
         let state = AppState(previewItems: [pr])
@@ -290,29 +305,24 @@ struct MacInterfaceTests {
         window.setContentSize(frame.size)
         window.orderFrontRegardless()
         defer { window.orderOut(nil) }
+        let selection = MenuSelection()
+        NotificationCenter.default.addObserver(selection, selector: #selector(MenuSelection.opened(_:)),
+                                               name: NSMenu.didBeginTrackingNotification, object: nil)
+        defer { NotificationCenter.default.removeObserver(selection) }
 
         for (title, blocked) in [("Working Elsewhere", false), ("Blocked", true), ("Blocked", false)] {
             try await Task.sleep(for: .milliseconds(50))
             window.layoutIfNeeded()
-            let observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
-                                                                  object: nil, queue: .main) { notification in
-                guard let menu = notification.object as? NSMenu else { return }
-                MainActor.assumeIsolated {
-                    RunLoop.main.perform(inModes: [.eventTracking, .default]) {
-                        MainActor.assumeIsolated {
-                            defer { menu.cancelTracking() }
-                            let index = menu.indexOfItem(withTitle: title)
-                            if index >= 0 { menu.performActionForItem(at: index) }
-                        }
-                    }
-                }
-            }
-            defer { NotificationCenter.default.removeObserver(observer) }
+            selection.title = title
             let click = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 120, y: frame.height / 2),
                                                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                        windowNumber: window.windowNumber, context: nil, eventNumber: 1,
                                                        clickCount: 1, pressure: 1))
             window.sendEvent(click)
+            for _ in 0..<50 where state.annotation(for: pr).workingElsewhere == false ||
+                (state.annotation(for: pr).priority == .blocked) != blocked {
+                try await Task.sleep(for: .milliseconds(20))
+            }
             try #require(state.annotation(for: pr).workingElsewhere)
             try #require((state.annotation(for: pr).priority == .blocked) == blocked)
         }
