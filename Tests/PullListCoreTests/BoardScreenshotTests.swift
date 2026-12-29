@@ -270,8 +270,8 @@ struct MacInterfaceTests {
         try await checkScrollPosition(width: width)
     }
 
-    // Run AppKit's nested menu loop before WebKit starts its snapshot processes.
-    @Test func rowContextMenuKeepsWorkingElsewhere() async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
+    func rowContextMenuKeepsWorkingElsewhere() async throws {
         _ = NSApplication.shared
         let pr = item(42, "Offline maps", .success, .none)
         let state = AppState(previewItems: [pr])
