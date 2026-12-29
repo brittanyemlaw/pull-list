@@ -60,6 +60,7 @@ public struct LaneSpec: Codable, Hashable, Sendable, Identifiable {
     public var openHint: String?
     public var redact: [String]?
     public var hidden: Bool?
+    /// Hides the lane on drafts only. `hidden` takes precedence, and matching checks stay out of main CI.
     public var hideOnDraft: Bool?
 
     public init(
