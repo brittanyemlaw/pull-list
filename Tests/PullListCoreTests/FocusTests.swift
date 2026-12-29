@@ -280,7 +280,8 @@ struct FocusTests {
         #expect(focus.key == nil)
     }
 
-    @Test func progressDuringRefillFiltersLateAnswer() async throws {
+    @Test(arguments: [true, false])
+    func progressDuringRankingRefillsOnce(staleAnswer: Bool) async throws {
         let state = AppState(previewItems: [item(1), item(2), item(3)])
         let focus = state.focus
         let scope = try #require(RepositoryScope(rawValue: "*"))
@@ -288,15 +289,29 @@ struct FocusTests {
         let keys = state.pullRequests.map(\.key)
         focus.update(snapshot()) { _ in keys.prefix(2).joined(separator: "\n") }
         await focus.task?.value
-        state.pullRequests.removeFirst()
-        focus.update(snapshot()) { _ in
+        if staleAnswer {
+            state.pullRequests.removeFirst()
+        } else {
+            state.pullRequests.append(item(4))
+        }
+        var runs = 0
+        focus.update(snapshot()) { request in
+            runs += 1
+            if runs > 1 {
+                #expect(request.queue == [keys[2]])
+                return keys[2]
+            }
             state.pullRequests.removeFirst()
             focus.update(snapshot()) { _ in Issue.record("Already refilling"); return "NONE" }
-            #expect(focus.key == nil)
+            #expect(focus.key == (staleAnswer ? nil : keys[1]))
             #expect(!focus.complete)
-            return keys.suffix(2).joined(separator: "\n")
+            return staleAnswer ? keys.suffix(2).joined(separator: "\n") : keys[2]
         }
         await focus.task?.value
+        let refill = focus.task
+        await refill?.value
+        #expect(focus.task == refill)
+        #expect(runs == 2)
         #expect(focus.queue == [keys[2]])
     }
 

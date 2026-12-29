@@ -182,9 +182,10 @@ final class Focus {
                 let keys = try submitted.choices(answer)
                 let current = request?.actions ?? [:]
                 let original = submitted.actions
+                let progressed = queue.count < submitted.queue.count && queue.count <= 1
                 queue = keys.filter { current[$0] == original[$0] }
                 complete = keys.isEmpty || current.isEmpty
-                if queue.isEmpty && !complete {
+                if !complete && queue.count <= 1 && (progressed || queue.count < keys.count) {
                     update(request, retry: true, run: run)
                 }
             } catch is CancellationError {
