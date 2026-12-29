@@ -8,6 +8,23 @@ private func pool(_ scope: String, tests: Bool = true, agents: Bool = true,
                   source: .repository("team/dev"), tests: tests, agents: agents, reservation: reservation)
 }
 
+@Test func onlyReadOnlyPrimaryReposNeedFallback() throws {
+    let original = try pool("team")
+    let legacy = try JSONDecoder().decode(CodespacePool.self, from: JSONEncoder().encode(original))
+    var draft = PoolDraft(legacy)
+    #expect(!draft.neverFallBack)
+    #expect(try legacy.shouldFallBack(for: "team/app", readOnly: ["team/app"]))
+    draft.neverFallBack = true
+    let remote = try draft.pool()
+    #expect(try !remote.shouldFallBack(for: "team/app", readOnly: ["team/docs"]))
+    do {
+        _ = try remote.shouldFallBack(for: "team/app", readOnly: ["team/app"])
+        Issue.record("Expected a failure before launching the local runner")
+    } catch let failure as CLIRunner.Failure {
+        #expect(failure.message.contains("team/app"))
+    }
+}
+
 private func space(_ name: String, repo: String = "team/dev", state: String = "Available") -> CLIRunner.Codespace {
     CLIRunner.Codespace(name: name, displayName: name, repository: repo, state: state, lastUsedAt: nil)
 }

@@ -20,6 +20,15 @@ struct CodespacePool: Codable, Identifiable, Equatable, Sendable {
     let tests: Bool
     let agents: Bool
     let reservation: Reservation
+    var neverFallBack: Bool?
+
+    func shouldFallBack(for repo: String, readOnly: [String]) throws -> Bool {
+        guard readOnly.contains(repo) else { return false }
+        if neverFallBack == true {
+            throw CLIRunner.Failure(message: "The Codespace can't push to \(repo). This pool doesn't allow fallback to this Mac.")
+        }
+        return true
+    }
 
     static func legacyPool(in list: [CLIRunner.Codespace], reserved: String?, tested: Set<String>) throws -> Self {
         let known = list.filter { $0.name == reserved || tested.contains($0.name) }

@@ -35,9 +35,11 @@ import Testing
     draft.scope = "team"
     draft.source = "team/dev"
     draft.agents = true
+    draft.neverFallBack = true
     draft.reservation = .dedicated
     draft.dedicated = "agent-box"
     let pools = [try draft.pool()]
+    #expect(PoolDraft(pools[0]).neverFallBack)
     let lanes = [LaneSpec(id: "wait", label: "Wait", match: "wait", hidden: true)]
     let data = try SettingsFile(defaults: defaults, workflow: workflow, pools: pools, lanes: lanes).encoded()
     let json = String(decoding: data, as: UTF8.self)

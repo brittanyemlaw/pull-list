@@ -1252,7 +1252,7 @@ public final class AppState {
         let model = job.model
         updateRun(key) { $0.progress = Self.preparingCodespace }
         let scope = CLIRunner.scope(pr) + "-" + UUID().uuidString
-        runInCodespace(for: pr.repo) { codespace in
+        runInCodespace(for: pr.repo) { codespace, _ in
             let checkouts = try CodespaceRunner.planCheckouts(codespace: codespace, repos: repos, baseHint: hint, scope: scope)
             let home = checkouts.first { $0.repo == pr.repo } ?? checkouts[0]
             let missing = repos.filter { repo in !checkouts.contains { $0.repo == repo } }
@@ -1344,7 +1344,7 @@ public final class AppState {
         let key = pr.key
         let pinned = resume == nil ? nil : chats[key]?.codespace
         let scope = scope + "-" + UUID().uuidString
-        runInCodespace(for: pr.repo, pinned: pinned) { codespace in
+        runInCodespace(for: pr.repo, pinned: pinned) { codespace, _ in
             let existing = pr.readOnlyChat ? nil : existing
             let spec = try CodespaceRunner.chatSpec(pr, scope: scope, existing: existing)
             let folder = try CodespaceRunner.prepare(codespace: codespace, [spec]).checkouts.first?.path
@@ -1731,10 +1731,10 @@ public final class AppState {
         let key = pr.key
         let model = job.model
         let path = CodespaceRunner.worktree("autofix", CLIRunner.scope(pr) + "-" + UUID().uuidString)
-        runInCodespace(for: pr.repo) { codespace in
+        runInCodespace(for: pr.repo) { codespace, pool in
             let setup = try CodespaceRunner.prepare(codespace: codespace, [.init(repo: pr.repo, path: path, mode: .branch(head: head), needsWrite: !reviewOnly)])
             guard let checkout = setup.checkouts.first else { throw CLIRunner.Failure(message: "couldn't check out \(head) of \(pr.repo) in the codespace") }
-            if setup.readOnly.contains(pr.repo) {
+            if try pool.shouldFallBack(for: pr.repo, readOnly: setup.readOnly) {
                 await MainActor.run {
                     self.updateRun(key) { $0.locationNote = "Ran on this Mac: the codespace can't push to \(pr.repo)." }
                     self.launchCLIAutofix(pr, prompt: prompt, head: head, reviewOnly: reviewOnly, job: job)
@@ -1761,10 +1761,10 @@ public final class AppState {
         let branch = CLIRunner.buildBranch(for: pr, kind: job.kind)
         let folder = branch.replacingOccurrences(of: "/", with: "-")
         let specs = repos.map { CodespaceRunner.Spec(repo: $0, path: CodespaceRunner.worktree("build", folder, repo: $0), mode: .newBranch(hint: $0 == pr.repo ? pr.baseRef ?? "" : "", branch: branch), needsWrite: true) }
-        runInCodespace(for: pr.repo) { codespace in
+        runInCodespace(for: pr.repo) { codespace, pool in
             let setup = try CodespaceRunner.prepare(codespace: codespace, specs)
             guard let home = setup.checkouts.first(where: { $0.repo == pr.repo }) else { throw CLIRunner.Failure(message: "couldn't check out \(pr.repo) in the codespace") }
-            if setup.readOnly.contains(pr.repo) {
+            if try pool.shouldFallBack(for: pr.repo, readOnly: setup.readOnly) {
                 await MainActor.run {
                     self.updateRun(key) { $0.locationNote = "Built on this Mac: the codespace can't push to \(pr.repo)." }
                     self.launchCLIBuild(pr, prompt: prompt, job: job)
