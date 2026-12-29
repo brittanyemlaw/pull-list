@@ -26,6 +26,7 @@ extension AgentKind {
         case .adr: return "Draft ADR"
         case .test: return "Codespace test"
         case .chat: return "Ask Copilot"
+        case .focus: return "Focus"
         }
     }
 
@@ -38,12 +39,15 @@ extension AgentKind {
         case .adr: return "doc.text"
         case .test: return "shippingbox"
         case .chat: return "bubble.left.and.bubble.right"
+        case .focus: return "scope"
         }
     }
 
     /// Why this agent can't run in an environment yet, or nil if it can.
     func unsupported(in environment: AgentEnvironment) -> String? {
         switch (self, environment) {
+        case (.focus, .app), (.focus, .cloud):
+            return "Focus needs Copilot CLI to return a choice without using tools."
         case (.autofix, .app), (.fixhelp, .app):
             return "Pull List can't read findings back from a Copilot app project yet."
         case (.test, .cloud):
@@ -69,6 +73,7 @@ extension AgentKind {
     /// What the agent can reach and change in an environment.
     func access(in environment: AgentEnvironment) -> String {
         if self == .adr { return AgentKind.build.access(in: environment) + " It writes an ADR from the plan rather than the implementation." }
+        if self == .focus { return "Uses the scoped board summary without tools or repository checkouts. A Codespace can start automatically and incur charges." }
         switch (self, environment) {
         case (.autofix, .cloud), (.fixhelp, .cloud):
             return "A cloud agent task on the pull request's branch. It can only see and change that repo, and it pushes to the branch. Pull List resolves threads and edits the description for it."
@@ -150,9 +155,11 @@ enum AgentDispatch {
     }
 
     /// The agent's own model, or the default model when it doesn't have one.
-    static func model(for kind: AgentKind) -> String? {
-        let saved = UserDefaults.standard.string(forKey: modelKey(kind)) ?? ""
-        return saved.isEmpty ? AgentClient.model : saved
+    static func model(for kind: AgentKind, defaults: UserDefaults = .standard) -> String? {
+        let saved = defaults.string(forKey: modelKey(kind)) ?? ""
+        if !saved.isEmpty { return saved }
+        let fallback = defaults.string(forKey: AgentClient.modelKey) ?? ""
+        return fallback.isEmpty ? nil : fallback
     }
 
     static func repoOverrides(for kind: AgentKind, defaults: UserDefaults = .standard) -> [String: String] {
@@ -190,7 +197,7 @@ enum AgentDispatch {
         switch kind {
         case .plan, .build, .adr: return old
         case .autofix, .fixhelp: return old == .cli ? .cli : .cloud
-        case .test, .chat: return .cli
+        case .test, .chat, .focus: return .cli
         }
     }
 }

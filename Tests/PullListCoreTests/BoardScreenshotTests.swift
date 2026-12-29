@@ -320,6 +320,7 @@ struct MacInterfaceTests {
         item(45, "Add a keyboard shortcut to recenter the map", .success, .none, draft: true),
     ])
 
+    state.focus.key = "sample/atlas#40"
     for pr in state.pullRequests where pr.number == 41 || pr.number == 44 {
         state.agentRuns[pr.key] = blockedRun(pr, kind: pr.isDraft ? .autofix : .fixhelp)
     }

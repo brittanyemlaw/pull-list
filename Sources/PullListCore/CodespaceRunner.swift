@@ -22,7 +22,8 @@ enum CodespaceRunner {
     @discardableResult
     static func ensureStarted(_ codespace: CLIRunner.Codespace, forTests: Bool = false,
                               readinessTimeout: TimeInterval = 300, pollInterval: TimeInterval = 10,
-                              shell: (String, TimeInterval) -> Data? = CLIRunner.shell) throws -> Bool {
+                              shell: (String, TimeInterval) -> Data? = CLIRunner.shell) async throws -> Bool {
+        try Task.checkCancellation()
         if codespace.available { return false }
         let label = codespace.displayName.isEmpty ? codespace.name : codespace.displayName
         let endpoint = "user/codespaces/\(codespace.name)"
@@ -38,10 +39,11 @@ enum CodespaceRunner {
                 guard Date() < deadline else {
                     throw CLIRunner.Failure(message: "\(label) didn't finish shutting down within 5 minutes. Retry once it's stopped.")
                 }
-                Thread.sleep(forTimeInterval: pollInterval)
+                try await Task.sleep(for: .seconds(pollInterval))
                 state = currentState() ?? state
             }
         }
+        try Task.checkCancellation()
         if state == "Available" { return false }
         let started = state != "Starting"
         if started, shell("gh api -X POST \(endpoint)/start", 60) == nil {
@@ -49,7 +51,7 @@ enum CodespaceRunner {
         }
         let deadline = Date().addingTimeInterval(readinessTimeout)
         while Date() < deadline {
-            Thread.sleep(forTimeInterval: pollInterval)
+            try await Task.sleep(for: .seconds(pollInterval))
             if currentState() == "Available" { return started }
         }
         let timeout = "\(label) didn't start within 5 minutes."
@@ -235,27 +237,42 @@ enum CodespaceRunner {
     }
 
     /// Starts the copilot cli in the background in the codespace and returns a local base path for it.
-    static func start(codespace: String, prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false) throws -> String {
+    static func start(codespace: String, prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false, toolFree: Bool = false) throws -> String {
+        if toolFree {
+            try CLIRunner.requireToolFreeCLI(ssh(codespace, "copilot --version", timeout: 30), on: codespace)
+            try Task.checkCancellation()
+        }
         let id = UUID().uuidString
         let remoteBase = "\(root)/runs/\(id)"
-        var args = ["copilot", "-p", "\"$(cat \(remoteBase).prompt)\"", "--no-ask-user", "--output-format", "json"]
-        args += CLIRunner.permissions(readOnly: readOnly).map(quoted)
+        let input = try CLIRunner.PromptInput(prompt, toolFree: toolFree)
+        var args = ["copilot", "--no-ask-user", "--output-format", "json"]
+        let upload: String
+        if input.stdin != nil {
+            upload = """
+            (umask 077; cat > \(remoteBase).prompt)
+            test "$(wc -c < \(remoteBase).prompt)" -eq \(prompt.utf8.count) || { rm -f \(remoteBase).prompt; exit 1; }
+            """
+            args += ["<", "\(remoteBase).prompt"]
+        } else {
+            upload = "echo \(Data(prompt.utf8).base64EncodedString()) | base64 -d > \(remoteBase).prompt"
+            args += ["-p", "\"$(cat \(remoteBase).prompt)\""]
+        }
+        args += CLIRunner.permissions(readOnly: readOnly, toolFree: toolFree).map(quoted)
         if let model { args += ["--model", quoted(model)] }
         if let resume { args += ["--resume", quoted(resume)] }
         for dir in extraDirs { args += ["--add-dir", quoted(dir)] }
         for rule in denied { args += ["--deny-tool", quoted(rule)] }
-        let prompt64 = Data(prompt.utf8).base64EncodedString()
         let script = """
         set -e
         \(tokenLine)
         mkdir -p \(root)/runs
-        echo \(prompt64) | base64 -d > \(remoteBase).prompt
+        \(upload)
         cd \(quoted(directory))
         GITHUB_TOKEN="$T" GH_TOKEN="$T" nohup setsid sh -c '\(args.joined(separator: " ").replacingOccurrences(of: "'", with: "'\\''")) > \(remoteBase).jsonl 2> \(remoteBase).log; echo $? > \(remoteBase).exit' > /dev/null 2>&1 &
         echo $! > \(remoteBase).pid
         echo started
         """
-        guard let output = ssh(codespace, script, timeout: 120), String(data: output, encoding: .utf8)?.contains("started") == true else {
+        guard let output = ssh(codespace, script, timeout: 120, stdin: input.stdin), String(data: output, encoding: .utf8)?.contains("started") == true else {
             throw CLIRunner.Failure(message: "Couldn't start the agent in \(codespace). Verify SSH and prerequisites in Settings > Codespaces.")
         }
         let base = CLIRunner.folder.appendingPathComponent(id).path
@@ -317,9 +334,14 @@ enum CodespaceRunner {
     }
 
     static func ssh(_ codespace: String, _ script: String, timeout: TimeInterval) -> Data? {
+        ssh(codespace, script, timeout: timeout, stdin: nil)
+    }
+
+    private static func ssh(_ codespace: String, _ script: String, timeout: TimeInterval, stdin: FileHandle?) -> Data? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", "env -u GH_TOKEN -u GITHUB_TOKEN gh codespace ssh -c \"$1\" -- \"$2\"", "sh", codespace, "bash -c \(quoted(script))"]
+        if let stdin { process.standardInput = stdin }
         process.environment = CLIRunner.cleanEnvironment
         let out = Pipe()
         process.standardOutput = out
