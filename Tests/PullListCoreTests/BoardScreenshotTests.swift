@@ -270,28 +270,15 @@ struct MacInterfaceTests {
         try await checkScrollPosition(width: width)
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
-    func boardScreenshots() async throws {
-        try await captureBoards()
-    }
-
-    @Test func webBoardNavigationAndRefresh() async throws {
-        try await checkWebBoardNavigation()
-    }
-
+    // Run AppKit's nested menu loop before WebKit starts its snapshot processes.
     @Test func rowContextMenuKeepsWorkingElsewhere() async throws {
         @MainActor final class MenuSelection: NSObject {
-            var title = ""
+            var menu: NSMenu?
 
             @objc func opened(_ notification: Notification) {
                 guard let menu = notification.object as? NSMenu else { return }
-                perform(#selector(selectItem(_:)), with: menu, afterDelay: 0, inModes: [.eventTracking, .default])
-            }
-
-            @objc func selectItem(_ menu: NSMenu) {
-                defer { menu.cancelTracking() }
-                let index = menu.indexOfItem(withTitle: title)
-                if index >= 0 { menu.performActionForItem(at: index) }
+                self.menu = menu
+                menu.perform(#selector(NSMenu.cancelTracking), with: nil, afterDelay: 0.1, inModes: [.eventTracking])
             }
         }
 
@@ -313,19 +300,27 @@ struct MacInterfaceTests {
         for (title, blocked) in [("Working Elsewhere", false), ("Blocked", true), ("Blocked", false)] {
             try await Task.sleep(for: .milliseconds(50))
             window.layoutIfNeeded()
-            selection.title = title
+            selection.menu = nil
             let click = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 120, y: frame.height / 2),
                                                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                        windowNumber: window.windowNumber, context: nil, eventNumber: 1,
                                                        clickCount: 1, pressure: 1))
             window.sendEvent(click)
-            for _ in 0..<50 where state.annotation(for: pr).workingElsewhere == false ||
-                (state.annotation(for: pr).priority == .blocked) != blocked {
-                try await Task.sleep(for: .milliseconds(20))
-            }
+            let menu = try #require(selection.menu)
+            let index = try #require(menu.items.firstIndex { $0.title == title && $0.isEnabled })
+            menu.performActionForItem(at: index)
             try #require(state.annotation(for: pr).workingElsewhere)
             try #require((state.annotation(for: pr).priority == .blocked) == blocked)
         }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
+    func boardScreenshots() async throws {
+        try await captureBoards()
+    }
+
+    @Test func webBoardNavigationAndRefresh() async throws {
+        try await checkWebBoardNavigation()
     }
 
     @Test func newIssueSheetAllowsEditingSuggestedRepository() async throws {
