@@ -223,6 +223,17 @@ struct ContentView: View {
 
             repositoryMenu
 
+            Toggle(isOn: Binding(
+                get: { state.unreadOnly(in: selectedTab) },
+                set: { state.setUnreadOnly($0, in: selectedTab) }
+            )) {
+                Label("Unread only", systemImage: state.unreadOnly(in: selectedTab) ? "envelope.badge.fill" : "envelope")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .help("Unread only: show blue-highlighted rows")
+            .disabled(!state.signedIn)
+
             TextField("Search title or number", text: $search, prompt: Text("Title or number"))
                 .textFieldStyle(.roundedBorder)
                 .frame(minWidth: 120, maxWidth: 220)
@@ -413,6 +424,13 @@ struct ContentView: View {
                                 Label("All repositories hidden", systemImage: "line.3.horizontal.decrease.circle")
                             } actions: {
                                 Button("Show All") { state.showAllRepositories(in: selectedTab) }
+                            }
+                        } else if state.unreadOnly(in: selectedTab) &&
+                                    (searchTerm.isEmpty || state.boardRows(in: selectedTab).isEmpty) {
+                            ContentUnavailableView {
+                                Label("No unread items in visible repositories", systemImage: "envelope")
+                            } actions: {
+                                Button("Turn off Unread only") { state.setUnreadOnly(false, in: selectedTab) }
                             }
                         } else if !searchTerm.isEmpty {
                             ContentUnavailableView.search(text: searchTerm)
@@ -780,7 +798,7 @@ struct WorkItemRow: View {
     private var contentOpacity: Double { scheme == .interactionBased && dimmed ? 0.55 : 1 }
 
     var body: some View {
-        let highlight: Color = state.focus.key == pr.key ? .orange : state.attention(for: pr) == nil ? .clear : .accentColor
+        let highlight: Color = state.focus.key == pr.key ? .orange : state.isUnread(pr) ? .accentColor : .clear
 
         return HStack(alignment: .center, spacing: 12) {
             Rectangle()
