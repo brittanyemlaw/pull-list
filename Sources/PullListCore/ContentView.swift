@@ -205,7 +205,7 @@ struct ContentView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 6) {
             Menu {
                 Picker("Sort By", selection: $state.sortMode) {
                     ForEach(SortMode.allCases) { mode in

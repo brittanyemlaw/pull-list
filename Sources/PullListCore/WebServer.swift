@@ -610,6 +610,11 @@ enum WebPages {
     .board-filters > form button { background: transparent; color: inherit; border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px; font-size: 14px; }
     .board-filters > form button[aria-pressed=true] { background: var(--accent); color: white; }
     .board-filters > form button[aria-pressed=true]::before { content: "✓ "; }
+    @media (max-width: 480px) {
+      .board-filters { gap: 4px; }
+      .board-filters summary { padding-inline: 0; }
+      .board-filters > form button { padding-inline: 5px; }
+    }
     .repos > div { position: absolute; top: 100%; right: 8px; width: min(340px, 95%); max-height: 65dvh; overflow: auto; overscroll-behavior: contain; background: Canvas; border: 1px solid var(--line); border-radius: 10px; padding: 8px; box-shadow: 0 4px 16px #0002; }
     .repos button { display: block; width: 100%; text-align: left; min-height: 44px; overflow-wrap: anywhere; background: transparent; color: inherit; border: 0; }
     .repos button[aria-pressed]::before { content: ""; display: inline-block; width: 20px; }
