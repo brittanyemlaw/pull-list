@@ -7,11 +7,12 @@ import WebKit
 func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: ReviewState,
           issue: Bool = false, parent: String? = nil, draft: Bool = false,
           repo: String = "sample/atlas", head: String? = nil, queued: Bool = false,
-          updatedAt: Date = Date(timeIntervalSince1970: 1_700_000_000)) -> WorkItem {
+          updatedAt: Date = Date(timeIntervalSince1970: 1_700_000_000), lastFeedbackAt: Date? = nil,
+          mergeable: String = "MERGEABLE") -> WorkItem {
     WorkItem(id: "\(number)", kind: issue ? .issue : .pullRequest, number: number, title: title,
              repo: repo, url: "https://example.org/\(number)", isDraft: draft,
              updatedAt: updatedAt, checks: checks, review: review,
-             copilot: .absent, lastFeedbackAt: nil, mergeable: issue ? nil : "MERGEABLE", lanes: [:],
+             copilot: .absent, lastFeedbackAt: lastFeedbackAt, mergeable: issue ? nil : mergeable, lanes: [:],
              queueState: queued ? "QUEUED" : nil, queuePosition: queued ? 2 : nil, headOid: head, checksDeferred: false, headCommittedAt: nil,
              copilotReviewedAt: nil, relations: [issue ? .assigned : .authored], parentID: parent)
 }
@@ -600,17 +601,21 @@ struct MacInterfaceTests {
         """)
         let fieldsForTab = WebPages.form(try #require(creation as? String))
         let preview = AppState(previewItems: state.pullRequests)
-        let unread = try await web.evaluateJavaScript("""
-        (() => {
-          const button = document.querySelector('button.unread[aria-pressed=false]');
-          if (!button || button.getBoundingClientRect().right > innerWidth) return null;
-          return new URLSearchParams(new FormData(button.form)).toString();
-        })()
-        """)
-        let unreadFields = WebPages.form(try #require(unread as? String))
-        #expect(preview.filterFromWeb(unreadFields))
+        for field in ["unread", "hideRequested"] {
+            let submission = try await web.evaluateJavaScript("""
+            (() => {
+              const button = document.querySelector('button.\(field)[aria-pressed=false]');
+              if (!button || button.getBoundingClientRect().right > innerWidth) return null;
+              return new URLSearchParams(new FormData(button.form)).toString();
+            })()
+            """)
+            let fields = WebPages.form(try #require(submission as? String))
+            #expect(preview.filterFromWeb(fields))
+        }
         #expect(preview.unreadOnly(in: nil))
+        #expect(preview.hideRequested(in: nil))
         preview.setUnreadOnly(false, in: nil)
+        preview.setHideRequested(false, in: nil)
         let location = preview.editTabFromWeb(fieldsForTab, target: nil)
         let created = try #require(preview.boardTabs.first)
         #expect(location == "/?tab=\(created.id)")

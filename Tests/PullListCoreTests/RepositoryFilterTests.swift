@@ -2,7 +2,66 @@ import Foundation
 import Testing
 @testable import PullListCore
 
-@MainActor @Test func unreadOnlyIsSharedPerTabAndLoadsOlderTabs() throws {
+@MainActor @Test func hideRequestedFollowsTheMainPillAcrossRefreshes() async {
+    var pr = item(1, "Map", .success, .reviewRequired)
+    pr.copilot = .finished(.approved)
+    let state = AppState(previewItems: [pr])
+    state.setHideRequested(true, in: nil)
+    #expect(state.boardRows().map(\.id) == ["1"])
+    state.toggleReviewRequested(pr)
+    #expect(state.webRows().isEmpty)
+    for override in [item(1, "Map", .failure, .reviewRequired),
+                     item(1, "Map", .success, .reviewRequired, mergeable: "CONFLICTING")] {
+        var changed = override
+        changed.copilot = pr.copilot
+        await state.refresh { .init(account: "preview", items: [changed], details: [:], warnings: []) }
+        #expect(state.reviewRequested(for: changed) != nil)
+        #expect(state.boardRows().map(\.id) == ["1"])
+        await state.refresh { .init(account: "preview", items: [pr], details: [:], warnings: []) }
+        #expect(state.webRows().isEmpty)
+    }
+    for update in [item(1, "Map", .success, .reviewRequired, lastFeedbackAt: .distantFuture),
+                   item(1, "Map", .success, .approved),
+                   item(1, "Map", .success, .reviewRequired, draft: true)] {
+        var changed = update
+        changed.copilot = pr.copilot
+        await state.refresh { .init(account: "preview", items: [changed], details: [:], warnings: []) }
+        #expect(state.webRows().map(\.id) == ["1"])
+        #expect(state.annotation(for: changed).reviewRequestedAt == nil)
+        await state.refresh { .init(account: "preview", items: [pr], details: [:], warnings: []) }
+        state.toggleReviewRequested(pr)
+        #expect(state.boardRows().isEmpty)
+    }
+}
+
+@MainActor @Test func hideRequestedFiltersBeforeGroupingSearchAndMoves() {
+    let first = item(1, "Map", .success, .changesRequested)
+    var hidden = item(2, "Trail", .success, .reviewRequired)
+    hidden.copilot = .finished(.approved)
+    let last = item(3, "Route", .none, .none, issue: true)
+    let child = item(4, "Lake", .success, .changesRequested, parent: "2", repo: "a/lakes")
+    let state = AppState(previewItems: [first, hidden, last, child])
+    for (index, row) in state.pullRequests.enumerated() {
+        state.annotations[row.key] = Annotation(order: index)
+    }
+    state.toggleReviewRequested(hidden)
+    #expect(state.boardRows(search: "Lake").map(\.id) == ["2", "4"])
+    state.setHideRequested(true, in: nil)
+    #expect(state.boardRows(search: "Trail").isEmpty)
+    #expect(state.boardRows(collapsed: ["2"], search: "Lake").map(\.id) == ["4"])
+    #expect(state.webRows().last?.depth == 0)
+    state.setRepository(child.repo, visible: false)
+    #expect(state.boardRows().map(\.id) == ["1", "3"])
+    var ordered = state.sorted
+    BoardRow.move(&ordered, visible: state.boardRows(), from: IndexSet(integer: 0), to: 2)
+    #expect(ordered.map(\.id) == ["3", "2", "1", "4"])
+    state.setUnreadOnly(true, in: nil)
+    #expect(state.webRows().map(\.id) == ["1"])
+    state.showAllRepositories()
+    #expect(state.boardRows().map(\.id) == ["1", "4"])
+}
+
+@MainActor @Test func boardFiltersAreSharedPerTabAndLoadOlderTabs() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
@@ -15,17 +74,26 @@ import Testing
     let mac = AppState(previewItems: [issue], previewDefaults: defaults)
     #expect(mac.boardRows().count == 1)
     mac.setUnreadOnly(true, in: nil)
+    let unread = WebPages.list(mac.webRows(), repositories: mac.repositories(in: nil), unreadOnly: true)
+    #expect(unread.contains("No unread items in visible repositories"))
+    mac.setHideRequested(true, in: nil)
+    #expect(!mac.hideRequested(in: old))
     #expect(mac.webRows().isEmpty)
     #expect(mac.webRows(in: old).count == 1)
     let copy = try #require(mac.createTab("Copy", copying: nil, includeNew: true))
     #expect(mac.webRows(in: copy).isEmpty)
     let html = WebPages.list(mac.webRows(in: copy), repositories: mac.repositories(in: copy),
-                             boardTabs: mac.boardTabs, tabID: copy, unreadOnly: mac.unreadOnly(in: copy))
+                             boardTabs: mac.boardTabs, tabID: copy, unreadOnly: mac.unreadOnly(in: copy),
+                             hideRequested: mac.hideRequested(in: copy))
     #expect(html.contains("aria-pressed=\"true\">Unread only"))
-    #expect(html.contains("No unread items in visible repositories"))
+    #expect(html.contains("aria-pressed=\"true\">Hide Requested"))
+    #expect(html.contains("Turn off Hide Requested"))
     #expect(html.contains("Turn off Unread only"))
     #expect(html.contains("action=\"/repositories?tab=\(copy)\""))
     #expect(mac.filterFromWeb(["unread": "0"], in: copy))
+    #expect(mac.hideRequested(in: copy))
+    #expect(mac.filterFromWeb(["hideRequested": "0"], in: copy))
+    #expect(mac.filterFromWeb(["hideRequested": "1"], in: old))
     #expect(mac.boardRows(in: copy).count == 1)
     #expect(mac.boardRows().isEmpty)
     #expect(mac.filterFromWeb(["unread": "1"], in: old))
@@ -38,14 +106,21 @@ import Testing
     let next = AppState(previewItems: [issue], previewDefaults: defaults)
     #expect(next.boardTab(old)?.name == "New")
     #expect(next.unreadOnly(in: old))
+    #expect(next.hideRequested(in: old))
+    #expect(!next.hideRequested(in: copy))
     #expect(!next.unreadOnly(in: copy))
     next.removeTab(old)
+    #expect(!next.filterFromWeb(["hideRequested": "0"], in: old))
+    #expect(!next.filterFromWeb(["hideRequested": "0", "unread": "0"]))
+    #expect(!next.filterFromWeb(["hideRequested": "yes"]))
+    #expect(next.hideRequested(in: nil))
     #expect(!next.filterFromWeb(["unread": "0"], in: old))
     #expect(!next.filterFromWeb(["unread": "0", "show": "all"]))
     #expect(next.unreadOnly(in: nil))
     next.signedIn = false
     let signedBackIn = AppState(previewItems: [issue], previewDefaults: defaults)
     #expect(!signedBackIn.unreadOnly(in: nil))
+    #expect(!signedBackIn.hideRequested(in: nil))
     #expect(signedBackIn.boardTabs.isEmpty)
 }
 
