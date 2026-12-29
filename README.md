@@ -27,7 +27,7 @@ Use the filter beside Sort on the Mac or **Repos** on the web to choose which re
 
 **Board** always includes new repositories. Custom tabs can turn **Include new repositories** on or off when you create them or later in the filter menu. This doesn’t change choices for repositories you’ve seen before, even if they leave the board and come back. **Show All** reveals all known repositories in this tab without changing that setting.
 
-Use **Unread only** (the envelope beside the Mac repository filter) to see just the blue-highlighted rows. Orange Copilot Focus rows don’t count. Opening an item doesn’t mark it read. Each tab shares its own setting across devices. New tabs copy it, and **Show All** only changes repository visibility.
+Use **Unread only** (the envelope beside the Mac repository filter) to see just the blue-highlighted rows. Orange Copilot Focus rows don’t count. On Mac, opening an item marks its comments as seen. If new comments were the only reason it was blue, it drops out of **Unread only**. Each tab shares its own setting across devices. New tabs copy it, and **Show All** only changes repository visibility.
 
 Use the repository menu to rename or remove a custom tab. Removing a tab doesn’t remove work. Signing out clears custom tabs and resets Board.
 
