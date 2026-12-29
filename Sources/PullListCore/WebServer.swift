@@ -614,6 +614,7 @@ enum WebPages {
     .repos button { display: block; width: 100%; text-align: left; min-height: 44px; overflow-wrap: anywhere; background: transparent; color: inherit; border: 0; }
     .repos button[aria-pressed]::before { content: ""; display: inline-block; width: 20px; }
     .repos button[aria-pressed=true]::before { content: "✓"; }
+    .repos button:disabled { opacity: .5; }
     .repos p { margin: 6px 12px; }
     .board-empty { text-align: center; }
     header span.auto { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line); font-size: 14px; font-weight: 600; opacity: .6; }
@@ -636,6 +637,10 @@ enum WebPages {
     .tab-editor { display: grid; gap: 8px; }
     .tab-editor input:not([type=checkbox]) { min-width: 0; font-size: 16px; padding: 8px; }
     .tabs a[aria-current] { border-bottom: 3px solid var(--accent); font-weight: 600; }
+    .tabs a[data-tab] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+    .tabs a.moving { opacity: .6; cursor: grabbing; }
+    .tabs a[data-drop=before] { box-shadow: inset 3px 0 var(--accent); }
+    .tabs a[data-drop=after] { box-shadow: inset -3px 0 var(--accent); }
     .rollout li { display: flex; flex-wrap: wrap; align-items: flex-start; padding: 14px; gap: 12px; }
     .rollout section { flex: 1 1 230px; min-width: 0; overflow-wrap: anywhere; }
     .rollout h2 { font-size: 16px; margin: 3px 0 8px; }
@@ -952,10 +957,101 @@ enum WebPages {
       };
 
       if (onList) {
+        let drag = null, suppressClick = false;
+        const begin = (target, point, touch) => {
+          suppressClick = false;
+          const link = target.closest('.tabs a[data-tab]');
+          if (!link) return;
+          drag = {link, strip: link.parentElement, x: point.clientX, y: point.clientY, touch};
+          if (touch) drag.timer = setTimeout(activate, 400);
+        };
+        const activate = () => {
+          drag.active = true;
+          drag.link.classList.add('moving');
+          suppressClick = true;
+          mark();
+        };
+        const mark = () => {
+          const {strip, x, y} = drag;
+          cancelAnimationFrame(drag.frame);
+          drag.target?.removeAttribute('data-drop');
+          drag.target = null;
+          const rect = strip.getBoundingClientRect();
+          if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return;
+          const tabs = [...strip.querySelectorAll('[data-tab]')];
+          drag.target = tabs.find(tab => x <= tab.getBoundingClientRect().right) || tabs.at(-1);
+          const box = drag.target.getBoundingClientRect();
+          drag.target.dataset.drop = x < box.left + box.width / 2 ? 'before' : 'after';
+          const step = x < rect.left + 28 ? -8 : x > rect.right - 28 ? 8 : 0;
+          if (step) drag.frame = requestAnimationFrame(() => {
+            const old = strip.scrollLeft;
+            strip.scrollLeft += step;
+            if (strip.scrollLeft !== old) mark();
+          });
+        };
+        const finish = point => {
+          if (!drag) return;
+          if (drag.active && point) markAt(point);
+          const {link, target, active, timer, frame} = drag;
+          drag = null;
+          clearTimeout(timer);
+          cancelAnimationFrame(frame);
+          link.classList.remove('moving');
+          const side = target?.dataset.drop;
+          target?.removeAttribute('data-drop');
+          if (!active || !point || !target || link === target || !link.isConnected ||
+              (side === 'before' ? link.nextElementSibling : link.previousElementSibling) === target) return;
+          const form = document.querySelector('.tabs form.move');
+          form.elements.moved.value = link.dataset.tab;
+          form.elements.neighbor.value = target.dataset.tab;
+          form.elements.side.value = side;
+          form.requestSubmit();
+        };
+        const markAt = point => {
+          drag.x = point.clientX;
+          drag.y = point.clientY;
+          mark();
+        };
+        const move = point => {
+          if (!drag.active) {
+            if (Math.hypot(point.clientX - drag.x, point.clientY - drag.y) < 6) return;
+            if (drag.touch) return finish();
+            activate();
+          }
+          markAt(point);
+        };
+        addEventListener('mousedown', e => {
+          suppressClick = false;
+          if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) begin(e.target, e, false);
+        });
+        addEventListener('mousemove', e => { if (drag && !drag.touch) move(e); });
+        addEventListener('mouseup', e => { if (drag && !drag.touch && e.button === 0) finish(e); });
+        addEventListener('touchstart', e => {
+          if (e.touches.length === 1) begin(e.target, e.touches[0], true);
+          else finish();
+        }, { passive: true });
+        addEventListener('touchmove', e => {
+          if (!drag?.touch) return;
+          if (drag.active) e.preventDefault();
+          move(e.touches[0]);
+        }, { passive: false });
+        addEventListener('touchend', e => {
+          if (!drag?.touch) return;
+          if (drag.active) e.preventDefault();
+          finish(e.changedTouches[0]);
+        }, { passive: false });
+        addEventListener('touchcancel', () => finish());
+        addEventListener('contextmenu', e => { if (drag?.touch && drag.active) e.preventDefault(); });
+        addEventListener('blur', () => finish());
+        addEventListener('keydown', e => { if (e.key === 'Escape') finish(); });
+        addEventListener('click', e => {
+          if (suppressClick && e.detail && e.target.closest('.tabs')) e.preventDefault();
+        }, true);
+
         let start = null, pull = 0;
         const limit = 70;
         const bar = () => document.getElementById('ptr');
-        addEventListener('touchstart', e => { if (scrollY <= 0 && !top() && !e.target.closest('.repos')) start = e.touches[0].clientY; }, { passive: true });
+        addEventListener('touchstart', e => { if (scrollY <= 0 && !top() && !e.target.closest('.repos, .tabs')) start = e.touches[0].clientY; }, { passive: true });
         addEventListener('touchmove', e => {
           if (start === null) return;
           pull = Math.max(0, e.touches[0].clientY - start);
@@ -974,7 +1070,7 @@ enum WebPages {
           pull = 0;
         });
 
-        const busy = () => document.hidden || opening || start !== null ||
+        const busy = () => document.hidden || opening || drag || start !== null ||
           document.activeElement !== document.body || document.querySelector('dialog[open], .tabs details[open], .repos[open]');
         setInterval(async () => {
           if (busy()) return;
@@ -1052,7 +1148,7 @@ enum WebPages {
 
       document.addEventListener('submit', async e => {
         const form = e.target;
-        if (!form.matches('form.act, header form')) return;
+        if (!form.matches('form.act, header form, .tabs form.move')) return;
         e.preventDefault();
         const data = new FormData(form);
         if (e.submitter && e.submitter.name) data.set(e.submitter.name, e.submitter.value);
@@ -1175,12 +1271,27 @@ enum WebPages {
     <form class="act" method="post" action="/repositories"><input type="hidden" name="show" value="all"><button>Show All</button></form>
     """
 
-    private static func repositoryMenu(_ repositories: [BoardRepository], tab: BoardTab?, redacted: Bool) -> String {
+    private static func moveForm(action: String, tab: UUID? = nil, neighbor: UUID? = nil, side: BoardTab.Side? = nil) -> String {
+        let button = side.map {
+            "<button\(neighbor == nil ? " disabled" : "")>\($0 == .before ? "Move Left" : "Move Right")</button>"
+        }
+        return """
+        <form class="move" method="post" action="\(escape(action))"\(button == nil ? " hidden" : "")>
+        <input type="hidden" name="op" value="move">
+        <input type="hidden" name="moved" value="\(tab?.uuidString ?? "")">
+        <input type="hidden" name="neighbor" value="\(neighbor?.uuidString ?? "")">
+        <input type="hidden" name="side" value="\(side?.rawValue ?? "")">\(button ?? "")</form>
+        """
+    }
+
+    private static func repositoryMenu(_ repositories: [BoardRepository], tabs: [BoardTab], tab: BoardTab?, redacted: Bool) -> String {
         let settings = tab.map { tab in
             """
             <form method="post" action="/tabs"><input type="hidden" name="op" value="include">
             <input type="hidden" name="include" value="\(tab.includeNew ? "0" : "1")">
             <button aria-pressed="\(tab.includeNew)">Include new repositories</button></form>
+            \(moveForm(action: "/tabs", tab: tab.id, neighbor: tabs.neighbor(of: tab.id, on: .before), side: .before))
+            \(moveForm(action: "/tabs", tab: tab.id, neighbor: tabs.neighbor(of: tab.id, on: .after), side: .after))
             <form class="tab-editor" method="post" action="/tabs"><input type="hidden" name="op" value="rename">
             <input type="\(redacted ? "password" : "text")" name="name" aria-label="Tab name" value="\(redacted ? "" : escape(tab.name))" required maxlength="120">
             <button>Rename Tab</button></form>
@@ -1209,11 +1320,12 @@ enum WebPages {
         let current = " aria-current=\"page\""
         let active = boardTabs.first { $0.id == tabID }
         let custom = boardTabs.map { tab in
-            "<a href=\"/?tab=\(tab.id)\"\(!selected && active?.id == tab.id ? current : "")>\(escape(Redactor.text(tab.name, redacted)))</a>"
+            "<a href=\"/?tab=\(tab.id)\" data-tab=\"\(tab.id)\" draggable=\"false\"\(!selected && active?.id == tab.id ? current : "")>\(escape(Redactor.text(tab.name, redacted)))</a>"
         }.joined()
         let batch = rollout == nil ? "" : "<a href=\"\(escape(tabPath("/?rollout=1", active?.id)))\"\(selected ? current : "")>Rollout</a>"
         let tabs = """
         <nav class="tabs" aria-label="View"><section><a href="/"\(!selected && active == nil ? current : "")>Board</a>\(custom)\(batch)</section>
+        \(moveForm(action: tabPath(selected ? "/tabs?rollout=1" : "/tabs", active?.id)))
         <details><summary aria-label="New Board Tab">+</summary>
         <form class="tab-editor" method="post" action="\(tabPath("/tabs", active?.id))">
         <input type="hidden" name="op" value="create">
@@ -1221,7 +1333,7 @@ enum WebPages {
         <label><input type="checkbox" name="include" value="1"\((active?.includeNew ?? true) ? " checked" : "")> Include new repositories</label>
         <button>Create Tab</button></form></details></nav>
         """
-        let controls = selected ? "" : autoControl(auto: auto, onAllowed: autoOnAllowed) + poolHTML(pool) + repositoryMenu(repositories, tab: active, redacted: redacted)
+        let controls = selected ? "" : autoControl(auto: auto, onAllowed: autoOnAllowed) + poolHTML(pool) + repositoryMenu(repositories, tabs: boardTabs, tab: active, redacted: redacted)
         let empty = repositories.isEmpty ? "<p>Nothing open</p>" : "<p>All repositories hidden</p>\(showAll)"
         let focusedRow = rows.first {
             if case .item(let row, _) = $0.content { return row.focused }

@@ -172,6 +172,13 @@ import Testing
     let page = WebPages.list(mac.webRows(in: tab.id), repositories: mac.repositories(in: tab.id),
                              boardTabs: mac.boardTabs, tabID: tab.id)
     #expect(page.contains("aria-current=\"page\">Maps &amp; trails"))
+    #expect(page.contains("<button disabled>Move Left</button>"))
+    #expect(page.contains("<button>Move Right</button>"))
+    let last = WebPages.list([], repositories: [], boardTabs: mac.boardTabs, tabID: other)
+    #expect(last.contains("<button>Move Left</button>"))
+    #expect(last.contains("<button disabled>Move Right</button>"))
+    let rollout = WebPages.list([], repositories: [], rollout: [], showingRollout: true, boardTabs: mac.boardTabs, tabID: other)
+    #expect(rollout.contains("action=\"/tabs?rollout=1&amp;tab=\(other)\""))
     #expect(page.contains("action=\"/repositories?tab=\(id)\""))
     #expect(page.contains("action=\"/auto?tab=\(id)\""))
     #expect(page.contains("href=\"/actions?tab=\(id)&amp;key="))

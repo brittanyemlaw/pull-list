@@ -626,6 +626,69 @@ struct MacInterfaceTests {
     return !document.querySelector('.layer') && document.activeElement === document.querySelector('.board a[href*="pane=chat"]');
     """, arguments: [:], in: nil, contentWorld: .page)
     #expect(closed as? Bool == true)
+    let reordered = try await web.callAsyncJavaScript("""
+    const refresh = timers[\(AppState.boardRefreshSeconds * 1000)];
+    const original = document.querySelector('.tabs');
+    document.activeElement.blur();
+    let post;
+    window.fetch = async (url, options) => {
+      if (options.method === 'POST') post = options.body;
+      return {ok: true, url: location.href, text: async () => board};
+    };
+    await refresh();
+    if (original.isConnected) return 'no refresh';
+    const strip = document.querySelector('.tabs section');
+    const [fixed, first, second] = strip.children;
+    if (fixed.dataset.tab || strip.lastElementChild.dataset.tab ||
+        fixed.textContent !== 'Board' || strip.lastElementChild.textContent !== 'Rollout') return 'built-ins';
+    const mouse = (type, tab) => {
+      const box = tab.getBoundingClientRect();
+      return first.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true, detail: 1,
+        clientX: box.right - 5, clientY: box.top + 10, button: 0}));
+    };
+    let prevented;
+    window.addEventListener('click', e => { prevented = e.defaultPrevented; e.preventDefault(); }, {once: true});
+    mouse('mousedown', first);
+    mouse('mouseup', first);
+    mouse('click', first);
+    if (prevented !== false || post) return 'ordinary click';
+    const touch = (type, x) => {
+      const point = {clientX: x, clientY: first.getBoundingClientRect().top + 10};
+      return first.dispatchEvent(Object.assign(new Event(type, {bubbles: true, cancelable: true}),
+        {touches: [point], changedTouches: [point]}));
+    };
+    const x = first.getBoundingClientRect().left + 5;
+    touch('touchstart', x);
+    if (!touch('touchmove', x + 30)) return 'blocked swipe';
+    touch('touchend', x + 30);
+    touch('touchstart', x);
+    await new Promise(resolve => setTimeout(resolve, 450));
+    let scroll;
+    const request = window.requestAnimationFrame;
+    window.requestAnimationFrame = callback => { scroll = callback; };
+    const edge = strip.getBoundingClientRect().right - 4;
+    if (touch('touchmove', edge) || !scroll) return 'long press';
+    scroll();
+    window.requestAnimationFrame = request;
+    touch('touchcancel', edge);
+    if (!strip.scrollLeft || post || strip.querySelector('[data-drop]')) return 'edge scroll or cancel';
+    strip.scrollLeft = 0;
+    mouse('mousedown', first);
+    mouse('mousemove', second);
+    await refresh();
+    if (!first.isConnected || second.dataset.drop !== 'after' || post) return 'hover';
+    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+    mouse('mouseup', second);
+    if (post || second.dataset.drop) return 'escape';
+    mouse('mousedown', first);
+    mouse('mousemove', second);
+    mouse('mouseup', second);
+    if (mouse('click', first)) return 'drag opened link';
+    if (post?.get('op') !== 'move' || post.get('moved') !== first.dataset.tab ||
+        post.get('neighbor') !== second.dataset.tab || post.get('side') !== 'after') return 'wrong move';
+    return 'ok';
+    """, arguments: ["board": board], in: nil, contentWorld: .page)
+    try #require(reordered as? String == "ok", "\(String(describing: reordered))")
 }
 
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,

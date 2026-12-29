@@ -27,6 +27,8 @@ Use the filter beside Sort on the Mac or **Repos** on the web to choose which re
 
 **Board** always includes new repositories. Custom tabs can turn **Include new repositories** on or off when you create them or later in the filter menu. This doesn’t change choices for repositories you’ve seen before, even if they leave the board and come back. **Show All** reveals all known repositories in this tab without changing that setting.
 
+Drag a custom tab to reorder it. On a phone, press and hold first, or swipe to scroll. You can also select the tab and choose **Move Left** or **Move Right** in the filter menu. The order is shared, but moving a tab doesn’t switch anyone’s view. **Board** stays first and **Rollout**, when enabled, stays last.
+
 Use the same menu to rename or remove a custom tab. Removing a tab doesn’t remove work. Signing out clears custom tabs and resets Board.
 
 **Hiding a repository doesn’t pause Auto.** Pull List still refreshes hidden work and runs eligible steps.
