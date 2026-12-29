@@ -173,18 +173,6 @@ final class CodespacePools {
 }
 
 extension AppState {
-    func hasCodespaceRoute(for action: Step.Action, on pr: WorkItem) -> Bool {
-        let kind: AgentKind
-        switch action {
-        case .plan: kind = .plan
-        case .autofix, .fixTest: kind = pr.isDraft ? .autofix : .fixhelp
-        case .build: kind = agentRuns[pr.key]?.path.kind ?? .build
-        case .testCodespace: return canTest(pr)
-        default: return true
-        }
-        return AgentDispatch.environment(for: kind) != .codespace || CodespacePool.match(pr.repo, role: .agents, in: codespaces.pools) != nil
-    }
-
     func canChat(_ pr: WorkItem) -> Bool {
         !chatOnMac(pr) || CLIRunner.isAvailable
     }

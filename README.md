@@ -165,6 +165,8 @@ New installations have no pools. A pool tells Pull List **which work it covers**
 
 **Agents always have a reserved Codespace.** Tests can't use it, even through another pool. You need at least two Codespaces to run both roles. A tests-only pool doesn't reserve one. Enabled pools allow background discovery and read-only checks of Pull List's test worktrees. Jobs can start stopped Codespaces and incur charges.
 
+If an agent is set to use a Codespace but no enabled pool covers that repository for agents, it runs using Copilot CLI on this Mac instead. Existing conversations stay where they started.
+
 The Mac toolbar shows the lowest reported free space on `/workspaces` across agent reservations. It turns orange below 10 GiB. Hover for each Codespace's reading or status. Background pool refreshes (at most every five minutes) and **Settings › Codespaces › Refresh** check running reservations over SSH. These checks don't start stopped Codespaces or remove worktrees.
 
 Before launching an agent or test, Pull List checks for 10 GiB of free space in the Codespace's `/workspaces` volume. If space is low, it removes worktrees that no process is using and that are at least 10 minutes old, including local changes and ignored files. Agent launches clean up plan, autofix, build and chat worktrees in current and legacy storage. Test launches clean up only unlocked, registered Git worktrees inside Pull List's test-run folders. Other checkouts, shared caches and tool installations are left alone. Branches stay in their clones, and a resumed chat checks out its worktree again.

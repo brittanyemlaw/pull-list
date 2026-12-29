@@ -699,7 +699,8 @@ public final class AppState {
     }
 
     func canAutoRun(_ step: Step, on pr: WorkItem) -> Bool {
-        guard autoMode, step.auto, let action = step.action, hasCodespaceRoute(for: action, on: pr) else { return false }
+        guard autoMode, step.auto, let action = step.action,
+              action != .testCodespace || canTest(pr) else { return false }
         return autoFired[pr.key] != step.autoStamp(for: pr)
     }
 
@@ -980,7 +981,7 @@ public final class AppState {
               let base = pr.baseRef, let kind = run.path.kind
         else { return }
         let prompt = AgentPrompt.render(for: pr, kind: kind, plan: run.planState)
-        let job = AgentDispatch.job(kind, for: pr.repo)
+        let job = AgentDispatch.job(kind, for: pr.repo, pools: codespaces.pools)
         let model = job.model
         let key = pr.key
         updateRun(key) {
@@ -1170,7 +1171,7 @@ public final class AppState {
         run.humanInput = humanInput
         run.round = round
         run.previous = previous
-        let job = AgentDispatch.job(kind, for: pr.repo)
+        let job = AgentDispatch.job(kind, for: pr.repo, pools: codespaces.pools)
         if kind.isFix, job.environment == .codespace, let head {
             run.phase = .starting
             run.progress = Self.preparingCodespace
@@ -1316,7 +1317,7 @@ public final class AppState {
         let existing = chat.directory
         let model = AgentDispatch.model(for: .chat)
         let scope = CLIRunner.scope(pr, "chat")
-        if chat.sessionID == nil ? AgentDispatch.environment(for: .chat) == .codespace : chat.codespace != nil {
+        if !chatOnMac(pr) {
             sendCodespaceChat(pr, prompt: prompt, resume: resume, model: model, scope: scope, existing: chat.sessionID == nil ? nil : chat.directory)
             return
         }

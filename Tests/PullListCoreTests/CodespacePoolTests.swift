@@ -12,6 +12,17 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
     CLIRunner.Codespace(name: name, displayName: name, repository: repo, state: state, lastUsedAt: nil)
 }
 
+@Test @MainActor func agentsFallBackToMacWithoutAnEnabledAgentGroup() {
+    let defaults = UserDefaults(suiteName: UUID().uuidString)!
+    let testsOnly = pool("team", agents: false)
+    let agents = pool("team/dev", tests: false)
+    for kind in [AgentKind.plan, .autofix, .fixhelp, .build, .adr, .chat] {
+        defaults.set("codespace", forKey: AgentDispatch.environmentKey(kind))
+        #expect(AgentDispatch.environment(for: kind, repo: "team/dev", pools: [testsOnly], defaults: defaults) == .cli)
+        #expect(AgentDispatch.environment(for: kind, repo: "team/dev", pools: [testsOnly, agents], defaults: defaults) == .codespace)
+    }
+}
+
 @Test @MainActor func agentDiskRefreshChecksDistinctRunningReservations() async throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))

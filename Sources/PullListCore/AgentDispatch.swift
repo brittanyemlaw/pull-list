@@ -144,8 +144,16 @@ enum AgentDispatch {
     static func reposKey(_ kind: AgentKind) -> String { "agent.\(kind.rawValue).extraRepos" }
     static func repoOverridesKey(_ kind: AgentKind) -> String { "\(reposKey(kind)).overrides" }
 
-    static func job(_ kind: AgentKind, for repo: String) -> AgentJob {
-        AgentJob(kind: kind, environment: environment(for: kind), model: model(for: kind), extraRepos: extraRepos(for: kind, repo: repo))
+    static func job(_ kind: AgentKind, for repo: String, pools: [CodespacePool]) -> AgentJob {
+        AgentJob(kind: kind, environment: environment(for: kind, repo: repo, pools: pools),
+                 model: model(for: kind), extraRepos: extraRepos(for: kind, repo: repo))
+    }
+
+    static func environment(for kind: AgentKind, repo: String, pools: [CodespacePool],
+                            defaults: UserDefaults = .standard) -> AgentEnvironment {
+        let preferred = environment(for: kind, defaults: defaults)
+        if preferred == .codespace, CodespacePool.match(repo, role: .agents, in: pools) == nil { return .cli }
+        return preferred
     }
 
     static func environment(for kind: AgentKind, defaults: UserDefaults = .standard) -> AgentEnvironment {
