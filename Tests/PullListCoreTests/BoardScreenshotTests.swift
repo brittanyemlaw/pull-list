@@ -455,15 +455,17 @@ struct MacInterfaceTests {
         try await Task.sleep(for: .milliseconds(20))
         if table(in: host)?.numberOfRows == 1 { break }
     }
-    try #require(table(in: host)?.numberOfRows == 1)
-    try runHover(window: window, host: host)
+    let list = try #require(table(in: host))
+    try #require(list.numberOfRows == 1)
+    try runHover(window: window, board: #require(list.enclosingScrollView))
 }
 
-@MainActor private func runHover(window: NSWindow, host: NSView) throws {
+@MainActor private func runHover(window: NSWindow, board: NSScrollView) throws {
     let original = try #require(CGEvent(source: nil)?.location)
     let screenHeight = try #require(NSScreen.screens.first).frame.maxY
-    // With no test pool the warning is centered on the narrow board's second row.
-    let point = NSPoint(x: host.bounds.midX, y: host.bounds.height - 56)
+    // The lone warning sits one caption above the board, regardless of the tab strip height.
+    let frame = board.convert(board.bounds, to: nil)
+    let point = NSPoint(x: frame.midX, y: frame.maxY + 8 + NSFont.smallSystemFontSize / 2)
     let target = window.convertPoint(toScreen: point)
     Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { _ in
         MainActor.assumeIsolated {

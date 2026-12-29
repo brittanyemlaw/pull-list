@@ -57,7 +57,7 @@ struct ContentView: View {
             if showingRollout, state.workflow.rolloutBatching, state.signedIn {
                 rollout
             } else {
-                BoardHeader(state: state, search: $search)
+                BoardHeader(state: state, search: $search, repositoryMenu: repositoryMenu)
                 Divider()
                 content
             }
@@ -202,9 +202,10 @@ struct ContentView: View {
     }
 }
 
-private struct BoardHeader: View {
+private struct BoardHeader<RepositoryMenu: View>: View {
     @Bindable var state: AppState
     @Binding var search: String
+    let repositoryMenu: RepositoryMenu
     @State private var showingPlugins = false
     @State private var showingNewIssue = false
     @State private var narrowHeader = false
@@ -331,6 +332,13 @@ private struct BoardHeader: View {
         }
     }
 
+    private func freshnessLabel(_ date: Date) -> String {
+        let stamp = date.formatted(date: .omitted, time: .shortened)
+        return state.isShowingCache ? "cached \(stamp)" : "synced \(stamp)"
+    }
+}
+
+extension ContentView {
     private var repositoryMenu: some View {
         let id = selectedTab
         let repositories = state.repositories(in: id)
@@ -365,11 +373,6 @@ private struct BoardHeader: View {
         .menuStyle(.borderlessButton)
         .fixedSize()
         .help("Filter repositories. Hiding repositories doesn’t pause Auto.")
-    }
-
-    private func freshnessLabel(_ date: Date) -> String {
-        let stamp = date.formatted(date: .omitted, time: .shortened)
-        return state.isShowingCache ? "cached \(stamp)" : "synced \(stamp)"
     }
 }
 
