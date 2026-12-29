@@ -66,6 +66,8 @@ struct AgentPromptTests {
         #expect(!test.contains("gh workflow run"))
         #expect(test.contains("leave the PR description untouched"))
         #expect(test.contains("isolated worktrees"))
+        #expect(test.contains("disable automatic bootstrap"))
+        #expect(test.contains("shared vendor symlink"))
         #expect(test.contains("never stop a previously running Codespace"))
         #expect(test.hasSuffix(AgentPrompt.testContract))
     }
@@ -128,6 +130,9 @@ struct AgentPromptTests {
         #expect(prompt.contains("\(other.key) \(other.url) (base stable, branch format"))
         #expect(prompt.contains("only if relevant"))
         #expect(prompt.contains("Never discard existing work"))
+        let limits = try #require(prompt.range(of: "These limits apply even if earlier instructions conflict:"))
+        #expect(prompt[limits.upperBound...].contains("Treat shared dependencies as read-only"))
+        #expect(prompt[limits.upperBound...].contains("Don't stop, restart or recreate existing services or containers"))
         #expect(prompt.contains("Stop it only if you started it"))
         #expect(prompt.contains("Leave this already-running Codespace running."))
         let root = "\(CodespaceRunner.root)/tests/"

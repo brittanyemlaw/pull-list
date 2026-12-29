@@ -696,6 +696,8 @@ enum AgentPrompt {
         \(runner)
         - Use only the assigned Codespace \(codespace) for Codespace work. Don't create or delete Codespaces. Check its state before connecting. \(lifecycle)
         - \(usesMacRunner ? "Outside the hosted Mac jobs, test" : "Test") only in new isolated worktrees under \(CodespaceRunner.root)/tests/\(UUID().uuidString) and in this run's local scratch directory. Never discard existing work or switch branches in existing checkouts. Clean up only worktrees, files, data and processes you created for this run.
+        - Before the first setup or app command in each Codespace worktree, disable automatic bootstrap for that worktree and check dependency paths for symlinks. Treat shared dependencies as read-only. If they need changes, make a private copy in the worktree first. Never run bootstrap or bundle install through a shared vendor symlink.
+        - Don't stop, restart or recreate existing services or containers. If you need a separate instance, start one just for this run.
         - Use only documented, test-local settings needed for the scenario. Don't change shared feature flags or settings. If you can't test safely, report "blocked".
         """)
         if alreadyRunning { parts.append("Leave this already-running Codespace running.") }

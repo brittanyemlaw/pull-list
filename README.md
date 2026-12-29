@@ -175,6 +175,8 @@ Tests prefer a free Codespace that isn't shutting down. If the selected Codespac
 
 The **Codespace test** agent runs on your Mac and connects over SSH. Its default prompt compares the PR's base and head in isolated worktrees. It asks for evidence appropriate to the change, such as CLI output, API responses, or before-and-after screenshots. For visual changes it can update the PR's screenshots section. Right-click a PR to see results, retry, skip the test, or turn testing off for that repository.
 
+Even with a custom test prompt, Pull List tells the agent to disable automatic bootstrap, copy shared dependencies before modifying them, and leave existing services and containers alone. If the agent can't isolate setup safely, it should report the test as blocked.
+
 **Upgrading from a version without pools?** If past test assignments or an agent reservation identify one source repository, Pull List creates an editable pool covering all repositories. You can narrow its scope or delete it. Pull List won't recreate a deleted pool.
 
 ## Check lanes
