@@ -66,11 +66,11 @@ struct BoardOrder: Equatable {
             let y = targetY()
             guard y != table.visibleRect.minY else { return }
             table.scroll(NSPoint(x: origin.x, y: y))
-            // Bringing the target onscreen can replace estimated heights above it.
+            // Measuring rows can move the target or the viewport.
             window.layoutIfNeeded()
             guard !Task.isCancelled, table.numberOfRows == new.ids.count else { return }
             let finalY = targetY()
-            if finalY != y && finalY != table.visibleRect.minY {
+            if finalY != table.visibleRect.minY {
                 table.scroll(NSPoint(x: origin.x, y: finalY))
             }
         }
