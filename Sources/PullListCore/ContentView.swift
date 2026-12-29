@@ -4,8 +4,6 @@ let defaultEmoji = ["🔥", "🧪", "🐛", "🧹", "🚀", "📊", "🔐", "�
 
 struct ContentView: View {
     @Bindable var state: AppState
-    @State private var showingPlugins = false
-    @State private var showingNewIssue = false
     @State private var listWidth: CGFloat = .infinity
     @State private var search = ""
     @State private var showingRollout: Bool
@@ -17,7 +15,6 @@ struct ContentView: View {
     @State private var collapsed: Set<String>
     @State private var viewport = BoardViewport()
     @State private var moveRevision = 0
-    @FocusState private var searchFocused: Bool
 
     init(state: AppState, collapsed: Set<String> = [], showingRollout: Bool = false) {
         self.state = state
@@ -60,7 +57,7 @@ struct ContentView: View {
             if showingRollout, state.workflow.rolloutBatching, state.signedIn {
                 rollout
             } else {
-                header
+                BoardHeader(state: state, search: $search, selectedTab: selectedTab, repositoryMenu: repositoryMenu)
                 Divider()
                 content
             }
@@ -162,7 +159,7 @@ struct ContentView: View {
             HStack {
                 Text("Rollout batch").font(.headline)
                 Spacer()
-                refreshButton
+                RefreshButton(state: state)
             }
             .padding(12)
             Divider()
@@ -203,8 +200,30 @@ struct ContentView: View {
             }
         }
     }
+}
 
-    private var header: some View {
+private struct BoardHeader<RepositoryMenu: View>: View {
+    @Bindable var state: AppState
+    @Binding var search: String
+    let selectedTab: UUID?
+    let repositoryMenu: RepositoryMenu
+    @State private var showingPlugins = false
+    @State private var showingNewIssue = false
+    @State private var narrowHeader = false
+    @FocusState private var searchFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            controls
+            if separateStatusRow {
+                codespaceStatus
+                    .padding(.bottom, 8)
+            }
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 900 } action: { narrowHeader = $0 }
+    }
+
+    private var controls: some View {
         HStack(spacing: 12) {
             Menu {
                 Picker("Sort By", selection: $state.sortMode) {
@@ -250,11 +269,7 @@ struct ContentView: View {
 
             Spacer()
 
-            if let usage = state.codespaceUsage {
-                Label("\(usage.inUse)/\(usage.total) codespaces" + (usage.queued > 0 ? " · \(usage.queued) queued" : ""), systemImage: "shippingbox")
-                    .font(.caption)
-                    .foregroundStyle(usage.inUse == usage.total ? .orange : .secondary)
-            }
+            if !separateStatusRow { codespaceStatus }
 
             if let refreshed = state.lastRefreshed {
                 HStack(spacing: 4) {
@@ -301,26 +316,44 @@ struct ContentView: View {
                 ? "Auto is on: Pull List runs enabled one-click steps for you. Steps that need your approval stay highlighted."
                 : "turn on Auto to have Pull List click one-click next steps for you")
 
-            refreshButton
+            RefreshButton(state: state)
         }
         .padding(12)
     }
 
-    private var refreshButton: some View {
-        Button {
-            Task { await state.refresh() }
-        } label: {
-            if state.isLoading {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: "arrow.clockwise")
-            }
-        }
-        .accessibilityLabel("Refresh")
-        .disabled(state.isLoading)
-        .keyboardShortcut("r")
+    private var separateStatusRow: Bool {
+        narrowHeader && state.codespaces.pools.contains { $0.enabled && $0.agents }
     }
 
+    @ViewBuilder
+    private var codespaceStatus: some View {
+        let tests = state.codespaceUsage
+        let agents = state.agentDiskUsage
+        if tests != nil || agents != nil {
+            HStack(spacing: 12) {
+                if let usage = tests {
+                    Label("\(usage.inUse)/\(usage.total) codespaces" + (usage.queued > 0 ? " · \(usage.queued) queued" : ""), systemImage: "shippingbox")
+                        .foregroundStyle(usage.inUse == usage.total ? .orange : .secondary)
+                }
+                if let usage = agents {
+                    Label(usage.disk.label, systemImage: "internaldrive")
+                        .foregroundStyle(usage.disk.isLow ? .orange : .secondary)
+                        .help(usage.help)
+                        .accessibilityLabel(usage.help)
+                }
+            }
+            .font(.caption)
+            .lineLimit(1)
+        }
+    }
+
+    private func freshnessLabel(_ date: Date) -> String {
+        let stamp = date.formatted(date: .omitted, time: .shortened)
+        return state.isShowingCache ? "cached \(stamp)" : "synced \(stamp)"
+    }
+}
+
+extension ContentView {
     private var repositoryMenu: some View {
         let id = selectedTab
         let repositories = state.repositories(in: id)
@@ -356,7 +389,28 @@ struct ContentView: View {
         .fixedSize()
         .help("Filter repositories. Hiding repositories doesn’t pause Auto.")
     }
+}
 
+private struct RefreshButton: View {
+    let state: AppState
+
+    var body: some View {
+        Button {
+            Task { await state.refresh() }
+        } label: {
+            if state.isLoading {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "arrow.clockwise")
+            }
+        }
+        .accessibilityLabel("Refresh")
+        .disabled(state.isLoading)
+        .keyboardShortcut("r")
+    }
+}
+
+extension ContentView {
     @ViewBuilder
     private var content: some View {
         if !state.signedIn {
@@ -480,11 +534,6 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(Color.orange.opacity(0.12))
-    }
-
-    private func freshnessLabel(_ date: Date) -> String {
-        let stamp = date.formatted(date: .omitted, time: .shortened)
-        return state.isShowingCache ? "cached \(stamp)" : "synced \(stamp)"
     }
 }
 

@@ -167,6 +167,8 @@ New installations have no pools. A pool tells Pull List **which work it covers**
 
 **Agents always have a reserved Codespace.** Tests can't use it, even through another pool. You need at least two Codespaces to run both roles. A tests-only pool doesn't reserve one. Enabled pools allow background discovery and read-only checks of Pull List's test worktrees. Jobs can start stopped Codespaces and incur charges.
 
+The Mac toolbar shows the lowest reported free space on `/workspaces` across agent reservations. It turns orange below 10 GiB. Hover for each Codespace's reading or status. Background pool refreshes (at most every five minutes) and **Settings › Codespaces › Refresh** check running reservations over SSH. These checks don't start stopped Codespaces or remove worktrees.
+
 Before launching an agent or test, Pull List checks for 10 GiB of free space in the Codespace's `/workspaces` volume. If space is low, it removes worktrees that no process is using and that are at least 10 minutes old, including local changes and ignored files. Agent launches clean up plan, autofix, build and chat worktrees in current and legacy storage. Test launches clean up only unlocked, registered Git worktrees inside Pull List's test-run folders. Other checkouts, shared caches and tool installations are left alone. Branches stay in their clones, and a resumed chat checks out its worktree again.
 
 If a tester's disk check returns no usable result, Pull List waits five seconds and checks free space again without repeating cleanup. If space is still low or can't be verified, queued tests skip that Codespace and wait for another tester in the same pool. A stack stays together. If no eligible tester passes the check, the test is blocked. A new test or manual retry checks space again. Agents stay on their reserved Codespace and report the failure. If the test folders are empty, check `docker system df` for unused images sharing the disk. Pull List doesn't delete Docker images, containers or volumes.
@@ -300,6 +302,13 @@ PULL_LIST_SCREENSHOTS="$PWD/build/screenshots" swift test --filter boardScreensh
 ```
 
 Add scenarios to [BoardScreenshotTests.swift](Tests/PullListCoreTests/BoardScreenshotTests.swift) using only public-safe fixtures. Artifacts are retained for 14 days.
+
+To check live disk refresh, use an idle running Codespace and a stopped one. This test uses isolated pools, compares the toolbar reading with `df -Pk /workspaces` over SSH, and checks that the stopped Codespace stays stopped.
+
+```sh
+env -u GH_TOKEN -u GITHUB_TOKEN PULL_LIST_RUNNING_CODESPACE=running-name \
+  PULL_LIST_STOPPED_CODESPACE=stopped-name swift test --filter liveAgentDiskRefresh
+```
 
 ### macOS releases
 

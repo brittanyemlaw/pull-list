@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import Vision
 import WebKit
 @testable import PullListCore
 
@@ -235,6 +236,15 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
 
 @Suite(.serialized) @MainActor
 struct MacInterfaceTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ||
+                   ProcessInfo.processInfo.environment["PULL_LIST_HOVER"] == "1"))
+    func agentDiskTooltip() async {
+        // AppKit owns the event loop. A normal exit before the tooltip appears isn't a pass.
+        await #expect(processExitsWith: .exitCode(42)) {
+            try await showDiskTooltip()
+        }
+    }
+
     @Test(arguments: [false, true])
     func boardRespectsScrollBeforeQueuedCorrection(userScrolled: Bool) async throws {
         @MainActor final class Rows: NSObject, NSTableViewDataSource {
@@ -328,6 +338,9 @@ struct MacInterfaceTests {
     let directory = URL(fileURLWithPath: path, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     _ = NSApplication.shared
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
     var ready = item(42, "Show download progress on the map", .success, .approved, parent: "40", head: "abc")
     ready.baseRef = "main"
     ready.mergeStateStatus = "CLEAN"
@@ -339,7 +352,7 @@ struct MacInterfaceTests {
         item(43, "Filter saved routes by difficulty", .pending, .reviewRequired),
         item(44, "Use metric distances in route summaries", .success, .approved, queued: true),
         item(45, "Add a keyboard shortcut to recenter the map", .success, .none, draft: true),
-    ])
+    ], previewDefaults: defaults)
 
     for name in ["Maps", "Trail maintenance", "Route planning", "Offline downloads"] {
         _ = try #require(state.createTab(name, copying: nil, includeNew: true))
@@ -380,10 +393,19 @@ struct MacInterfaceTests {
             let prefix = (scheme == .interactionBased ? "interaction-based-" : "") + name
             try await captureWebBoard(board, in: directory, prefix: prefix)
             try await captureWebBoard(board, in: directory, prefix: prefix + "dark-", appearance: .darkAqua)
-            try await captureMacBoard(board, in: directory, prefix: prefix)
+            try await captureMacBoard(board, in: directory, name: prefix + "board")
         }
     }
     try captureCodespaceSettings(in: directory)
+
+    let pool = CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: "*")),
+                             source: .repository("sample/dev"), tests: true, agents: true, reservation: .automatic)
+    state.codespaces.save([pool])
+    await state.codespaces.refresh(for: state, force: true, inventory: { _ in
+        [.init(name: "agents", displayName: "Agents", repository: "sample/dev", state: "Available", lastUsedAt: nil),
+         .init(name: "tests", displayName: "Tests", repository: "sample/dev", state: "Shutdown", lastUsedAt: nil)]
+    }, disk: { _ in 8 * 1024 * 1024 })
+    try await captureMacBoard(state, in: directory, name: "board-low")
 
     let batch = AppState(previewItems: [
         item(40, "Make offline maps available on the trail", .none, .none, issue: true),
@@ -400,7 +422,105 @@ struct MacInterfaceTests {
     batch.pullRequests.removeLast()
     await batch.refreshBatch { _ in throw URLError(.timedOut) }?.value
     try await captureWebBoard(batch, in: directory, rollout: true)
-    try await captureMacBoard(batch, in: directory, rollout: true)
+    try await captureMacBoard(batch, in: directory, name: "rollout", rollout: true)
+}
+
+@MainActor private func tooltipText(in view: NSView) throws -> [String] {
+    // AppKit draws the tooltip directly rather than exposing text fields.
+    let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 3,
+                                              pixelsHigh: Int(view.bounds.height) * 3, bitsPerSample: 8,
+                                              samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                              colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    bitmap.size = view.bounds.size
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    let request = VNRecognizeTextRequest()
+    request.usesLanguageCorrection = false
+    try VNImageRequestHandler(cgImage: #require(bitmap.cgImage)).perform([request])
+    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+}
+
+@MainActor private func showDiskTooltip() async throws {
+    _ = NSApplication.shared
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let state = AppState(previewItems: [item(1, "Test board", .none, .none)], previewDefaults: defaults)
+    let names = ["alpha", "beta", "offline", "failed"]
+    let pools = try names.map { name in
+        CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: name)),
+                      source: .repository("sample/dev"), tests: false, agents: true, reservation: .dedicated(name))
+    }
+    state.codespaces.save(pools)
+    await state.codespaces.refresh(for: state, force: true, inventory: { _ in
+        names.map { name in
+            .init(name: name, displayName: name, repository: "sample/dev",
+                  state: name == "offline" ? "Shutdown" : "Available", lastUsedAt: nil)
+        }
+    }, disk: { name in
+        name == "failed" ? nil : (name == "alpha" ? 8 : 18) * 1024 * 1024
+    })
+
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 610, height: 565),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    defer { window.orderOut(nil) }
+    let host = NSHostingView(rootView: ContentView(state: state))
+    window.contentView = host
+    window.setContentSize(NSSize(width: 610, height: 565))
+    window.center()
+    window.acceptsMouseMovedEvents = true
+    NSApp.setActivationPolicy(.accessory)
+    window.orderFrontRegardless()
+    window.layoutIfNeeded()
+    for _ in 0..<100 {
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(20))
+        if table(in: host)?.numberOfRows == 1 { break }
+    }
+    let list = try #require(table(in: host))
+    try #require(list.numberOfRows == 1)
+    try runHover(window: window, board: #require(list.enclosingScrollView))
+}
+
+@MainActor private func runHover(window: NSWindow, board: NSScrollView) throws {
+    let original = try #require(CGEvent(source: nil)?.location)
+    let screenHeight = try #require(NSScreen.screens.first).frame.maxY
+    // The lone warning sits one caption above the board, regardless of the tab strip height.
+    let frame = board.convert(board.bounds, to: nil)
+    let point = NSPoint(x: frame.midX, y: frame.maxY + 8 + NSFont.smallSystemFontSize / 2)
+    let target = window.convertPoint(toScreen: point)
+    Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { _ in
+        MainActor.assumeIsolated {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+    Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { _ in
+        MainActor.assumeIsolated {
+            CGWarpMouseCursorPosition(CGPoint(x: target.x, y: screenHeight - target.y))
+            if let move = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                                             timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: window.windowNumber, context: nil,
+                                             eventNumber: 0, clickCount: 0, pressure: 0) {
+                NSApp.postEvent(move, atStart: false)
+            }
+        }
+    }
+    Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { _ in
+        MainActor.assumeIsolated {
+            CGWarpMouseCursorPosition(original)
+            do {
+                let panel = try #require(NSApp.windows.first { $0 !== window && $0.isVisible }?.contentView)
+                let lines = try tooltipText(in: panel)
+                let expected = ["alpha: 8 GiB free", "beta: 18 GiB free", "failed: Check failed", "offline: Stopped"]
+                if expected.allSatisfy(lines.contains) { exit(42) }
+                Issue.record("Unexpected disk tooltip: \(lines)")
+            } catch {
+                Issue.record(error)
+            }
+            exit(1)
+        }
+    }
+    NSApp.run()
 }
 
 @MainActor private func checkWebBoardNavigation() async throws {
@@ -659,7 +779,7 @@ struct MacInterfaceTests {
     }
 }
 
-@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false) async throws {
+@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false) async throws {
     let expected = rollout ? 4 : state.pullRequests.count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
@@ -671,8 +791,7 @@ struct MacInterfaceTests {
             window.setContentSize(frame.size)
 
             try await waitForRows(expected, in: host, window: window)
-            let name = rollout ? "rollout" : "board"
-            try capture(host, in: window, to: directory.appendingPathComponent("\(prefix)\(name)-\(size)-\(theme).png"))
+            try capture(host, in: window, to: directory.appendingPathComponent("\(name)-\(size)-\(theme).png"))
         }
     }
 }
