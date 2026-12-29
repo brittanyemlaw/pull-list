@@ -234,6 +234,7 @@ enum GitHubClient {
                 lastFeedbackAt: lastFeedback(on: node, viewer: viewer),
                 humanFeedback: Set((node.reviewThreads?.nodes ?? []).compactMap(\.feedbackVersion)),
                 reviewFeedback: Set((node.reviewThreads?.nodes ?? []).flatMap(\.feedbackVersions)),
+                reviewThreadContext: node.reviewThreads?.context,
                 mergeable: node.mergeable,
                 mergeStateStatus: complete ? node.mergeStateStatus : nil,
                 mergeOptions: complete ? node.mergeOptions : nil,
@@ -566,6 +567,7 @@ enum GitHubClient {
         let lastFeedbackAt: Date?
         let humanFeedback: Set<String>
         let reviewFeedback: Set<String>
+        let reviewThreadContext: String?
         let mergeable: String?
         let mergeStateStatus: String?
         let mergeOptions: [MergeAction]?
@@ -607,6 +609,7 @@ enum GitHubClient {
             item.mergeOptions = mergeOptions
             item.humanFeedback = humanFeedback
             item.reviewFeedback = reviewFeedback
+            item.reviewThreadContext = reviewThreadContext
             return item
         }
     }
@@ -1414,6 +1417,40 @@ enum GitHubClient {
         }
 
         struct ReviewThreads: Decodable {
+            var context: String {
+                guard !nodes.isEmpty else { return "No review threads." }
+                // Reserve space for every thread's ID and status outside the discussion budget.
+                var remaining = 32_000
+                return nodes.enumerated().map { index, thread in
+                    let status = thread.isResolved.map { $0 ? "resolved" : "open" } ?? "unknown"
+                    var lines = ["Thread \(thread.id): \(status)"]
+                    guard let comments = thread.comments, !comments.nodes.isEmpty else {
+                        return lines[0] + " (discussion unavailable)"
+                    }
+                    var budget = remaining / (nodes.count - index)
+                    var incomplete = comments.pageInfo.hasNextPage
+                    for (position, comment) in comments.nodes.enumerated() {
+                        guard position == 0 || (comment.human && !comment.agentTagged) else { continue }
+                        let label = position == 0 ? "Original" : "Reply"
+                        let prefix = "  \(label) by \(comment.author?.login ?? "unknown"): "
+                        let body = comment.body ?? ""
+                        let limit = min(2_000, budget / 2)
+                        let text = String(decoding: body.utf8.prefix(limit), as: UTF8.self)
+                        let truncated = body.utf8.count > limit
+                        let line = prefix + (comment.body == nil ? "(unavailable)" : text.debugDescription)
+                            + (truncated ? " (truncated)" : "")
+                        let size = line.utf8.count + 1
+                        guard size <= budget else { incomplete = true; break }
+                        lines.append(line)
+                        budget -= size
+                        remaining -= size
+                        if comment.body == nil || truncated { incomplete = true }
+                    }
+                    if incomplete { lines.append("  (discussion incomplete)") }
+                    return lines.joined(separator: "\n")
+                }.joined(separator: "\n")
+            }
+
             struct Entry: Decodable {
                 struct Comments: Decodable {
                     struct Comment: Decodable {
