@@ -3,7 +3,7 @@ import os
 import Testing
 @testable import PullListCore
 
-@MainActor
+@Suite(.serialized) @MainActor
 struct RolloutTests {
     let issue = "team/app#1"
     let report = """
