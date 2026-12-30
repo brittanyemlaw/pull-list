@@ -41,6 +41,10 @@ struct Step: Equatable {
     }
 
     func autoStamp(for pr: WorkItem) -> String {
+        if pill == .checks, let revision = pr.ciRevision {
+            let checks = revision.checks.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }
+            return "\(id)@\(revision.baseRef):\(revision.base):\(revision.head):\(checks.joined(separator: ","))"
+        }
         let marker = pr.isDraft || feedback.isEmpty ? pr.progressMarker : feedback.sorted().joined(separator: ",")
         return "\(id)@\(marker)"
     }
@@ -157,11 +161,11 @@ enum Progression {
             steps.append(.you("workflows-awaiting-approval", "workflows are waiting for your approval to run", pill: .checks, action: .approveWorkflows))
         }
 
-        if pr.checks == .failure || pr.checks == .error {
+        if (pr.checks == .failure || pr.checks == .error) && !pr.onlyUnrelatedFailures && !pr.needsCIInvestigation {
             if pr.canRerunChecks {
-                steps.append(.click("ci-failing", "required ci failing", pill: .checks, action: .rerunChecks))
+                steps.append(.click("ci-failing", "ci failing", pill: .checks, action: .rerunChecks))
             } else {
-                steps.append(.click("ci-failing-again", "required ci still failing", pill: .checks, action: .autofix))
+                steps.append(.click("ci-failing-again", "ci still failing", pill: .checks, action: .autofix))
             }
         }
 
@@ -212,6 +216,12 @@ enum Progression {
             case .passed, .skipped:
                 break
             }
+        }
+
+        if pr.needsCIInvestigation {
+            steps.append(.you("ci-unknown", "ci failure needs investigation", pill: .checks, action: .autofix))
+        } else if pr.onlyUnrelatedFailures, pr.requiredChecks?.isEmpty != true {
+            steps.append(.waiting("ci-external", pr.ciNotice ?? "waiting on CI", pill: .checks))
         }
 
         switch input.review {

@@ -527,11 +527,12 @@ public final class AppState {
                 cancelBatchCheck()
                 verifiedBatch.removeAll()
             }
+            let items = rolloutAccount == account ? retainingCI(on: fetched.items) : fetched.items
             rolloutAccount = account
             if let warning = fetched.warnings.first {
                 errorMessage = "github hid some results: \(warning)"
             }
-            pullRequests = fetched.items
+            pullRequests = items
             seedOrdering(for: pullRequests)
             annotations.linkPulls(pullRequests, account: account)
             save()
@@ -701,6 +702,7 @@ public final class AppState {
     func canAutoRun(_ step: Step, on pr: WorkItem) -> Bool {
         guard autoMode, step.auto, let action = step.action,
               action != .testCodespace || canTest(pr) else { return false }
+        if step.pill == .checks && investigatingSameCI(as: pr) { return false }
         return autoFired[pr.key] != step.autoStamp(for: pr)
     }
 
@@ -802,7 +804,9 @@ public final class AppState {
     var queuedReruns: [String: QueuedRerun] = [:]
 
     func rerunChecks(_ pr: WorkItem) async {
-        guard pr.canRerunChecks, let targets = pr.rerunTargets, !rerunningChecks.contains(pr.id) else { return }
+        guard let current = pullRequests.first(where: { $0.id == pr.id }), current.headOid == pr.headOid,
+              current.canRerunChecks, let targets = current.rerunTargets, targets == pr.rerunTargets,
+              !rerunningChecks.contains(pr.id) else { return }
         rerunningChecks.insert(pr.id)
         defer { rerunningChecks.remove(pr.id) }
         do {
@@ -821,7 +825,7 @@ public final class AppState {
     private func retryQueuedReruns() {
         for (key, queued) in queuedReruns {
             guard let pr = pullRequests.first(where: { $0.key == key }), pr.headOid == queued.headOid,
-                  Date().timeIntervalSince(queued.since) < 1800, pr.checks == .failure || pr.checks == .error
+                  Date().timeIntervalSince(queued.since) < 1800, pr.canRerunChecks, pr.rerunTargets == queued.targets
             else {
                 queuedReruns[key] = nil
                 continue
@@ -1165,8 +1169,9 @@ public final class AppState {
         let flags = rolloutAccount.flatMap { annotation(for: pr).rollouts[$0]?.flags }
         let blockers = lastRound == nil ? agentRuns[pr.key]?.issues?.filter { $0.status == .blocked } : nil
         let notes = annotation(for: pr).autofixNotes
+        let related = kind.isFix ? relatedCI(for: pr) : []
         func render(_ logs: [String: String]) -> String {
-            AgentPrompt.render(for: pr, kind: kind, lastRound: lastRound, humanInput: humanInput, notes: notes, flags: flags, blockers: blockers, failureLogs: logs)
+            AgentPrompt.render(for: pr, kind: kind, lastRound: lastRound, humanInput: humanInput, notes: notes, flags: flags, blockers: blockers, failureLogs: logs, relatedCI: related)
         }
         let prompt = render([:])
         var run = AgentRun(
@@ -1225,8 +1230,9 @@ public final class AppState {
             if run.workAtStart?.failing == true {
                 let logs = await GitHubClient.failureLogs(for: pr)
                 guard agentRuns[key]?.startedAt == run.startedAt else { return }
-                guard itemForAgent(pr).headOid == pr.headOid else {
-                    failCLI(key, "PR head changed while fetching CI logs. Start a new round.")
+                let latest = itemForAgent(pr)
+                guard latest.headOid == pr.headOid, latest.ciRevision == pr.ciRevision else {
+                    failCLI(key, "PR revisions or checks changed while fetching CI logs. Start a new round.")
                     return
                 }
                 request = render(logs)
@@ -1988,6 +1994,12 @@ public final class AppState {
 
     func clearAgentRun(_ pr: WorkItem) {
         resetAutoCount(pr)
+        if let index = pullRequests.firstIndex(where: { $0.key == pr.key }), pullRequests[index].ciFindings != nil {
+            pullRequests[index].ciFindings = nil
+            autoFired[pr.key] = nil
+            if !isPreview { UserDefaults.standard.set(autoFired, forKey: "autoFired") }
+            saveCache()
+        }
         if let path = agentRuns[pr.key]?.resultPath { LocalPlan.cleanUp(path) }
         if let path = agentRuns[pr.key]?.buildResultPath { LocalPlan.cleanUp(path) }
         for base in [agentRuns[pr.key]?.cliBase, agentRuns[pr.key]?.buildCLIBase].compactMap({ $0 }) {
@@ -2149,6 +2161,16 @@ public final class AppState {
                 }
             }
             if run.kind != .plan, let issues {
+                if current.kind?.isFix == true, let revision = current.workAtStart?.ciRevision,
+                   current.rolloutAccount == nil || current.rolloutAccount == rolloutAccount || current.rolloutAccount == pendingAccount,
+                   let index = pullRequests.firstIndex(where: { $0.key == key }) {
+                    let findings = AgentPrompt.parseCI(content)
+                    pullRequests[index].applyCI(findings, from: revision)
+                    if pullRequests[index].ciFindings != nil {
+                        queuedReruns[key] = nil
+                        saveCache()
+                    }
+                }
                 let blocked = issues.contains { $0.status == .blocked }
                 let feedback = blocked ? [] : (run.feedbackAtStart ?? [])
                 let flags = run.kind?.isFix == true ? AgentPrompt.fixFlags(content) : nil
@@ -2308,7 +2330,7 @@ public final class AppState {
             key: pr.key, repo: pr.repo, number: pr.number, title: pr.title, url: pr.url,
             emoji: note.emoji, isIssue: pr.isIssue, priority: note.priority.rawValue,
             pill: pill(for: pr), needsYou: current?.engage == true, focused: focus.key == pr.key,
-            lanes: pr.isIssue ? [] : visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } },
+            lanes: pr.isIssue ? [] : [ciSummary(for: pr)].compactMap { $0 } + visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } },
             mergeOffer: merging.contains(pr.id) ? nil : pr.mergeOffer,
             queueLabel: pr.inMergeQueue ? (pr.shipState == .none || pr.shipState == .ready ? "queued" : pr.shipState.label) : nil
         )

@@ -18,14 +18,20 @@ struct AgentPromptTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         var pr = pullRequest("team/tool", base: "main", head: "feature", checks: .failure, sha: "abc123")
+        pr.baseOid = "base456"
         pr.failingChecks = ["Check mocks and gofmt", "lint"]
         let logs = ["Check mocks and gofmt": " M cli/{head}.go\n##[error]unformatted Go files", "old": "obsolete output"]
         for kind in [AgentKind.autofix, .fixhelp] {
             defaults.set("Inspect {head}", forKey: AgentPrompt.key(kind))
             for round in [nil, "Prior findings"] {
-                let prompt = AgentPrompt.render(for: pr, kind: kind, lastRound: round, failureLogs: logs, defaults: defaults)
+                let prompt = AgentPrompt.render(for: pr, kind: kind, lastRound: round, failureLogs: logs,
+                                                relatedCI: ["lint: incident-42"], defaults: defaults)
                 #expect(prompt.contains("Inspect feature"))
                 #expect(prompt.contains("abc123"))
+                #expect(prompt.contains("base456"))
+                #expect(prompt.contains("incident-42") && prompt.contains("independently verifying"))
+                #expect(prompt.contains("Report unrelated CI only in \"ci\""))
+                #expect(prompt.contains("Only fix or propose CI changes for regressions"))
                 #expect(prompt.contains(#"Check "Check mocks and gofmt": " M cli/{head}.go\n##[error]unformatted Go files""#))
                 #expect(prompt.contains(#"Check "lint": Log unavailable."#))
                 #expect(!prompt.contains("obsolete output"))
