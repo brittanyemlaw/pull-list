@@ -26,6 +26,9 @@ public final class AppState {
     private var boardUnreadOnly: Bool {
         didSet { boardDefaults?.set(boardUnreadOnly, forKey: "boardUnreadOnly") }
     }
+    private var boardHideRequested: Bool {
+        didSet { boardDefaults?.set(boardHideRequested, forKey: "boardHideRequested") }
+    }
     private var hiddenRepositories: Set<String> {
         didSet { boardDefaults?.set(hiddenRepositories.sorted(), forKey: "hiddenRepositories") }
     }
@@ -83,6 +86,7 @@ public final class AppState {
             if !signedIn {
                 showAllRepositories()
                 boardUnreadOnly = false
+                boardHideRequested = false
                 boardTabs = []
                 knownRepositories = []
             }
@@ -143,6 +147,7 @@ public final class AppState {
         let defaults = previewItems == nil ? UserDefaults.standard : previewDefaults
         boardDefaults = defaults
         boardUnreadOnly = defaults?.bool(forKey: "boardUnreadOnly") ?? false
+        boardHideRequested = defaults?.bool(forKey: "boardHideRequested") ?? false
         if let defaults { boardColorScheme = .load(from: defaults) }
         let hidden = Set((defaults?.stringArray(forKey: "hiddenRepositories") ?? []).map { $0.lowercased() })
         hiddenRepositories = hidden
@@ -289,7 +294,7 @@ public final class AppState {
         let visible = boardTab(source)?.visible ?? knownRepositories.subtracting(hiddenRepositories)
         let id = UUID()
         boardTabs.append(BoardTab(id: id, name: name, includeNew: includeNew, visible: visible,
-                                  unreadOnly: unreadOnly(in: source)))
+                                  unreadOnly: unreadOnly(in: source), hideRequested: hideRequested(in: source)))
         return id
     }
 
@@ -366,10 +371,31 @@ public final class AppState {
         return true
     }
 
+    func hideRequested(in id: UUID?) -> Bool {
+        guard let tab = boardTab(id) else { return boardHideRequested }
+        return tab.hideRequested ?? false
+    }
+
+    @discardableResult
+    func setHideRequested(_ enabled: Bool, in id: UUID?) -> Bool {
+        guard signedIn else { return false }
+        if let id {
+            guard let index = boardTabs.firstIndex(where: { $0.id == id }) else { return false }
+            boardTabs[index].hideRequested = enabled
+        } else {
+            boardHideRequested = enabled
+        }
+        return true
+    }
+
     func boardRows(collapsed: Set<String> = [], search: String = "", in id: UUID? = nil) -> [BoardRow] {
         let tab = boardTab(id)
         let unread = unreadOnly(in: id)
-        let visible = sorted.filter { isRepositoryVisible($0.repo, in: tab) && (!unread || isUnread($0)) }
+        let hide = hideRequested(in: id)
+        let visible = sorted.filter {
+            isRepositoryVisible($0.repo, in: tab) && (!unread || isUnread($0)) &&
+                (!hide || $0.isIssue || mainPill(for: $0)?.isRequested != true)
+        }
         return BoardRow.rows(visible, collapsed: collapsed, search: search, annotations: annotations)
     }
 
@@ -2312,6 +2338,9 @@ public final class AppState {
         guard id == nil || boardTab(id) != nil else { return false }
         if fields == ["unread": "1"] || fields == ["unread": "0"] {
             return setUnreadOnly(fields["unread"] == "1", in: id)
+        }
+        if fields == ["hideRequested": "1"] || fields == ["hideRequested": "0"] {
+            return setHideRequested(fields["hideRequested"] == "1", in: id)
         }
         if fields == ["show": "all"] {
             showAllRepositories(in: id)
