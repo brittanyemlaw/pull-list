@@ -251,6 +251,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
 
     @objc private func choose(_ menu: NSMenu) {
         menu.cancelTracking()
+        guard menu.item(withTitle: "Clear labels") != nil else { return }
         guard let item = menu.item(withTitle: title), item.isEnabled, !item.isHidden else {
             Issue.record("Couldn't select \(title) from \(menu.items.map(\.title))")
             return
@@ -277,26 +278,20 @@ struct MacInterfaceTests {
         window.makeKeyAndOrderFront(nil)
         defer { window.orderOut(nil) }
 
-        func tagMenu(in element: any NSAccessibilityProtocol) -> (any NSAccessibilityProtocol)? {
-            let names = ["Labels", "Labels (filtered)"]
-            if names.contains(element.accessibilityLabel() ?? "") { return element }
-            if names.contains(element.accessibilityTitle() ?? "") { return element }
-            if element.accessibilityHelp() == "Filter by issue labels. PRs use their linked issue." { return element }
-            for case let child as any NSAccessibilityProtocol in element.accessibilityChildren() ?? [] {
-                if let menu = tagMenu(in: child) { return menu }
-            }
-            return nil
+        func menus(in view: NSView) -> [NSPopUpButton] {
+            if let button = view as? NSPopUpButton { return [button] }
+            return view.subviews.flatMap { menus(in: $0) }
         }
 
-        func choose(_ title: String) async throws {
-            let button = try #require(tagMenu(in: host))
+        func choose(_ title: String) throws {
             let selection = MenuSelection(title)
             NotificationCenter.default.addObserver(selection, selector: #selector(MenuSelection.opened(_:)),
                                                    name: NSMenu.didBeginTrackingNotification, object: nil)
             defer { NotificationCenter.default.removeObserver(selection) }
-            try #require(button.accessibilityPerformPress())
-            for _ in 0..<100 where !selection.selected {
-                try await Task.sleep(for: .milliseconds(20))
+            // SwiftUI populates the icon-only menus only when they open.
+            for button in menus(in: host) where button.isEnabled && !button.isHiddenOrHasHiddenAncestor {
+                button.performClick(nil)
+                if selection.selected { break }
             }
             try #require(selection.selected, "Menu did not select \(title)")
         }
@@ -309,13 +304,13 @@ struct MacInterfaceTests {
         }
 
         try await checkRows([maps.id, linked.id, other.id])
-        try await choose("Maps & trails")
+        try choose("Maps & trails")
         try await checkRows([maps.id, linked.id])
-        try await choose("Hide")
+        try choose("Hide")
         try await checkRows([other.id])
-        try await choose("Show only")
+        try choose("Show only")
         try await checkRows([maps.id, linked.id])
-        try await choose("Maps & trails")
+        try choose("Maps & trails")
         try await checkRows([maps.id, linked.id, other.id])
     }
 
