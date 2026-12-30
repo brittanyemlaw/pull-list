@@ -3,14 +3,79 @@ import Testing
 @testable import PullListCore
 
 struct AgentPromptTests {
-    private func pullRequest(_ repo: String, base: String, head: String) -> WorkItem {
+    private func pullRequest(_ repo: String, base: String, head: String, checks: CheckState = .none, sha: String? = nil) -> WorkItem {
         WorkItem(
             id: repo, kind: .pullRequest, number: 7, title: "Example", repo: repo,
             url: "https://github.com/\(repo)/pull/7", isDraft: true, updatedAt: .distantPast,
-            checks: .none, review: .none, copilot: .absent, lastFeedbackAt: nil, mergeable: nil,
-            lanes: [:], queueState: nil, queuePosition: nil, headOid: nil, checksDeferred: false,
+            checks: checks, review: .none, copilot: .absent, lastFeedbackAt: nil, mergeable: nil,
+            lanes: [:], queueState: nil, queuePosition: nil, headOid: sha, checksDeferred: false,
             headCommittedAt: nil, copilotReviewedAt: nil, relations: [], baseRef: base, headRef: head
         )
+    }
+
+    @Test func failingChecksReachFixRoundsEvenWithCustomPromptsAndPartialLogs() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var pr = pullRequest("team/tool", base: "main", head: "feature", checks: .failure, sha: "abc123")
+        pr.baseOid = "base456"
+        pr.failingChecks = ["Check mocks and gofmt", "lint"]
+        let logs = ["Check mocks and gofmt": " M cli/{head}.go\n##[error]unformatted Go files", "old": "obsolete output"]
+        for kind in [AgentKind.autofix, .fixhelp] {
+            defaults.set("Inspect {head}", forKey: AgentPrompt.key(kind))
+            for round in [nil, "Prior findings"] {
+                let prompt = AgentPrompt.render(for: pr, kind: kind, lastRound: round, failureLogs: logs,
+                                                relatedCI: ["lint: incident-42"], defaults: defaults)
+                #expect(prompt.contains("Inspect feature"))
+                #expect(prompt.contains("abc123"))
+                #expect(prompt.contains("base456"))
+                #expect(prompt.contains("incident-42") && prompt.contains("independently verifying"))
+                #expect(prompt.contains("Report unrelated CI only in \"ci\""))
+                #expect(prompt.contains("Only fix or propose CI changes for regressions"))
+                #expect(prompt.contains(#"Check "Check mocks and gofmt": " M cli/{head}.go\n##[error]unformatted Go files""#))
+                #expect(prompt.contains(#"Check "lint": Log unavailable."#))
+                #expect(!prompt.contains("obsolete output"))
+                #expect(prompt.hasSuffix(AgentPrompt.contract))
+            }
+        }
+        #expect(!AgentPrompt.render(for: pr, kind: .plan, failureLogs: logs, defaults: defaults).contains("unformatted Go files"))
+        let green = pullRequest("team/tool", base: "main", head: "feature", checks: .success)
+        #expect(!AgentPrompt.render(for: green, kind: .autofix, failureLogs: logs, defaults: defaults).contains("CI failures from Pull List"))
+    }
+
+    @Test func jobExcerptKeepsTheFailureRatherThanPostJobCleanup() async throws {
+        let run = try JSONDecoder().decode(GitHubClient.CheckRunPage.Run.self, from: Data("""
+        {"id":42,"name":"format","app":{"slug":"github-actions"},"status":"completed","conclusion":"failure",
+         "html_url":"https://github.com/team/tool/actions/runs/1/job/42"}
+        """.utf8))
+        let detail = await GitHubClient.failureDetail(run) { id in
+            #expect(id == 42)
+            let log = String(repeating: "build noise\n", count: 500)
+                + "2026-01-02T00:00:00.000Z  M cli/alerts.go\n\u{1B}[31m##[error]unformatted files\u{1B}[0m\n"
+                + String(repeating: "Post job cleanup.\n", count: 500)
+            return Data(log.utf8)
+        }
+        #expect(detail.contains("/job/42"))
+        #expect(detail.contains(" M cli/alerts.go\n##[error]unformatted files"))
+        #expect(!detail.contains("cleanup") && !detail.contains("2026-01-02") && !detail.contains("\u{1B}"))
+        #expect(detail.utf8.count < 4_500)
+    }
+
+    @Test func inaccessibleLogsKeepCheckOutputAndPassingRetriesSkipLogs() async throws {
+        let page = try JSONDecoder().decode(GitHubClient.CheckRunPage.self, from: Data("""
+        {"check_runs":[
+          {"id":1,"name":"build","app":{"slug":"github-actions"},"status":"completed","conclusion":"failure",
+           "output":{"summary":"Compile failed"}},
+          {"id":2,"name":"build","app":{"slug":"github-actions"},"status":"completed","conclusion":"success"}
+        ]}
+        """.utf8))
+        let failed = await GitHubClient.failureDetail(page.check_runs[0]) { _ in throw URLError(.noPermissionsToReadFile) }
+        #expect(failed.contains("Job log unavailable") && failed.contains("Compile failed"))
+        let passed = await GitHubClient.failureDetail(page.check_runs[1]) { _ in
+            Issue.record("Shouldn't fetch stale failure logs")
+            return Data()
+        }
+        #expect(passed.contains("success"))
     }
 
     @Test func generalInstructionsCanBeReplacedClearedAndRestoredIndependently() throws {
@@ -158,6 +223,34 @@ struct AgentPromptTests {
                 #expect(prompt.contains("regardless of who fixed it or in which round"))
                 #expect(prompt.contains("Don't make another commit"))
             }
+        }
+    }
+
+    @Test func fixRoundsKeepThreadDataOutsideSavedTemplates() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var pr = pullRequest("team/tool", base: "main", head: "feature")
+        let context = #"Thread closed: resolved (discussion unavailable)"#
+        for kind in [AgentKind.autofix, .fixhelp] {
+            defaults.set("Inspect {repo}", forKey: AgentPrompt.key(kind))
+            pr.reviewThreadContext = nil
+            #expect(AgentPrompt.render(for: pr, kind: kind, defaults: defaults).contains("Review threads unavailable"))
+            pr.reviewThreadContext = context + "\nThread live: open\n  Original by reviewer: \"Check {head}\""
+            for round in [nil, "Proposed replying to closed"] {
+                let prompt = AgentPrompt.render(for: pr, kind: kind, lastRound: round, humanInput: "Check CI", defaults: defaults)
+                #expect(prompt.contains("Inspect team/tool"))
+                #expect(prompt.contains("Check CI"))
+                #expect(prompt.contains("Skip resolved threads"))
+                #expect(prompt.contains(context))
+                #expect(prompt.contains("Check {head}"))
+                #expect(prompt.contains(kind == .autofix ? AgentPrompt.autofixResolution :
+                    (round == nil ? AgentPrompt.fixhelpReview : AgentPrompt.fixhelpApply)))
+                #expect(prompt.hasSuffix(AgentPrompt.contract))
+            }
+        }
+        for kind in [AgentKind.plan, .chat, .build, .test] {
+            #expect(!AgentPrompt.render(for: pr, kind: kind, defaults: defaults).contains(context))
         }
     }
 
