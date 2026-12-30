@@ -261,9 +261,8 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     }
 }
 
-@Suite(.serialized) @MainActor
-struct MacInterfaceTests {
-    @Test func nativeLabelMenuFiltersBoardRows() async throws {
+@MainActor private enum LabelMenuTest {
+    static func run() throws {
         _ = NSApplication.shared
         var maps = item(40, "Offline maps", .none, .none, issue: true)
         maps.issueLabels = ["Maps & trails"]
@@ -275,15 +274,16 @@ struct MacInterfaceTests {
         let host = NSHostingView(rootView: ContentView(state: state))
         window.contentView = host
         window.setContentSize(frame.size)
-        window.makeKeyAndOrderFront(nil)
+        NSApp.setActivationPolicy(.accessory)
+        window.orderFrontRegardless()
         defer { window.orderOut(nil) }
 
-        func menus(in view: NSView) -> [NSPopUpButton] {
+        @MainActor func menus(in view: NSView) -> [NSPopUpButton] {
             if let button = view as? NSPopUpButton { return [button] }
             return view.subviews.flatMap { menus(in: $0) }
         }
 
-        func choose(_ title: String) throws {
+        @MainActor func choose(_ title: String) throws {
             let selection = MenuSelection(title)
             NotificationCenter.default.addObserver(selection, selector: #selector(MenuSelection.opened(_:)),
                                                    name: NSMenu.didBeginTrackingNotification, object: nil)
@@ -296,22 +296,47 @@ struct MacInterfaceTests {
             try #require(selection.selected, "Menu did not select \(title)")
         }
 
-        func checkRows(_ ids: Set<String>) async throws {
-            try await waitForRows(ids.count, in: host, window: window)
-            let list = try #require(table(in: host))
-            #expect(list.rows(in: list.visibleRect).length == ids.count)
-            #expect(Set(state.boardRows().map(\.id)) == ids)
+        let all: Set<String> = [maps.id, linked.id, other.id]
+        let matching: Set<String> = [maps.id, linked.id]
+        let steps: [(rows: Set<String>, next: String?)] = [
+            (all, "Maps & trails"), (matching, "Hide"), ([other.id], "Show only"),
+            (matching, "Maps & trails"), (all, nil)
+        ]
+        var step = 0
+        var attempts = 0
+        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                window.layoutIfNeeded()
+                let (expected, next) = steps[step]
+                let rows = Set(state.boardRows().map(\.id))
+                guard let list = table(in: host), list.numberOfRows == expected.count,
+                      list.rows(in: list.visibleRect).length == expected.count, rows == expected else {
+                    attempts += 1
+                    if attempts < 30 { return }
+                    Issue.record("Menu step \(step): expected \(expected), got \(rows)")
+                    exit(1)
+                }
+                guard let next else { exit(42) }
+                do {
+                    try choose(next)
+                    step += 1
+                    attempts = 0
+                } catch {
+                    Issue.record(error)
+                    exit(1)
+                }
+            }
         }
+        NSApp.run()
+    }
+}
 
-        try await checkRows([maps.id, linked.id, other.id])
-        try choose("Maps & trails")
-        try await checkRows([maps.id, linked.id])
-        try choose("Hide")
-        try await checkRows([other.id])
-        try choose("Show only")
-        try await checkRows([maps.id, linked.id])
-        try choose("Maps & trails")
-        try await checkRows([maps.id, linked.id, other.id])
+@Suite(.serialized) @MainActor
+struct MacInterfaceTests {
+    @Test func nativeLabelMenuFiltersBoardRows() async {
+        await #expect(processExitsWith: .exitCode(42)) {
+            try await LabelMenuTest.run()
+        }
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ||
