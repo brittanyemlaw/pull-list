@@ -104,6 +104,7 @@ enum GitHubClient {
       mergeable
       mergeStateStatus
       headRefOid
+      baseRefOid
       headRefName
       isCrossRepository
       mergeQueueEntry { state position }
@@ -132,17 +133,17 @@ enum GitHubClient {
       commits(last: 1) {
         nodes { commit {
           committedDate
-          status { contexts { context state targetUrl } }
+          status { contexts { id context state targetUrl } }
           statusCheckRollup { state
             head: contexts(first: 100) { totalCount nodes {
               __typename
-              ... on CheckRun { name status conclusion }
-              ... on StatusContext { context state }
+              ... on CheckRun { id name status conclusion }
+              ... on StatusContext { id context state }
             } }
             tail: contexts(last: 100) { nodes {
               __typename
-              ... on CheckRun { name status conclusion }
-              ... on StatusContext { context state }
+              ... on CheckRun { id name status conclusion }
+              ... on StatusContext { id context state }
             } }
           } } }
       }
@@ -194,14 +195,14 @@ enum GitHubClient {
                     name: name,
                     status: raw.status,
                     conclusion: raw.conclusion ?? raw.state,
-                    url: nil
+                    url: nil, runID: raw.id
                 )
             }
             let complete = completeAt(index)
             let statusContexts = (node.commits?.nodes.first?.commit.status?.contexts ?? [])
                 .compactMap { raw -> CheckContext? in
                     guard let name = raw.context else { return nil }
-                    return CheckContext(name: name, status: nil, conclusion: raw.state, url: raw.targetUrl)
+                    return CheckContext(name: name, status: nil, conclusion: raw.state, url: raw.targetUrl, runID: raw.id)
                 }
             var seenNames = Set<String>()
             let allContexts = (statusContexts + contexts).filter { seenNames.insert($0.name).inserted }
@@ -244,6 +245,7 @@ enum GitHubClient {
                 githubCheckState: rollup?.state,
                 contextsTruncated: !complete || !node.hasCompleteChecks,
                 headOid: node.headRefOid,
+                baseOid: node.baseRefOid,
                 headCommittedAt: lastCodeChange(on: node),
                 copilotReviewedAt: (node.reviews?.nodes ?? [])
                     .filter { CopilotReview.isCopilot($0.author?.login) }
@@ -465,6 +467,8 @@ enum GitHubClient {
                 let names = required.isEmpty ? Set(contexts.map(\.name)) : required
                 for name in names {
                     guard let found = looked[CheckRunKey(repo: partial.repo, sha: sha, name: name)] else { continue }
+                    if let visible = contexts.first(where: { $0.name == name })?.runID,
+                       let cached = found.runID, visible != cached { continue }
                     if found.runs == 0 {
                         if githubGreen { required.remove(name) }
                         continue
@@ -487,6 +491,10 @@ enum GitHubClient {
                     contexts, required: required.isEmpty ? Set(contexts.map(\.name)) : required, excluding: lanes
                 )
                 item.failingChecks = Set(failures.map(\.name))
+                item.checkIDs = Dictionary(uniqueKeysWithValues: failures.compactMap { check in
+                    check.runID.map { (check.name, $0) }
+                })
+                if !partial.contextsTruncated { item.requiredChecks = requiredByID[partial.id] }
                 let plan = ChecksSummary.rerunPlan(failures)
                 item.rerunTargets = plan.targets
                 item.checksRetried = plan.retried
@@ -577,6 +585,7 @@ enum GitHubClient {
         let githubCheckState: String?
         let contextsTruncated: Bool
         let headOid: String?
+        let baseOid: String?
         let headCommittedAt: Date?
         let copilotReviewedAt: Date?
         let contexts: [CheckContext]
@@ -603,6 +612,7 @@ enum GitHubClient {
                 relations: relations
             )
             item.baseRef = branch
+            item.baseOid = baseOid
             item.headRef = headRef
             item.isCrossRepository = isCrossRepository
             item.mergeStateStatus = mergeStateStatus
@@ -888,6 +898,7 @@ enum GitHubClient {
                 let text: String?
             }
             let id: Int
+            let node_id: String?
             let name: String
             let status: String
             let conclusion: String?
@@ -898,7 +909,7 @@ enum GitHubClient {
             let output: Output?
 
             var context: CheckContext {
-                CheckContext(name: name, status: status.uppercased(), conclusion: conclusion?.uppercased(), url: html_url)
+                CheckContext(name: name, status: status.uppercased(), conclusion: conclusion?.uppercased(), url: html_url, runID: node_id)
             }
 
             var rerunTarget: RerunTarget? {
@@ -922,13 +933,16 @@ enum GitHubClient {
     static func failureLogs(for pr: WorkItem) async -> [String: String] {
         guard let sha = pr.headOid, !sha.isEmpty else { return [:] }
         // Bound downloads per launch. The prompt still lists every failing check.
-        let names = (pr.failingChecks ?? []).sorted().prefix(4)
+        let names = pr.checksToInvestigate.sorted().prefix(4)
         return await withTaskGroup(of: (String, String).self) { group in
             for name in names {
                 group.addTask {
                     do {
                         let run = try await matchingRuns(repo: pr.repo, sha: sha, name: name).first
                         guard let run else { return (name, "No matching check run found.") }
+                        if let expected = pr.checkIDs?[name], run.node_id != expected {
+                            return (name, "Check run changed. Verify the latest result before acting.")
+                        }
                         let detail = await failureDetail(run) { job in
                             try await API.jobLogTail(repo: pr.repo, job: job)
                         }
@@ -1301,6 +1315,7 @@ enum GitHubClient {
                         let committedDate: Date?
                         struct Status: Decodable {
                             struct Entry: Decodable {
+                                let id: String?
                                 let context: String?
                                 let state: String?
                                 let targetUrl: String?
@@ -1311,6 +1326,7 @@ enum GitHubClient {
                             struct Contexts: Decodable {
                                 let totalCount: Int?
                                 struct Node: Decodable {
+                                    let id: String?
                                     let name: String?
                                     let context: String?
                                     let status: String?
@@ -1342,6 +1358,7 @@ enum GitHubClient {
             let mergeable: String?
             let mergeStateStatus: String?
             let headRefOid: String?
+            let baseRefOid: String?
             let headRefName: String?
             let isCrossRepository: Bool?
             @Reported var mergeQueueEntry: QueueEntry?
