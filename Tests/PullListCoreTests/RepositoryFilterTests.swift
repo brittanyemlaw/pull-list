@@ -36,6 +36,20 @@ import Testing
     #expect(state.boardRows().count == 7)
 }
 
+@MainActor @Test func staleWebFormsCanDeselectLabelsAfterACaseChange() {
+    var issue = item(1, "Map", .none, .none, issue: true)
+    issue.issueLabels = ["bug"]
+    let state = AppState(previewItems: [issue])
+    #expect(state.setLabel("bug", selected: true, in: nil))
+
+    var other = item(2, "Trail", .none, .none, issue: true, repo: "a/routes")
+    other.issueLabels = ["Bug"]
+    state.pullRequests = [issue, other]
+    #expect(state.labelChoices(in: nil) == ["Bug"])
+    #expect(state.filterFromWeb(["label": "bug", "selected": "0"]))
+    #expect(state.labelFilter(in: nil).names.isEmpty)
+}
+
 @MainActor @Test func labelEditsPersistWithoutReplacingOtherTabSelections() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))

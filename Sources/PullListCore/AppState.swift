@@ -429,7 +429,7 @@ public final class AppState {
 
     @discardableResult
     func setLabel(_ name: String, selected: Bool, in id: UUID?) -> Bool {
-        guard labelChoices(in: id).contains(name) else { return false }
+        guard labelChoices(in: id).contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else { return false }
         return updateLabels(in: id) { filter in
             filter.names = filter.names.filter { $0.caseInsensitiveCompare(name) != .orderedSame }
             if selected { filter.names.insert(name) }
