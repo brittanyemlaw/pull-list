@@ -430,6 +430,13 @@ extension ContentView {
                     }
                     .padding(8)
                 }
+                if let error = state.emojiSuggestions.error {
+                    HStack {
+                        Text(state.redacted ? "Emoji suggestions failed" : "Emoji: \(error)")
+                        Button("Retry Emoji") { state.updateEmoji(state.emojiBoard, retry: true) }
+                    }
+                    .padding(8)
+                }
                 List {
                     ForEach(rows) { row in
                         let indent = CGFloat(row.depth) * indentWidth
@@ -997,16 +1004,26 @@ struct WorkItemRow: View {
     }
 
     private var emojiButton: some View {
-        Button {
+        let suggestion = annotation.emoji.isEmpty ? state.emojiSuggestions.suggestion(for: pr) : nil
+        let glyph = suggestion ?? annotation.emoji
+        return Button {
             showingPicker = true
         } label: {
-            Text(annotation.emoji.isEmpty ? "＋" : annotation.emoji)
-                .font(.system(size: annotation.emoji.isEmpty ? 16 : 26))
-                .foregroundStyle(annotation.emoji.isEmpty ? .tertiary : .primary)
+            Text(glyph.isEmpty ? "＋" : glyph)
+                .font(.system(size: glyph.isEmpty ? 16 : 26))
+                .foregroundStyle(glyph.isEmpty ? .tertiary : .primary)
+                .opacity(suggestion == nil ? 1 : 0.6)
                 .frame(width: 36, height: 36)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(glyph.isEmpty ? "Choose emoji" : suggestion == nil ? "Saved emoji: \(glyph)" : "Suggested emoji: \(glyph)")
         .popover(isPresented: $showingPicker, arrowEdge: .bottom) {
+            if let suggestion {
+                Button("Accept suggested \(suggestion)") {
+                    if state.acceptEmoji(suggestion, for: pr) { showingPicker = false }
+                }
+                .padding(.top, 12)
+            }
             EmojiPicker(
                 recents: state.recentEmoji,
                 current: annotation.emoji,

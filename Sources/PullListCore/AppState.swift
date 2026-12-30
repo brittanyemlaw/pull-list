@@ -2338,7 +2338,8 @@ public final class AppState {
         let current = step(for: pr)
         return WebRow(
             key: pr.key, repo: pr.repo, number: pr.number, title: pr.title, url: pr.url,
-            emoji: note.emoji, isIssue: pr.isIssue, priority: note.priority.rawValue,
+            emoji: note.emoji, suggestedEmoji: note.emoji.isEmpty ? emojiSuggestions.suggestion(for: pr) : nil,
+            isIssue: pr.isIssue, priority: note.priority.rawValue,
             pill: pill(for: pr), needsYou: current?.engage == true, focused: focus.key == pr.key,
             lanes: pr.isIssue ? [] : visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } },
             mergeOffer: merging.contains(pr.id) ? nil : pr.mergeOffer,

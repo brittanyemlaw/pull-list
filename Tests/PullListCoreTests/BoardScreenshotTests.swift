@@ -367,6 +367,14 @@ struct MacInterfaceTests {
     }
 
     for (board, name) in [(state, ""), (agents, "agents-")] {
+        let scope = try #require(RepositoryScope(rawValue: "*"))
+        board.emojiSuggestions.update(EmojiBoard(state: board, scope: scope, defaults: defaults)) { request in
+            let glyphs = ["🗺️", "📦", "📥", "🥾", "📏", "⌨️"]
+            let choices = Dictionary(uniqueKeysWithValues: zip(request.titles.keys.sorted(), glyphs))
+            return String(decoding: try JSONEncoder().encode(choices), as: UTF8.self)
+        }
+        await board.emojiSuggestions.task?.value
+        try #require(board.emojiSuggestions.error == nil)
         for scheme in [BoardColorScheme.interactionBased, .classic] {
             board.boardColorScheme = scheme
             let prefix = (scheme == .interactionBased ? "interaction-based-" : "") + name

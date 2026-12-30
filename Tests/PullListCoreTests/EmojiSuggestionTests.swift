@@ -4,6 +4,57 @@ import Testing
 
 @MainActor
 struct EmojiSuggestionTests {
+    @Test func acceptanceOnMacAndWebUsesSavedEmojiOnly() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let mac = item(1, "Send", .none, .none)
+        let web = item(2, "Read", .none, .none)
+        var other = item(3, "Related", .none, .none)
+        other.isCrossRepository = false
+        other.headRef = "related"
+        let state = AppState(previewItems: [mac, web, other], previewDefaults: defaults)
+        #expect(state.emojiBoard == nil)
+        defaults.set(true, forKey: EmojiBoard.enabledKey)
+        let scope = try #require(RepositoryScope(rawValue: "sample"))
+        state.codespaces.save([CodespacePool(id: UUID(), enabled: true, scope: scope, source: .repository("sample/dev"),
+                                            tests: true, agents: true, reservation: .automatic)])
+        state.workflow.groupsEmojiTests = true
+        state.emojiSuggestions.update(state.emojiBoard) { _ in
+            #"{"sample/atlas#1":"📬","sample/atlas#2":"📖","sample/atlas#3":"🧩"}"#
+        }
+        await state.emojiSuggestions.task?.value
+        #expect(state.recentEmoji.isEmpty)
+        #expect(state.annotation(for: mac).emoji.isEmpty)
+        let page = try #require(state.webItem(key: web.key))
+        let actions = WebPages.actions(page)
+        #expect(actions.contains("acceptEmoji:📖"))
+        for html in [actions, WebPages.detail(page), WebPages.list(state.webRows(), repositories: state.boardRepositories)] {
+            #expect(html.contains("Suggested emoji: 📖"))
+        }
+        func accept(_ emoji: String) -> String? {
+            state.runFromWeb(key: web.key, command: "acceptEmoji:\(emoji)", fields: [:])
+        }
+        #expect(accept("🐳") == nil)
+        defaults.set(false, forKey: EmojiBoard.enabledKey)
+        #expect(accept("📖") == nil)
+        defaults.set(true, forKey: EmojiBoard.enabledKey)
+        #expect(accept("📖") != nil)
+        #expect(accept("📖") == nil)
+        #expect(state.annotation(for: web).emoji == "📖")
+        #expect(WebPages.emojiGlyph(state.webRow(web)).contains("Saved emoji: 📖"))
+        state.emojiSuggestions.update(state.emojiBoard) { _ in Issue.record("Unexpected request"); return "{}" }
+        await state.emojiSuggestions.task?.value
+        #expect(state.acceptEmoji("📬", for: mac))
+        #expect(state.recentEmoji == ["📬", "📖"])
+        state.update(mac) { $0.emoji = "🧩" }
+        #expect(state.testStack(for: mac).map(\.key) == [mac.key])
+        state.update(other) { $0.emoji = "🧩" }
+        #expect(state.testStack(for: mac).map(\.key) == [mac.key, other.key])
+        #expect(!state.acceptEmoji("📬", for: mac))
+        #expect(state.annotation(for: mac).emoji == "🧩")
+    }
+
     @Test func scopedBatchAndIncrementalChanges() async throws {
         let issue = item(1, "Send data", .none, .none, issue: true)
         let pull = item(2, "Update map", .none, .none, repo: "sample/web")
