@@ -283,7 +283,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
             return view.subviews.flatMap { menus(in: $0) }
         }
 
-        @MainActor func choose(_ title: String) throws {
+        let choose: @MainActor @Sendable (String) throws -> Void = { title in
             let selection = MenuSelection(title)
             NotificationCenter.default.addObserver(selection, selector: #selector(MenuSelection.opened(_:)),
                                                    name: NSMenu.didBeginTrackingNotification, object: nil)
