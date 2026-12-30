@@ -20,6 +20,10 @@ import Testing
     defaults.set("Read the linked issue", forKey: AgentPrompt.planKey)
     defaults.set("codespace", forKey: AgentDispatch.environmentKey(.plan))
     defaults.set("fast", forKey: AgentDispatch.modelKey(.plan))
+    defaults.set(true, forKey: EmojiBoard.enabledKey)
+    defaults.set("team/tools", forKey: EmojiBoard.scopeKey)
+    defaults.set("codespace", forKey: AgentDispatch.environmentKey(.emoji))
+    defaults.set("Use animals", forKey: AgentPrompt.key(.emoji))
     defaults.set("team", forKey: FocusRequest.scopeKey)
     defaults.set(true, forKey: FocusRequest.enabledKey)
     defaults.set("codespace", forKey: AgentDispatch.environmentKey(.focus))
@@ -80,7 +84,17 @@ import Testing
     let data = try SettingsFile(defaults: defaults, workflow: .init(), pools: [], lanes: []).encoded()
     var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     let agents = try #require(json["agents"] as? [[String: Any]])
-    let old = agents.filter { $0["kind"] as? String != "focus" }
+    json["emojiScope"] = nil
+    json["suggestEmoji"] = nil
+    let beforeEmoji = agents.filter { $0["kind"] as? String != "emoji" }
+    json["agents"] = beforeEmoji
+    defaults.set(true, forKey: EmojiBoard.enabledKey)
+    defaults.set("codespace", forKey: AgentDispatch.environmentKey(.emoji))
+    let previous = try SettingsFile.read(JSONSerialization.data(withJSONObject: json))
+    _ = try previous.restore(defaults: defaults, codespaces: CodespacePools(defaults: defaults), lanesURL: url)
+    #expect(!defaults.bool(forKey: EmojiBoard.enabledKey))
+    #expect(AgentDispatch.environment(for: .emoji, defaults: defaults) == .cli)
+    let old = beforeEmoji.filter { $0["kind"] as? String != "focus" }
     json["agents"] = old
     json["focusScope"] = nil
     json["focusEnabled"] = nil

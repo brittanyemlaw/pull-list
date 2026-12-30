@@ -11,7 +11,8 @@ struct CodespaceSnapshot: Sendable {
 @Observable
 public final class AppState {
     let focus = Focus()
-    private var focusSettingsRevision = 0
+    let emojiSuggestions = EmojiSuggestions()
+    private var boardSettingsRevision = 0
     var pullRequests: [WorkItem] = [] {
         didSet { rememberRepositories() }
     }
@@ -200,7 +201,7 @@ public final class AppState {
             chats[key]?.base = nil
             chats[key]?.messages.append(.init(role: .error, text: CLIRunner.interrupted, date: Date()))
         }
-        observeFocus()
+        observeBoardAgents()
     }
 
     public func install(_ plugins: [any PullListPlugin]) {
@@ -261,7 +262,7 @@ public final class AppState {
         var updated = recentEmoji.filter { $0 != emoji }
         updated.insert(emoji, at: 0)
         recentEmoji = Array(updated.prefix(20))
-        UserDefaults.standard.set(recentEmoji, forKey: "recentEmoji")
+        boardDefaults?.set(recentEmoji, forKey: "recentEmoji")
     }
 
     private func rememberRepositories() {
@@ -601,6 +602,7 @@ public final class AppState {
 
     func signOut() {
         focus.reset()
+        emojiSuggestions.reset()
         Auth.signOut()
         signedIn = false
         pullRequests = []
@@ -2263,27 +2265,57 @@ public final class AppState {
         return request.items.isEmpty ? nil : request
     }
 
-    func focusSettingsChanged() {
-        focusSettingsRevision &+= 1
+    var emojiBoard: EmojiBoard? {
+        guard signedIn, hasSyncedThisLaunch || isPreview, let defaults = boardDefaults,
+              defaults.bool(forKey: EmojiBoard.enabledKey),
+              let scope = RepositoryScope(rawValue: defaults.string(forKey: EmojiBoard.scopeKey) ?? "*") else { return nil }
+        return EmojiBoard(state: self, scope: scope, defaults: defaults)
     }
 
-    private func observeFocus() {
-        let request = withObservationTracking {
-            _ = focusSettingsRevision
-            return focusRequest
+    func boardSettingsChanged() {
+        boardSettingsRevision &+= 1
+    }
+
+    private func observeBoardAgents() {
+        let (request, board) = withObservationTracking {
+            _ = boardSettingsRevision
+            return (focusRequest, emojiBoard)
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observeFocus() }
+            Task { @MainActor in self?.observeBoardAgents() }
         }
         updateFocus(request)
+        updateEmoji(board)
     }
 
     func updateFocus(_ request: FocusRequest?, retry: Bool = false) {
         focus.update(request, retry: retry) { [weak self] request in
             guard let self, self.focusRequest == request else { throw CancellationError() }
-            let answer = try await self.runFocus(request)
+            let answer = try await self.runBoardAgent(prompt: request.prompt(), model: request.model, pool: request.pool,
+                                                      reserve: { self.focus.codespace = $0 },
+                                                      isCurrent: { self.focusRequest == request })
             guard self.focusRequest == request else { throw CancellationError() }
             return answer
         }
+    }
+
+    func updateEmoji(_ board: EmojiBoard?, retry: Bool = false) {
+        emojiSuggestions.update(board, retry: retry) { [weak self] request in
+            guard let self, let board, self.emojiBoard == board else { throw CancellationError() }
+            let answer = try await self.runBoardAgent(prompt: request.prompt(), model: board.config.model, pool: board.config.pool,
+                                                      reserve: { self.emojiSuggestions.codespace = $0 },
+                                                      isCurrent: { self.emojiBoard == board })
+            guard self.emojiBoard == board else { throw CancellationError() }
+            return answer
+        }
+    }
+
+    func acceptEmoji(_ emoji: String, for pr: WorkItem) -> Bool {
+        guard signedIn, let current = pullRequests.first(where: { $0.key == pr.key }),
+              emojiSuggestions.suggestion(for: current) == emoji, annotation(for: current).emoji.isEmpty,
+              emojiSuggestions.isCurrent(emojiBoard) else { return false }
+        update(current) { $0.emoji = emoji }
+        rememberEmoji(emoji)
+        return true
     }
 
     func webRows(in id: UUID? = nil) -> [BoardEntry<WebRow>] {

@@ -2696,7 +2696,7 @@ struct AgentSettings: View {
 
 struct AgentSettingsDetail: View {
     let kind: AgentKind
-    @AppStorage(FocusRequest.scopeKey) private var scope = "*"
+    @AppStorage private var scope: String
     @State private var draftScope = ""
     @AppStorage private var environment: String
     @AppStorage private var model: String
@@ -2704,12 +2704,13 @@ struct AgentSettingsDetail: View {
 
     init(kind: AgentKind) {
         self.kind = kind
+        _scope = AppStorage(wrappedValue: "*", kind == .emoji ? EmojiBoard.scopeKey : FocusRequest.scopeKey)
         _environment = AppStorage(wrappedValue: AgentDispatch.environment(for: kind).rawValue, AgentDispatch.environmentKey(kind))
         _model = AppStorage(wrappedValue: "", AgentDispatch.modelKey(kind))
     }
 
     private var places: [AgentEnvironment] {
-        guard kind == .focus else { return AgentEnvironment.allCases }
+        guard kind.isBoardAgent else { return AgentEnvironment.allCases }
         guard let target = RepositoryScope(rawValue: scope),
               FocusRequest.pool(for: target, in: AppState.shared.codespaces.pools) != nil else { return [.cli] }
         return kind.environments
@@ -2722,7 +2723,7 @@ struct AgentSettingsDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if kind == .focus {
+            if kind.isBoardAgent {
                 HStack {
                     TextField("Applies to", text: $draftScope, prompt: Text("owner/repo, owner, or *"))
                         .onChange(of: scope, initial: true) { draftScope = scope }
@@ -2738,7 +2739,7 @@ struct AgentSettingsDetail: View {
                         .font(.callout)
                 }
             }
-            Picker("Runs on", selection: kind == .focus ? Binding(get: { chosen.rawValue }, set: { environment = $0 }) : $environment) {
+            Picker("Runs on", selection: kind.isBoardAgent ? Binding(get: { chosen.rawValue }, set: { environment = $0 }) : $environment) {
                 ForEach(places) { place in
                     Text(place.label).tag(place.rawValue)
                         .selectionDisabled(kind.unsupported(in: place) != nil)
@@ -2796,6 +2797,7 @@ struct AgentSettingsDetail: View {
     static func promptHelp(_ kind: AgentKind) -> String {
         switch kind {
         case .focus: return "Pull List adds the board summary and asks for one item or no pick."
+        case .emoji: return "Pull List adds item keys, titles and emoji in use, and asks for a JSON object of suggestions."
         case .autofix: return "Sent to the agent when you start autofix on a pull request. {url}, {repo}, {number}, {head} and {base} are filled in."
         case .fixhelp: return "Used instead of autofix once a pr is ready for review. The first round only proposes: Pull List tells it not to commit, push, post, resolve or edit anything, and to report every change as a proposal. Next Round makes only what you accepted. {url}, {repo}, {number}, {head} and {base} are filled in."
         case .plan: return "Sent to the agent for each planning round. {url}, {repo}, {number} and {base} are filled in, {lastRound} gets the previous round's JSON (or \"first round\") and {humanInput} gets your comments (or \"none\"). Either is added at the end if missing. Pull List always adds the reply format (the plan JSON's fields, status meanings and question rules), so the prompt doesn't need to describe it."
