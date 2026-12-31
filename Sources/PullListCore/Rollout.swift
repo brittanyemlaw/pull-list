@@ -295,7 +295,7 @@ extension Dictionary where Key == String, Value == Annotation {
         for issue in items where issue.isIssue {
             for pull in issue.issuePulls ?? [] {
                 let key = pullKey(pull.key)
-                self[key, default: Annotation()].rollouts[account, default: RolloutNote()].link(issue.key, via: pull.source)
+                self[key, default: Annotation(order: Int.max / 2)].rollouts[account, default: RolloutNote()].link(issue.key, via: pull.source)
             }
         }
         for pr in items where !pr.isIssue {

@@ -116,6 +116,6 @@ extension WebPages {
             }
             if pull.direct { rows += form(.removePull, "Remove PR", key: pull.id) }
         }
-        return "<h3>Pull requests</h3>\(add)\(rows)\(mentions)"
+        return "<div class=\"rollout-pulls\"><h3>Pull requests</h3>\(add)\(rows)\(mentions)</div>"
     }
 }
