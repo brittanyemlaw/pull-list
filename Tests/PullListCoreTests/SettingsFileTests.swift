@@ -80,18 +80,20 @@ import Testing
     let data = try SettingsFile(defaults: defaults, workflow: .init(), pools: [], lanes: []).encoded()
     var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     let agents = try #require(json["agents"] as? [[String: Any]])
-    let old = agents.filter { $0["kind"] as? String != "focus" }
+    let old = agents.filter { $0["kind"] as? String != "focus" && $0["kind"] as? String != "watch" }
     json["agents"] = old
     json["focusScope"] = nil
     json["focusEnabled"] = nil
     defaults.set("codespace", forKey: AgentDispatch.environmentKey(.focus))
     defaults.set("team", forKey: FocusRequest.scopeKey)
+    defaults.set("codespace", forKey: AgentDispatch.environmentKey(.watch))
     defaults.set(true, forKey: FocusRequest.enabledKey)
     let settings = try SettingsFile.read(JSONSerialization.data(withJSONObject: json))
     _ = try settings.restore(defaults: defaults, codespaces: CodespacePools(defaults: defaults), lanesURL: url)
     #expect(!defaults.bool(forKey: FocusRequest.enabledKey))
     #expect(defaults.string(forKey: FocusRequest.scopeKey) == "*")
     #expect(AgentDispatch.environment(for: .focus, defaults: defaults) == .cli)
+    #expect(AgentDispatch.environment(for: .watch, defaults: defaults) == .cli)
     json["agents"] = Array(old.dropLast())
     #expect(throws: SettingsFile.Failure.self) { try SettingsFile.read(JSONSerialization.data(withJSONObject: json)) }
 }
