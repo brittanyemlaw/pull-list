@@ -166,39 +166,45 @@ struct ContentView: View {
             if let error = state.errorMessage { errorBanner(state.redacted ? "sync failed" : error) }
             if state.rolloutAccount == nil {
                 ContentUnavailableView("Waiting for GitHub", systemImage: "arrow.clockwise")
-            } else if rows.isEmpty {
-                ContentUnavailableView("No issues batched", systemImage: "shippingbox",
-                                       description: Text("Choose Batch for Rollout on an issue on the board."))
             } else {
-                List(rows) { row in
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(Redactor.text(row.id, state.redacted)).font(.caption).foregroundStyle(.secondary)
-                            if let url = row.url {
-                                Link(destination: url) {
-                                    Text(verbatim: Redactor.title(row.title.isEmpty ? "Open issue" : row.title, state.redacted))
-                                        .font(.headline)
-                                }
-                            }
-                            ForEach(row.flags.names, id: \.self) { name in
-                                HStack {
-                                    Text(verbatim: Redactor.text(name, state.redacted)).font(.body.monospaced())
-                                    if row.shared.contains(name) {
-                                        Text("Shared").font(.caption.bold()).foregroundStyle(.purple)
-                                    }
-                                }
-                            }
-                            if let status = row.flagStatus { Text(status).foregroundStyle(.secondary) }
-                            if !row.verified { Label("Couldn't verify issue", systemImage: "exclamationmark.triangle") }
-                        }
-                        Spacer()
-                        Button("Remove from Batch") { state.unbatch(row.id, account: row.account) }
-                            .accessibilityLabel("Remove \(Redactor.text(row.id, state.redacted)) from batch")
+                List {
+                    if let group = state.batchPulls.first {
+                        RolloutPullControls(state: state, group: group).id(group.account)
                     }
-                    .padding(.vertical, 6)
+                    ForEach(rows) { row in
+                        rolloutIssue(row)
+                    }
                 }
             }
         }
+    }
+
+    private func rolloutIssue(_ row: RolloutRow) -> some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(Redactor.text(row.id, state.redacted)).font(.caption).foregroundStyle(.secondary)
+                if let url = row.url {
+                    Link(destination: url) {
+                        Text(verbatim: Redactor.title(row.title.isEmpty ? "Open issue" : row.title, state.redacted))
+                            .font(.headline)
+                    }
+                }
+                ForEach(row.flags.names, id: \.self) { name in
+                    HStack {
+                        Text(verbatim: Redactor.text(name, state.redacted)).font(.body.monospaced())
+                        if row.shared.contains(name) {
+                            Text("Shared").font(.caption.bold()).foregroundStyle(.purple)
+                        }
+                    }
+                }
+                if let status = row.flagStatus { Text(status).foregroundStyle(.secondary) }
+                if !row.verified { Label("Couldn't verify issue", systemImage: "exclamationmark.triangle") }
+            }
+            Spacer()
+            Button("Remove from Batch") { state.unbatch(row.id, account: row.account) }
+                .accessibilityLabel("Remove \(Redactor.text(row.id, state.redacted)) from batch")
+        }
+        .padding(.vertical, 6)
     }
 }
 

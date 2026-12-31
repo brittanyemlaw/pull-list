@@ -460,6 +460,15 @@ struct MacInterfaceTests {
         let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/\(number + 100)", "featureFlags": flags]))
         batch.annotations.record([report], issue: "sample/atlas#\(number)", account: "preview")
     }
+    batch.annotations["sample/trails#20"] = Annotation()
+    batch.annotations["sample/trails#20"]?.rollouts["preview"] = RolloutNote(issue: "sample/atlas#40")
+    let group = try #require(batch.batchPulls.first)
+    batch.mergeLookup = { key in
+        VerifiedMerge(url: "https://github.com/" + key.replacingOccurrences(of: "#", with: "/pull/"), mergedAt: .now)
+    }
+    try #require(batch.changePull(.addPull, account: "preview", batch: group.batch,
+                                 value: "https://github.com/sample/maps/pull/16"))
+    await batch.mergeCheck?.task.value
     batch.pullRequests.removeLast()
     await batch.refreshBatch { _ in throw URLError(.timedOut) }?.value
     try await captureWebBoard(batch, in: directory, rollout: true)
@@ -782,7 +791,7 @@ struct MacInterfaceTests {
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
                                         appearance: NSAppearance.Name = .aqua) async throws {
     let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
-                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
+                             rollout: state.rolloutRows, pulls: state.batchPulls.first, showingRollout: rollout, boardTabs: state.boardTabs)
     try await withWebPage(html, appearance: appearance) { web, width in
         let rows = try await web.evaluateJavaScript("document.querySelectorAll('.\(rollout ? "rollout" : "board") > li').length")
         try #require(rows as? Int == (rollout ? 4 : state.pullRequests.count))
@@ -793,7 +802,11 @@ struct MacInterfaceTests {
         """)
         #expect(ordered as? Bool == true)
         if rollout {
-            let fits = try await web.evaluateJavaScript("document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2")
+            let fits = try await web.evaluateJavaScript("""
+            document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2 &&
+              !!document.querySelector('input[name=pullURL]') && document.querySelectorAll('input[name=pullFlags]').length === 4 &&
+              !!document.querySelector('input[value=confirmPull]') && !!document.querySelector('input[value=removePull]')
+            """)
             try #require(fits as? Bool == true)
         } else if let blocked = state.pullRequests.first(where: { state.annotation(for: $0).priority == .blocked }) {
             let opacity = try await web.evaluateJavaScript("""
@@ -889,10 +902,10 @@ struct MacInterfaceTests {
 }
 
 @MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false) async throws {
-    let expected = rollout ? 4 : state.pullRequests.count
+    let expected = rollout ? 5 : state.pullRequests.count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
-            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 565 : height)
+            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 960 : height)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = try #require(NSAppearance(named: appearance))
             let host = NSHostingView(rootView: ContentView(state: state, showingRollout: rollout).background(Color(nsColor: .windowBackgroundColor)))
