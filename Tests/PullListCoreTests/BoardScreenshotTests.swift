@@ -61,6 +61,11 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     #expect(html.contains("pane=test"))
 }
 
+@MainActor func controls<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+    if let control = view as? T { return [control] }
+    return view.subviews.flatMap { controls(type, in: $0) }
+}
+
 @MainActor private func table(in view: NSView) -> NSTableView? {
     if let table = view as? NSTableView { return table }
     for child in view.subviews {
@@ -237,6 +242,53 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
 
 @Suite(.serialized) @MainActor
 struct MacInterfaceTests {
+    @Test(arguments: [true, false])
+    func queueArrowChangesDisplayedOrderAndNextJob(moveUp: Bool) async throws {
+        _ = NSApplication.shared
+        let state = queuedStack()
+        let frame = NSRect(x: 0, y: 0, width: 640, height: 400)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        // Link style exposes the SwiftUI arrows as NSButtons we can press without moving the cursor.
+        let host = NSHostingView(rootView: QueueView(state: state).buttonStyle(.link))
+        window.contentView = host
+        window.setContentSize(frame.size)
+
+        func displayedOrder() throws -> [String] {
+            let lines = try visibleText(in: host)
+            return lines.compactMap { line in state.pullRequests.first { line.contains($0.title) }?.title }
+        }
+
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            if controls(NSButton.self, in: host).count == 6 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(displayedOrder() == ["First", "Second"])
+        let buttons = controls(NSButton.self, in: host).sorted {
+            $0.convert($0.bounds, to: nil).midX < $1.convert($1.bounds, to: nil).midX
+        }
+        try #require(buttons.count == 6)
+        let column = moveUp ? buttons[2..<4] : buttons[4..<6]
+        let arrows = column.sorted {
+            $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+        }
+        try #require(arrows.map(\.isEnabled) == [!moveUp, moveUp])
+        arrows[moveUp ? 1 : 0].performClick(nil)
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(20))
+            window.layoutIfNeeded()
+            if state.workQueue.waiting.first?.id == state.pullRequests[1].key { break }
+        }
+        #expect(try displayedOrder() == ["Second", "First"])
+
+        let routing = CodespaceRouting(list: [testBox], pools: state.codespaces.pools, kept: [:], busyTests: [], busyAgents: [])
+        var launched: [String] = []
+        state.dispatchQueuedTests(using: routing, eligible: { _ in true }) { members, _, _ in
+            launched.append(contentsOf: members.map(\.key))
+        }
+        #expect(launched == [state.pullRequests[1].key])
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ||
                    ProcessInfo.processInfo.environment["PULL_LIST_HOVER"] == "1"))
     func agentDiskTooltip() async {

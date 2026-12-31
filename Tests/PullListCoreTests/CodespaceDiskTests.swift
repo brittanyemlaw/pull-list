@@ -125,7 +125,7 @@ import Testing
     }
 }
 
-@MainActor private func queuedStack() -> AppState {
+@MainActor func queuedStack() -> AppState {
     let suite = UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
@@ -139,8 +139,8 @@ import Testing
     return state
 }
 
-private let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test", repository: "sample/atlas",
-                                         state: "Available", lastUsedAt: nil)
+let testBox = CLIRunner.Codespace(name: "test-box", displayName: "Test", repository: "sample/atlas",
+                                 state: "Available", lastUsedAt: nil)
 
 private let spareBox = CLIRunner.Codespace(name: "spare", displayName: "Spare", repository: testBox.repository,
                                           state: "Available", lastUsedAt: nil)
