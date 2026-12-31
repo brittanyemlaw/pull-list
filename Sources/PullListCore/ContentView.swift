@@ -238,7 +238,7 @@ private struct RolloutEditor: View {
         HStack {
             Text(verbatim: name).font(.body.monospaced())
             Spacer()
-            Text(progress.percentages[flag].map { "Last reported: \($0)%" } ?? "Not reported")
+            Text(verbatim: progress.percentages[flag].map { "Last reported: \($0)%" } ?? "Not reported")
                 .foregroundStyle(.secondary)
             TextField("0–100", text: $input)
                 .frame(width: 70)

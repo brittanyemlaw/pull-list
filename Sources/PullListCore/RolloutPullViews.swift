@@ -120,6 +120,6 @@ extension WebPages {
             }
             if pull.direct { rows += form(.removePull, "Remove PR", key: pull.id) }
         }
-        return "<section style=\"overflow-wrap:anywhere\"><h2>Pull requests</h2>\(add)\(rows)\(mentions)</section>"
+        return "<section class=\"rollout-pulls\"><h2>Pull requests</h2>\(add)\(rows)\(mentions)</section>"
     }
 }

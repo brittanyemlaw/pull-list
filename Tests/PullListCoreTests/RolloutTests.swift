@@ -241,7 +241,9 @@ struct RolloutTests {
         await state.refresh { throw URLError(.timedOut) }
         #expect(state.rolloutAccount == nil)
         await state.refresh { .init(account: "verified", items: [], details: [:], warnings: []) }
-        #expect(state.annotations[key]?.rollouts["verified"] == RolloutNote(issue: issue, fromBuild: true, flags: []))
+        let claimed = try #require(state.annotations[key]?.rollouts["verified"])
+        #expect(claimed.links == [issue: .build])
+        #expect(claimed.flags == [])
         #expect(state.annotations["team/api#2"]?.rollouts["verified"]?.flags == ["gate"])
         #expect(state.annotations[key]?.rollouts.count == 1)
     }
