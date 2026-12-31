@@ -93,11 +93,9 @@ struct BuildPull {
     let flags: [String]?
 
     init?(_ entry: [String: Any]) {
-        guard let url = entry["url"] as? String,
-              let match = url.wholeMatch(of: /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9][0-9]*)\/?/),
-              RepositoryScope(repository: String(match.1)) != nil else { return nil }
+        guard let url = entry["url"] as? String, let link = PullLink(url) else { return nil }
         self.url = url
-        key = "\(match.1)#\(match.2)"
+        key = link.key
         flags = AgentPrompt.flags(in: entry)
     }
 }

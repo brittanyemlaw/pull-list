@@ -21,6 +21,14 @@ Choose **Sign in with GitHub**, open GitHub in your browser, and enter the code 
 
 The board works without Copilot, Codespaces, the GitHub CLI, or local clones of the repositories you follow.
 
+## Reviews
+
+Open **Reviews** on the Mac or a paired browser to see other people's open PRs that GitHub asks you or your team to review. Direct requests and manual picks come first as **Requested**. Other team requests show **Ready for Review** unless they're drafts. Open the title to review and comment on GitHub.
+
+Use **Add PR by URL** or choose **Mark as Requested** from the row menu. The Mac saves these picks per GitHub account. Submitting a review doesn't clear a manual pick. **Remove Manual Mark** leaves any GitHub request in place. Closed and merged PRs drop out on refresh.
+
+Reviews refresh separately. Drafts, CI, conflicts, open findings and check lanes are informational. Auto never works from Reviews. An assigned PR can still appear on the board with its usual actions and filters.
+
 ## Read the board
 
 Use the filter beside Sort on the Mac or **Repos** on the web to choose which repositories you see. Click **+** beside the tabs to copy your current selection into a named tab. The Mac saves tabs and shares changes with paired browsers on reload or within two minutes. Each window or browser chooses its own tab.

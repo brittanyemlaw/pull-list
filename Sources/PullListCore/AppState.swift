@@ -11,6 +11,7 @@ struct CodespaceSnapshot: Sendable {
 @Observable
 public final class AppState {
     let focus = Focus()
+    let reviews: ReviewInbox
     private var focusSettingsRevision = 0
     var pullRequests: [WorkItem] = [] {
         didSet { rememberRepositories() }
@@ -94,6 +95,7 @@ public final class AppState {
             cancelBatchCheck()
             verifiedBatch.removeAll()
             rolloutAccount = nil
+            reviews.bind(nil)
             pendingBuildReports.removeAll()
             pendingAccount = "pending:\(UUID())"
             rolloutDefaults?.set(pendingAccount, forKey: "pendingRolloutAccount")
@@ -146,6 +148,7 @@ public final class AppState {
         rolloutDefaults = previewItems == nil ? .standard : nil
         let defaults = previewItems == nil ? UserDefaults.standard : previewDefaults
         boardDefaults = defaults
+        reviews = ReviewInbox(defaults: defaults)
         boardUnreadOnly = defaults?.bool(forKey: "boardUnreadOnly") ?? false
         boardHideRequested = defaults?.bool(forKey: "boardHideRequested") ?? false
         if let defaults { boardColorScheme = .load(from: defaults) }
@@ -162,6 +165,7 @@ public final class AppState {
 
         if let previewItems {
             rolloutAccount = "preview"
+            reviews.bind("preview")
             signedIn = true
             workflow = WorkflowPreferences()
             codespaces = CodespacePools(defaults: previewDefaults ?? .standard, loadSaved: false)
@@ -547,7 +551,14 @@ public final class AppState {
     }
 
     public func refresh() async {
+        guard signedIn, !isLoading else { return }
+        Task { await refreshReviews() }
         await refresh { try await GitHubClient.fetch(lanes: lanes, hiddenIssueTypes: workflow.hiddenTypeNames) }
+    }
+
+    func refreshReviews() async {
+        guard signedIn else { return }
+        await reviews.refresh(lanes: lanes)
     }
 
     func refresh(fetch: () async throws -> GitHubClient.Fetched) async {
@@ -579,6 +590,10 @@ public final class AppState {
             }
             let items = rolloutAccount == account ? retainingCI(on: fetched.items) : fetched.items
             rolloutAccount = account
+            if reviews.account != account {
+                reviews.bind(account)
+                if !isPreview { Task { await refreshReviews() } }
+            }
             if let warning = fetched.warnings.first {
                 errorMessage = "github hid some results: \(warning)"
             }
@@ -700,6 +715,7 @@ public final class AppState {
     }
 
     func perform(_ action: Step.Action, on pr: WorkItem, auto: Bool = false) {
+        guard pr.reviewAccount == nil else { return }
         switch action {
         case .rerunChecks: Task { await rerunChecks(pr) }
         case .autofix: startAgent(pr, auto: auto)
@@ -813,6 +829,7 @@ public final class AppState {
     }
 
     func approveWorkflows(_ pr: WorkItem) async {
+        guard pr.reviewAccount == nil else { return }
         guard let ids = pr.pendingWorkflowRuns, !ids.isEmpty, !rerunningChecks.contains(pr.id) else { return }
         rerunningChecks.insert(pr.id)
         defer { rerunningChecks.remove(pr.id) }
@@ -832,6 +849,7 @@ public final class AppState {
     var queuedReruns: [String: QueuedRerun] = [:]
 
     func rerunChecks(_ pr: WorkItem) async {
+        guard pr.reviewAccount == nil else { return }
         guard let current = pullRequests.first(where: { $0.id == pr.id }), current.headOid == pr.headOid,
               current.canRerunChecks, let targets = current.rerunTargets, targets == pr.rerunTargets,
               !rerunningChecks.contains(pr.id) else { return }
@@ -876,6 +894,7 @@ public final class AppState {
     }
 
     func requestCopilotReview(_ pr: WorkItem) async {
+        guard pr.reviewAccount == nil else { return }
         guard workflow.requestsCopilot, withPendingCopilot(pr).canRequestCopilot,
               !requestingCopilot.contains(pr.id) else { return }
         requestingCopilot.insert(pr.id)
@@ -925,11 +944,12 @@ public final class AppState {
     }
 
     func canRunAgent(_ pr: WorkItem) -> Bool {
-        guard !isAgentDisabled(pr) else { return false }
+        guard pr.reviewAccount == nil, !isAgentDisabled(pr) else { return false }
         return pr.baseRef != nil && (pr.isIssue || pr.originHead != nil)
     }
 
     func startAgent(_ pr: WorkItem, auto: Bool = false) {
+        guard pr.reviewAccount == nil else { return }
         if auto, !pr.isIssue {
             autoAutofixRuns[pr.key, default: 0] += 1
             UserDefaults.standard.set(autoAutofixRuns, forKey: "autoAutofixRuns")
@@ -1344,6 +1364,7 @@ public final class AppState {
     }
 
     func sendChat(_ pr: WorkItem, _ text: String) {
+        guard pr.reviewAccount == nil else { return }
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty, chats[pr.key]?.isRunning != true else { return }
         let key = pr.key
@@ -2398,7 +2419,10 @@ public final class AppState {
         decoder.dateDecodingStrategy = .iso8601
         guard let snapshot = try? decoder.decode(Snapshot.self, from: data) else { return }
         pullRequests = snapshot.pullRequests
-        if signedIn { rolloutAccount = snapshot.account }
+        if signedIn {
+            rolloutAccount = snapshot.account
+            reviews.bind(snapshot.account)
+        }
         lastRefreshed = snapshot.fetchedAt
     }
 

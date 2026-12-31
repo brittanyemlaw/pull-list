@@ -196,7 +196,7 @@ extension AppState {
     }
 
     func canTest(_ pr: WorkItem) -> Bool {
-        pr.originHead != nil && testPool(for: pr.repo) != nil && CLIRunner.isAvailable
+        pr.reviewAccount == nil && pr.originHead != nil && testPool(for: pr.repo) != nil && CLIRunner.isAvailable
     }
 
     var codespaceRouting: CodespaceRouting {
