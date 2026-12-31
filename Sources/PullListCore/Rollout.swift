@@ -7,46 +7,132 @@ struct RolloutNote: Codable, Equatable, Sendable {
     var flags: [String]?
 }
 
-struct RolloutRow: Identifiable, Sendable {
+struct AnnotationStore: Codable {
+    var annotations: [String: Annotation]
+    var batches: [String: [RolloutBatch]]
+
+    static func decode(_ data: Data) throws -> Self {
+        let decoder = JSONDecoder()
+        if (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["batches"] != nil {
+            return try decoder.decode(Self.self, from: data)
+        }
+        return Self(annotations: try decoder.decode([String: Annotation].self, from: data), batches: [:])
+    }
+}
+
+struct RolloutBatch: Codable, Identifiable, Sendable {
+    struct Member: Codable, Sendable {
+        var id = UUID()
+        var title: String
+    }
+
+    var id = UUID()
+    var name: String
+    var members: [String: Member] = [:]
+    var closed = false
+}
+
+struct BatchEditor: Identifiable {
+    let id = UUID()
+    let revision: UUID
+    var issue: WorkItem?
+    var rename: UUID?
+    var name = ""
+}
+
+struct RolloutLink: Identifiable, Sendable {
     let id: String
-    let account: String
-    let title: String
-    let flags: RolloutFlags
-    let shared: Set<String>
-    let verified: Bool
+    var pull = false
 
     var url: URL? {
         guard let parts = id.wholeMatch(of: /([\w.-]+\/[\w.-]+)#([1-9][0-9]*)/),
               RepositoryScope(repository: String(parts.1)) != nil else { return nil }
-        return URL(string: "https://github.com/\(parts.1)/issues/\(parts.2)")
-    }
-
-    var flagStatus: String? {
-        if flags.incomplete { return flags.names.isEmpty ? "Flags not reported" : "Some PRs haven't reported flags" }
-        return flags.names.isEmpty ? "No flags needed" : nil
+        return URL(string: "https://github.com/\(parts.1)/\(pull ? "pull" : "issues")/\(parts.2)")
     }
 }
 
-extension AppState {
-    func isBatched(_ pr: WorkItem) -> Bool {
-        guard let account = rolloutAccount else { return false }
-        return annotations[pr.key]?.rollouts[account]?.batchTitle != nil
+struct RolloutRow: Identifiable, Sendable {
+    let id: String
+    let title: String
+    let verified: Bool
+    let reports: [Report]
+
+    struct Report: Identifiable, Sendable {
+        let id: String
+        let issue: String
+        let flags: [String]?
     }
 
-    var rolloutRows: [RolloutRow]? {
+    var exceptions: [Report] { reports.filter { $0.flags?.isEmpty != false } }
+}
+
+struct RolloutSection: Identifiable, Sendable {
+    let id: UUID
+    let name: String
+    let rows: [RolloutRow]
+    var flags: [Flag]
+
+    struct Flag: Identifiable, Sendable {
+        let id: String
+        let reports: [RolloutRow.Report]
+        var shared: [String] = []
+    }
+}
+
+struct RolloutSnapshot: Sendable {
+    let revision: UUID
+    let sections: [RolloutSection]
+}
+
+extension AppState {
+    var activeBatches: [RolloutBatch] {
+        guard let account = rolloutAccount else { return [] }
+        return batches[account]?.filter { !$0.closed } ?? []
+    }
+
+    func membership(_ key: String) -> (batch: UUID, key: String, member: RolloutBatch.Member)? {
+        for batch in activeBatches {
+            if let member = batch.members[key] { return (batch.id, key, member) }
+            if let entry = batch.members.first(where: { $0.key.lowercased() == key.lowercased() }) {
+                return (batch.id, entry.key, entry.value)
+            }
+        }
+        return nil
+    }
+
+    func isBatched(_ pr: WorkItem) -> Bool {
+        pr.isIssue && membership(pr.key) != nil
+    }
+
+    var rollout: RolloutSnapshot? {
         guard signedIn, workflow.rolloutBatching, let account = rolloutAccount else { return nil }
-        let notes = annotations.compactMapValues { $0.rollouts[account] }
-        let reports = Dictionary(grouping: notes.values) { $0.issue?.lowercased() }
-        let batch = notes.compactMap { key, note -> (key: String, title: String, flags: RolloutFlags)? in
-            guard let title = note.batchTitle else { return nil }
-            return (key, title, RolloutFlags(reports[key.lowercased()] ?? []))
+        let reports = Dictionary(grouping: annotations.compactMap { key, annotation -> RolloutRow.Report? in
+            guard let note = annotation.rollouts[account], let issue = note.issue else { return nil }
+            return .init(id: key, issue: issue, flags: note.flags)
+        }, by: { $0.issue.lowercased() })
+        var sections = activeBatches.map { batch in
+            let rows = batch.members.sorted { $0.key < $1.key }.map { key, member in
+                RolloutRow(id: key, title: member.title, verified: verifiedBatch.contains(key),
+                           reports: (reports[key.lowercased()] ?? []).sorted { $0.id < $1.id })
+            }
+            var grouped: [String: [RolloutRow.Report]] = [:]
+            for report in rows.flatMap(\.reports) {
+                for flag in Set(report.flags ?? []) { grouped[flag, default: []].append(report) }
+            }
+            let flags = grouped.sorted { $0.key < $1.key }.map { RolloutSection.Flag(id: $0.key, reports: $0.value) }
+            return RolloutSection(id: batch.id, name: batch.name, rows: rows, flags: flags)
         }
-        let counts = Dictionary(grouping: batch.flatMap(\.flags.names), by: { $0 })
-        let shared = Set(counts.filter { $0.value.count > 1 }.keys)
-        return batch.sorted { $0.key < $1.key }.map { item in
-            RolloutRow(id: item.key, account: account, title: item.title, flags: item.flags,
-                       shared: shared, verified: verifiedBatch.contains(item.key))
+        let owners = Dictionary(grouping: sections.flatMap { section in
+            section.flags.map { (flag: $0.id, batch: section.id, name: section.name) }
+        }, by: \.flag)
+        for i in sections.indices {
+            let id = sections[i].id
+            for j in sections[i].flags.indices {
+                let flag = sections[i].flags[j].id
+                sections[i].flags[j].shared = owners[flag, default: []].filter { $0.batch != id }.map(\.name)
+            }
         }
+        return RolloutSnapshot(revision: batchRevision, sections: sections)
     }
 }
 
@@ -74,16 +160,6 @@ extension GitHubClient {
             throw GitHubError(message: "missing issue details for \(key)")
         }
         return .open(title)
-    }
-}
-
-struct RolloutFlags: Equatable, Sendable {
-    let names: [String]
-    let incomplete: Bool
-
-    init(_ reports: [RolloutNote]) {
-        names = Set(reports.flatMap { $0.flags ?? [] }).sorted()
-        incomplete = reports.isEmpty || reports.contains { $0.flags == nil }
     }
 }
 

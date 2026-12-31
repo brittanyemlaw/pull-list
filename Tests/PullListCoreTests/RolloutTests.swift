@@ -38,10 +38,12 @@ struct RolloutTests {
         let data = try JSONEncoder().encode(state.annotations)
         state.annotations = try JSONDecoder().decode([String: Annotation].self, from: data)
         #expect(state.annotations["team/app#4"]?.rollouts["preview"]?.issue == "team/app#3")
-        func flags() -> RolloutFlags {
-            RolloutFlags(state.annotations.values.compactMap { $0.rollouts["preview"] }.filter { $0.issue == issue })
+        state.workflow.rolloutBatching = true
+        state.createBatch("Release", adding: item(1))
+        func flags() -> [String]? {
+            state.rollout?.sections.first?.flags.map(\.id)
         }
-        #expect(flags().names == ["Gate", "gate"])
+        #expect(flags() == ["Gate", "gate"])
         let key = "team/app#2"
         var fix = run(.fixhelp)
         fix.phase = .running
@@ -52,12 +54,12 @@ struct RolloutTests {
         for reply in [#"{"issues":[]}"#, #"{"issues":[],"featureFlags":[1]}"#, #"{"featureFlags":[]}"#] {
             state.agentRuns[key] = fix
             await state.finish(key: key, run: fix, content: reply)
-            #expect(flags().names == ["gate", "renamed"])
+            #expect(flags() == ["gate", "renamed"])
         }
         state.agentRuns[key] = fix
         await state.finish(key: key, run: fix, content: #"{"issues":[],"featureFlags":[]}"#)
-        #expect(flags().names == ["gate"])
-        #expect(!flags().incomplete)
+        #expect(flags() == ["gate"])
+        #expect(state.rollout?.sections.first?.rows.first?.exceptions.first?.flags == [])
         #expect(try JSONDecoder().decode(Annotation.self, from: Data("{}".utf8)).rollouts.isEmpty)
     }
 
@@ -347,64 +349,214 @@ struct RolloutTests {
         first.hasMergedPullRequest = true
         let state = AppState(previewItems: [first, item(3)])
         state.workflow.rolloutBatching = true
-        #expect(state.rolloutRows?.isEmpty == true)
+        #expect(state.rollout?.sections.isEmpty == true)
         #expect(state.pill(for: first)?.perform == .batchForRollout)
-        #expect(state.performFromWeb(key: issue, action: "batchForRollout"))
+        state.perform(.batchForRollout, on: first)
+        #expect(state.batchEditor?.issue?.key == issue)
+        #expect(!state.isBatched(first))
+        let one = try #require(state.createBatch(" One "))
+        #expect(!state.performFromWeb(key: issue, action: "batchForRollout"))
+        let fields = ["revision": state.batchRevision.uuidString, "batch": one.uuidString]
+        #expect(state.runFromWeb(key: issue, command: "batchForRollout", fields: fields) == "/#\(WebPages.anchor(issue))")
         state.perform(.batchForRollout, on: item(3))
+        #expect(state.membership(item(3).key)?.batch == one)
         state.annotations.record(AgentPrompt.buildPulls(report), issue: "Team/App#1", account: "preview")
         let other = #"{"pullRequests":[{"url":"https://github.com/team/app/pull/5","featureFlags":["gate","<other>"]}]}"#
         state.annotations.record(AgentPrompt.buildPulls(other), issue: "team/app#3", account: "preview")
         let tab = try #require(state.createTab("Empty", copying: nil, includeNew: false))
         state.setRepository(first.repo, visible: false, in: tab)
         #expect(state.webRows(in: tab).isEmpty)
-        let rows = try #require(state.rolloutRows)
-        #expect(rows.map(\.id) == [issue, "team/app#3"])
-        #expect(rows.first?.shared == ["gate"])
-        let page = WebPages.list([], repositories: state.repositories(in: tab), rollout: rows, showingRollout: true,
+        let section = try #require(state.rollout?.sections.first)
+        #expect(section.rows.map(\.id) == [issue, "team/app#3"])
+        #expect(section.flags.map(\.id) == ["<other>", "Gate", "gate"])
+        #expect(section.flags.last?.reports.map(\.id) == ["team/api#2", "team/app#2", "team/app#5"])
+        #expect(section.flags.last?.shared.isEmpty == true)
+        let two = try #require(state.createBatch("Two"))
+        #expect(state.assign(item(3).key, to: two))
+        #expect(state.renameBatch(one, to: " Renamed "))
+        #expect(state.rollout?.sections.first?.id == one)
+        #expect(state.rollout?.sections.last?.flags.last?.shared == ["Renamed"])
+        #expect(state.rollout?.sections.first?.flags.first?.shared == [])
+        let page = WebPages.list([], repositories: state.repositories(in: tab), rollout: state.rollout, showingRollout: true,
                                  boardTabs: state.boardTabs, tabID: tab)
         #expect(!page.contains("/repositories"))
         #expect(!page.contains("All repositories hidden"))
         #expect(page.contains("&lt;other&gt;"))
-        #expect(page.components(separatedBy: "<strong>Shared</strong>").count == 3)
-        #expect(page.contains("https://github.com/team/app/issues/1"))
+        #expect(page.contains("Also in: Two"))
+        #expect(page.contains("https://github.com/Team/App/issues/1"))
+        #expect(page.contains("https://github.com/team/api/pull/2"))
         #expect(page.contains("unbatchForRollout"))
         state.workflow.rolloutBatching = false
-        #expect(state.rolloutRows == nil)
-        #expect(!WebPages.list([], repositories: [], rollout: state.rolloutRows, showingRollout: true).contains(">Rollout</a>"))
-        #expect(!state.unbatch(issue, account: "preview"))
+        #expect(state.rollout == nil)
+        #expect(!WebPages.list([], repositories: [], rollout: state.rollout, showingRollout: true).contains(">Rollout</a>"))
+        #expect(!state.assign(issue, to: nil))
         state.workflow.rolloutBatching = true
         state.rolloutAccount = "other"
-        #expect(state.rolloutRows?.isEmpty == true)
+        #expect(state.rollout?.sections.isEmpty == true)
         #expect(!state.isBatched(first))
-        #expect(!state.unbatch(issue, account: "preview"))
-        state.perform(.batchForRollout, on: first)
-        #expect(state.rolloutRows?.first?.flagStatus == "Flags not reported")
+        #expect(!state.assign(issue, to: one, issue: first))
+        state.createBatch("Other", adding: first)
+        #expect(state.rollout?.sections.first?.rows.first?.reports.isEmpty == true)
         state.rolloutAccount = "preview"
-        #expect(state.rolloutRows?.count == 2)
+        #expect(state.rollout?.sections.count == 2)
         state.pullRequests = []
-        #expect(state.runFromWeb(key: issue, command: "unbatchForRollout", fields: ["batchAccount": "preview"]) == "/?rollout=1")
-        #expect(state.rolloutRows?.first?.shared.isEmpty == true)
+        #expect(state.runFromWeb(key: issue, command: "unbatchForRollout", fields: fields) == "/?rollout=1&stale=1")
+        #expect(state.isBatched(first))
+        let remove = ["revision": state.batchRevision.uuidString, "batch": one.uuidString]
+        #expect(state.runFromWeb(key: issue, command: "unbatchForRollout", fields: remove) == "/?rollout=1")
+        #expect(state.rollout?.sections.last?.flags.last?.shared.isEmpty == true)
         state.perform(.batchForRollout, on: first)
-        #expect(state.rolloutRows?.first?.flags.names == ["Gate", "gate"])
+        #expect(state.batchEditor?.issue?.key == issue)
+        #expect(!state.isBatched(first))
+        #expect(state.assign(issue, to: one, issue: first))
+        #expect(state.rollout?.sections.first?.flags.map(\.id) == ["Gate", "gate"])
+    }
+
+    @Test func cachedChecklistMigratesBeforeOfflineEdits() async throws {
+        let state = AppState(previewItems: [])
+        state.rolloutAccount = nil
+        state.workflow.rolloutBatching = true
+        state.annotations[issue, default: Annotation()].rollouts["cached", default: RolloutNote()].batchTitle = "Saved"
+        state.annotations["Team/App#2", default: Annotation()].batchedForRollout = true
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let items = String(decoding: try encoder.encode([item(1), item(2)]), as: UTF8.self)
+        state.loadCache(Data("""
+        {"fetchedAt":"2026-01-01T00:00:00Z","pullRequests":\(items),"account":"cached"}
+        """.utf8))
+
+        let batch = try #require(state.activeBatches.first)
+        #expect(batch.members[issue]?.title == "Saved")
+        #expect(batch.members["Team/App#2"]?.title == "Issue 2")
+        #expect(state.assign(issue, to: nil))
+        await state.refresh { .init(account: "cached", items: [item(1)], details: [:], warnings: []) }
+        #expect(!state.isBatched(item(1)))
+    }
+
+    @Test func migrationAndClosureSurviveRestart() async throws {
+        let legacy = Data("""
+        {"team/app#1":{"batchedForRollout":true},
+         "team/app#3":{"rollouts":{"preview":{"batchTitle":"Saved"},"other":{"batchTitle":"Other title"}}},
+         "team/api#2":{"rollouts":{"preview":{"issue":"team/app#3","flags":["gate"]}}}}
+        """.utf8)
+        let state = AppState(previewItems: [item(1)])
+        state.annotations = try AnnotationStore.decode(legacy).annotations
+        state.rolloutAccount = nil
+        await state.refresh { throw URLError(.timedOut) }
+        #expect(state.annotations[issue]?.batchedForRollout == true)
+        await state.refresh { .init(account: "preview", items: [item(1)], details: [:], warnings: []) }
+        state.workflow.rolloutBatching = true
+        await state.refreshBatch { _ in throw URLError(.timedOut) }?.value
+        let batch = try #require(state.activeBatches.first)
+        #expect(batch.name == "Default")
+        #expect(batch.members[issue]?.title == "Issue 1")
+        #expect(batch.members["team/app#3"]?.title == "Saved")
+        #expect(state.assign(issue, to: nil))
+        #expect(state.closeBatch(batch.id))
+        let data = try JSONEncoder().encode(AnnotationStore(annotations: state.annotations, batches: state.batches))
+        let saved = try AnnotationStore.decode(data)
+        let restarted = AppState(previewItems: [])
+        restarted.annotations = saved.annotations
+        restarted.batches = saved.batches
+        restarted.workflow.rolloutBatching = true
+        #expect(restarted.refreshBatch { _ in Issue.record("Checked a closed batch"); return .closed } == nil)
+        #expect(restarted.activeBatches.isEmpty)
+        let history = try #require(restarted.batches["preview"]?.first)
+        #expect(history.id == batch.id && history.closed)
+        #expect(history.members[issue] == nil)
+        #expect(history.members["team/app#3"]?.title == "Saved")
+        restarted.createBatch("Next", adding: item(3))
+        #expect(restarted.rollout?.sections.first?.flags.first?.id == "gate")
+        #expect(restarted.rollout?.sections.first?.flags.first?.shared == [])
+        restarted.rolloutAccount = "other"
+        await restarted.refreshBatch { _ in throw URLError(.timedOut) }?.value
+        #expect(restarted.activeBatches.first?.members["team/app#3"]?.title == "Other title")
+        #expect(!restarted.isBatched(item(1)))
+    }
+
+    @Test func webChangesUseCurrentSnapshot() throws {
+        var first = item(1)
+        first.hasMergedPullRequest = true
+        let state = AppState(previewItems: [first])
+        state.workflow.rolloutBatching = true
+        func post(_ command: String, _ fields: [String: String], revision: UUID? = nil) -> String? {
+            var form = fields
+            form["revision"] = (revision ?? state.batchRevision).uuidString
+            return state.runFromWeb(key: issue, command: command, fields: form)
+        }
+        func board() -> String { WebPages.list(state.webRows(in: nil), repositories: []) }
+        let picker = #"<dialog class="batch-picker""#
+        #expect(board().contains(picker))
+        #expect(post("batchForRollout", ["name": "First"]) == "/#\(WebPages.anchor(issue))")
+        let one = try #require(state.membership(issue)?.batch)
+        #expect(post("createBatch", ["name": "Second"]) == "/?rollout=1")
+        let two = try #require(state.activeBatches.last?.id)
+        let revision = state.batchRevision
+        #expect(post("renameBatch", ["batch": two.uuidString, "name": "Next"]) == "/?rollout=1")
+        #expect(post("closeBatch", ["batch": two.uuidString], revision: revision) == "/?rollout=1&stale=1")
+        let beforeMove = state.batchRevision
+        state.pullRequests = []
+        #expect(post("moveBatch", ["batch": one.uuidString, "target": two.uuidString]) == "/?rollout=1")
+        #expect(post("unbatchForRollout", ["batch": one.uuidString], revision: beforeMove) == "/?rollout=1&stale=1")
+        #expect(state.membership(issue)?.batch == two)
+        #expect(post("closeBatch", ["batch": two.uuidString]) == "/?rollout=1")
+        state.pullRequests = [first]
+        #expect(!board().contains(picker))
+        #expect(board().contains(one.uuidString))
+        state.createBatch("Third")
+        #expect(board().contains(picker))
+        let beforeSwitch = state.batchRevision
+        state.rolloutAccount = "other"
+        #expect(post("batchForRollout", ["name": "Wrong account"], revision: beforeSwitch) == "/?stale=1")
+        #expect(state.activeBatches.isEmpty)
+    }
+
+    @Test func movedMemberIgnoresPendingClosureAndKeepsPartialReports() async throws {
+        let state = AppState(previewItems: [])
+        state.workflow.rolloutBatching = true
+        let one = try #require(state.createBatch("First", adding: item(1)))
+        let two = try #require(state.createBatch("Next"))
+        state.annotations.record(AgentPrompt.buildPulls(report), issue: issue, account: "preview")
+        state.annotations["team/app#6"] = Annotation()
+        state.annotations["team/app#6"]?.rollouts["preview"] = RolloutNote(issue: issue)
+        state.annotations["team/app#7"] = Annotation()
+        state.annotations["team/app#7"]?.rollouts["preview"] = RolloutNote(issue: issue, flags: [])
+        await state.refreshBatch { key in
+            #expect(state.assign(key, to: two))
+            #expect(state.assign(key, to: one))
+            return .closed
+        }?.value
+        #expect(state.membership(issue)?.batch == one)
+        let page = WebPages.list([], repositories: [], rollout: state.rollout, showingRollout: true)
+        #expect(page.contains("<code>gate</code>"))
+        #expect(page.contains("team/app#6</a>: Flags not reported"))
+        #expect(page.contains("team/app#7</a>: No flags needed"))
+        await state.refreshBatch { _ in
+            state.rolloutAccount = "other"
+            return .closed
+        }?.value
+        state.rolloutAccount = "preview"
+        #expect(state.membership(issue)?.batch == one)
     }
 
     @Test func removalBeforeFirstRefreshSurvivesMigration() async throws {
         let state = AppState(previewItems: [item(1)])
         state.workflow.rolloutBatching = true
         state.annotations[issue] = try JSONDecoder().decode(Annotation.self, from: Data(#"{"batchedForRollout":true}"#.utf8))
-        state.perform(.batchForRollout, on: item(1))
-        #expect(state.unbatch(issue, account: "preview"))
+        state.createBatch("One", adding: item(1))
+        #expect(state.assign(issue, to: nil))
         let data = try JSONEncoder().encode(state.annotations)
         state.annotations = try JSONDecoder().decode([String: Annotation].self, from: data)
         await state.refreshBatch()?.value
-        #expect(state.rolloutRows?.isEmpty == true)
+        #expect(state.activeBatches.count == 1)
+        #expect(!state.isBatched(item(1)))
     }
 
     @Test(arguments: [true, false])
     func newerBoardRefreshSupersedesPendingClosure(refreshBatchBeforeReply: Bool) async throws {
         let state = AppState(previewItems: [])
         state.workflow.rolloutBatching = true
-        state.perform(.batchForRollout, on: item(1))
+        state.createBatch("One", adding: item(1))
         let check = try #require(state.refreshBatch { _ in
             state.pullRequests = [item(1)]
             if refreshBatchBeforeReply { state.refreshBatch() }
@@ -422,7 +574,7 @@ struct RolloutTests {
         state.workflow.rolloutBatching = true
         state.annotations[issue] = try JSONDecoder().decode(Annotation.self, from: Data(#"{"batchedForRollout":true}"#.utf8))
         state.annotations["team/app#5"] = state.annotations[issue]
-        state.perform(.batchForRollout, on: item(3))
+        state.createBatch("Release", adding: item(3))
         state.perform(.batchForRollout, on: item(4))
         state.perform(.batchForRollout, on: item(5))
         state.pullRequests.removeLast()
@@ -438,17 +590,19 @@ struct RolloutTests {
             }
         }?.value
         #expect(checked == ["team/app#3", "team/app#4", "team/app#5"])
-        let rows = try #require(state.rolloutRows)
+        let rows = try #require(state.rollout?.sections.flatMap(\.rows).sorted { $0.id < $1.id })
         #expect(rows.map(\.title) == ["Issue 1", "Updated title", "Issue 5"])
         #expect(rows.map(\.verified) == [true, true, false])
-        #expect(rows.map(\.flagStatus) == ["Flags not reported", "No flags needed", "Flags not reported"])
+        #expect(rows.map(\.reports.count) == [0, 1, 0])
+        #expect(rows[1].exceptions.first?.flags == [])
         state.pullRequests = []
         await state.refreshBatch { _ in throw URLError(.timedOut) }?.value
-        #expect(state.rolloutRows?.map(\.title) == rows.map(\.title))
+        #expect(state.rollout?.sections.flatMap(\.rows).map(\.title).sorted() == rows.map(\.title).sorted())
         #expect(state.verifiedBatch.isEmpty)
-        #expect(WebPages.list([], repositories: [], rollout: state.rolloutRows, showingRollout: true).contains("Couldn't verify issue"))
+        #expect(WebPages.list([], repositories: [], rollout: state.rollout, showingRollout: true).contains("Couldn't verify issue"))
         await state.refreshBatch { _ in .closed }?.value
-        #expect(WebPages.list([], repositories: [], rollout: state.rolloutRows, showingRollout: true).contains("No issues batched"))
+        #expect(state.activeBatches.allSatisfy { $0.members.isEmpty })
+        #expect(WebPages.list([], repositories: [], rollout: state.rollout, showingRollout: true).contains("No issues batched"))
         #expect(state.annotations["team/app#9"]?.rollouts["preview"]?.flags == [])
     }
 
