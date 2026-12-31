@@ -1229,6 +1229,7 @@ public final class AppState {
         agentRuns[pr.key] = run
         agentStore.save(agentRuns)
         let key = pr.key
+        let pool = job.environment == .codespace ? CodespacePool.match(pr.repo, role: .agents, in: codespaces.pools) : nil
         Task {
             // Send excerpts to the agent without saving CI logs in the run history.
             var request = prompt
@@ -1243,6 +1244,12 @@ public final class AppState {
                 request = render(logs)
             }
             if kind.isFix, job.environment == .codespace, let head {
+                do throws(CLIRunner.Failure) {
+                    try CodespacePool.validateAgentGroup(pool, for: pr.repo, in: codespaces.pools)
+                } catch {
+                    failCLI(key, error.message)
+                    return
+                }
                 launchCodespaceAutofix(pr, prompt: request, head: head, reviewOnly: run.isFixhelpReview, job: job)
                 return
             }

@@ -26,6 +26,17 @@ private func pool(_ scope: String, tests: Bool = true, agents: Bool = true,
     }
 }
 
+@Test func pendingFixRejectsFallbackEnabledWhileFetchingLogs() throws {
+    var group = try pool("team")
+    group.neverFallBack = true
+    let accepted = CodespacePool.match("team/app", role: .agents, in: [group])
+    try CodespacePool.validateAgentGroup(accepted, for: "team/app", in: [group])
+    group.neverFallBack = nil
+    #expect(throws: CLIRunner.Failure.self) {
+        try CodespacePool.validateAgentGroup(accepted, for: "team/app", in: [group])
+    }
+}
+
 @Test @MainActor func webNotesFollowCurrentAgentPoolsWithoutDiscardingSavedText() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))

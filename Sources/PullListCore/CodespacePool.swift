@@ -51,6 +51,12 @@ struct CodespacePool: Codable, Identifiable, Equatable, Sendable {
         return RepositoryScope.bestMatch(for: repo, in: enabled, scope: \.scope)
     }
 
+    static func validateAgentGroup(_ expected: Self?, for repo: String, in pools: [Self]) throws(CLIRunner.Failure) {
+        guard let expected, expected == match(repo, role: .agents, in: pools) else {
+            throw CLIRunner.Failure(message: "The group for \(repo) changed. Retry to use its current settings.")
+        }
+    }
+
     func conflict(in pools: [Self]) -> String? {
         guard enabled, pools.contains(where: {
             $0.id != id && $0.enabled && $0.scope == scope && (($0.tests && tests) || ($0.agents && agents))

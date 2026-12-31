@@ -254,9 +254,7 @@ extension AppState {
         Task {
             do {
                 try await codespaces.discover()
-                guard pool == CodespacePool.match(repo, role: .agents, in: codespaces.pools) else {
-                    throw CLIRunner.Failure(message: "The group for \(repo) changed. Retry to use its current settings.")
-                }
+                try CodespacePool.validateAgentGroup(pool, for: repo, in: codespaces.pools)
                 let selected = try codespaceRouting.agent(in: pool, pinned: pinned)
                 try await codespaces.launch(selected, busy: { self.codespaceRouting.busy }) {
                     try await operation($0, pool)
