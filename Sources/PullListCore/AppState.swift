@@ -12,12 +12,17 @@ struct CodespaceSnapshot: Sendable {
 public final class AppState {
     let focus = Focus()
     var watchReservations: Set<String> = []
+    let watches: WatchSchedule
     private var focusSettingsRevision = 0
     var pullRequests: [WorkItem] = [] {
         didSet { rememberRepositories() }
     }
     var annotations: [String: Annotation] = [:]
-    var rolloutAccount: String?
+    var rolloutAccount: String? {
+        didSet {
+            if oldValue != rolloutAccount { watches.cancel() }
+        }
+    }
     private(set) var verifiedBatch: Set<String> = []
     private var batchCheck: (account: String, keys: Set<String>, task: Task<Void, Never>)?
     // Keep unverified reports across relaunches, but never carry them into another sign-in.
@@ -59,6 +64,7 @@ public final class AppState {
         didSet {
             if !isPreview { workflow.save(to: .standard) }
             if !workflow.rolloutBatching {
+                watches.cancel()
                 cancelBatchCheck()
                 verifiedBatch.removeAll()
             }
@@ -137,6 +143,7 @@ public final class AppState {
         let base = previewItems == nil ? Storage.directory
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         isPreview = previewItems != nil
+        watches = WatchSchedule(defaults: previewItems == nil ? .standard : previewDefaults)
         commands = CLIRunner.Commands(ssh: ssh)
         chatStore = ChatStore(directory: base)
         testStore = CodespaceTestStore(directory: previewItems == nil ? base : nil)
@@ -212,6 +219,19 @@ public final class AppState {
             chats[key]?.messages.append(.init(role: .error, text: CLIRunner.interrupted, date: Date()))
         }
         observeFocus()
+        do { try watches.restore() }
+        catch { errorMessage = "Couldn't restore Watch coverage: \(error.localizedDescription)" }
+        Task { [weak self] in
+            while self != nil && !Task.isCancelled {
+                self?.updateWatches()
+                try await Task.sleep(for: .seconds(10))
+            }
+        }
+    }
+
+    func updateWatches() {
+        guard hasSyncedThisLaunch, !isPreview else { return }
+        watches.tick(state: self) { try await self.runWatch($0) }
     }
 
     public func install(_ plugins: [any PullListPlugin]) {
@@ -475,6 +495,7 @@ public final class AppState {
         annotations[key]?.rollouts[account]?.batchTitle = nil
         verifiedBatch.remove(key)
         save()
+        updateWatches()
         return true
     }
 
@@ -597,6 +618,7 @@ public final class AppState {
             saveCache()
             retryQueuedReruns()
             refreshBatch()
+            updateWatches()
             save()
             runAuto()
         } catch {

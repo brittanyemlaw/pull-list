@@ -462,8 +462,24 @@ struct MacInterfaceTests {
     }
     batch.pullRequests.removeLast()
     await batch.refreshBatch { _ in throw URLError(.timedOut) }?.value
-    try await captureWebBoard(batch, in: directory, rollout: true)
-    try await captureMacBoard(batch, in: directory, name: "rollout", rollout: true)
+    try #require(batch.moveRollout("sample/atlas#45", to: nil, newName: "Map shortcuts"))
+    var watch = WatchWindow(start: Date.now.addingTimeInterval(-2400))
+    watch.lastSuccess = Date.now.addingTimeInterval(-720)
+    watch.missed = 1
+    watch.failure = "Runner disconnected. Showing the last successful check."
+    watch.report = WatchReport(findings: [
+        WatchFinding(key: "sample/atlas#140", flags: ["offline_maps"], status: .regression,
+                     checked: "Map downloads after deployment", detail: "Timeouts rose from 1% to 6%.",
+                     evidence: ["https://example.org/charts/downloads"], gaps: ["No logs for the west region."]),
+        WatchFinding(key: "sample/atlas#143", flags: ["saved_routes"], status: .healthy,
+                     checked: "Route search latency", detail: "No change.", evidence: ["https://example.org/charts/routes"], gaps: []),
+        WatchFinding(key: "sample/atlas#144", flags: [], status: .noMetrics,
+                     checked: "Distance formatting", detail: "Client-only change.", evidence: [], gaps: ["No client metrics."])
+    ])
+    var snapshot = try #require(batch.rolloutRows)
+    for index in snapshot.indices where snapshot[index].batchID == "default" { snapshot[index].watch = watch }
+    try await captureWebBoard(batch, in: directory, snapshot: snapshot)
+    try await captureMacBoard(batch, in: directory, name: "rollout", snapshot: snapshot)
 }
 
 @MainActor private func visibleText(in view: NSView) throws -> [String] {
@@ -779,10 +795,11 @@ struct MacInterfaceTests {
     try png.write(to: url)
 }
 
-@MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
+@MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", snapshot: [RolloutRow]? = nil,
                                         appearance: NSAppearance.Name = .aqua) async throws {
+    let rollout = snapshot != nil
     let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
-                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
+                             rollout: snapshot ?? state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
     try await withWebPage(html, appearance: appearance) { web, width in
         let rows = try await web.evaluateJavaScript("document.querySelectorAll('.\(rollout ? "rollout" : "board") > li').length")
         try #require(rows as? Int == (rollout ? 4 : state.pullRequests.count))
@@ -793,7 +810,13 @@ struct MacInterfaceTests {
         """)
         #expect(ordered as? Bool == true)
         if rollout {
-            let fits = try await web.evaluateJavaScript("document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2")
+            let fits = try await web.evaluateJavaScript("""
+            document.documentElement.scrollWidth <= innerWidth &&
+            document.querySelectorAll('.rollout strong').length === 2 &&
+            document.querySelectorAll('.watch form').length === 2 &&
+            document.querySelectorAll('.watch .problem a').length === 1 &&
+            document.querySelectorAll('.watch .quiet').length === 1
+            """)
             try #require(fits as? Bool == true)
         } else if let blocked = state.pullRequests.first(where: { state.annotation(for: $0).priority == .blocked }) {
             let opacity = try await web.evaluateJavaScript("""
@@ -888,14 +911,17 @@ struct MacInterfaceTests {
     }
 }
 
-@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false) async throws {
-    let expected = rollout ? 4 : state.pullRequests.count
+@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, snapshot: [RolloutRow]? = nil) async throws {
+    let rollout = snapshot != nil
+    let expected = rollout ? 6 : state.pullRequests.count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
-            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 565 : height)
+            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 850 : height)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = try #require(NSAppearance(named: appearance))
-            let host = NSHostingView(rootView: ContentView(state: state, showingRollout: rollout).background(Color(nsColor: .windowBackgroundColor)))
+            var content = ContentView(state: state, showingRollout: rollout)
+            content.rolloutSnapshot = snapshot
+            let host = NSHostingView(rootView: content.background(Color(nsColor: .windowBackgroundColor)))
             window.contentView = host
             window.setContentSize(frame.size)
 

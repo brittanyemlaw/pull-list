@@ -153,11 +153,13 @@ struct ContentView: View {
         }
     }
 
+    var rolloutSnapshot: [RolloutRow]?
+
     private var rollout: some View {
-        let rows = state.rolloutRows ?? []
+        let batches = RolloutGroup.group(rolloutSnapshot ?? state.rolloutRows ?? [])
         return VStack(spacing: 0) {
             HStack {
-                Text("Rollout batch").font(.headline)
+                Text("Rollout batches").font(.headline)
                 Spacer()
                 RefreshButton(state: state)
             }
@@ -166,39 +168,47 @@ struct ContentView: View {
             if let error = state.errorMessage { errorBanner(state.redacted ? "sync failed" : error) }
             if state.rolloutAccount == nil {
                 ContentUnavailableView("Waiting for GitHub", systemImage: "arrow.clockwise")
-            } else if rows.isEmpty {
+            } else if batches.isEmpty {
                 ContentUnavailableView("No issues batched", systemImage: "shippingbox",
                                        description: Text("Choose Batch for Rollout on an issue on the board."))
             } else {
-                List(rows) { row in
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(Redactor.text(row.id, state.redacted)).font(.caption).foregroundStyle(.secondary)
-                            if let url = row.url {
-                                Link(destination: url) {
-                                    Text(verbatim: Redactor.title(row.title.isEmpty ? "Open issue" : row.title, state.redacted))
-                                        .font(.headline)
-                                }
-                            }
-                            ForEach(row.flags.names, id: \.self) { name in
-                                HStack {
-                                    Text(verbatim: Redactor.text(name, state.redacted)).font(.body.monospaced())
-                                    if row.shared.contains(name) {
-                                        Text("Shared").font(.caption.bold()).foregroundStyle(.purple)
-                                    }
-                                }
-                            }
-                            if let status = row.flagStatus { Text(status).foregroundStyle(.secondary) }
-                            if !row.verified { Label("Couldn't verify issue", systemImage: "exclamationmark.triangle") }
+                List {
+                    ForEach(batches) { batch in
+                        WatchView(state: state, batch: batch)
+                        ForEach(batch.rows) { row in
+                            rolloutIssue(row, batches: batches)
                         }
-                        Spacer()
-                        Button("Remove from Batch") { state.unbatch(row.id, account: row.account) }
-                            .accessibilityLabel("Remove \(Redactor.text(row.id, state.redacted)) from batch")
                     }
-                    .padding(.vertical, 6)
                 }
             }
         }
+    }
+
+    private func rolloutIssue(_ row: RolloutRow, batches: [RolloutGroup]) -> some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(Redactor.text(row.id, state.redacted)).font(.caption).foregroundStyle(.secondary)
+                if let url = row.url {
+                    Link(destination: url) {
+                        Text(verbatim: Redactor.title(row.title.isEmpty ? "Open issue" : row.title, state.redacted))
+                            .font(.headline)
+                    }
+                }
+                ForEach(row.flags.names, id: \.self) { name in
+                    HStack {
+                        Text(verbatim: Redactor.text(name, state.redacted)).font(.body.monospaced())
+                        if row.shared.contains(name) {
+                            Text("Shared").font(.caption.bold()).foregroundStyle(.purple)
+                        }
+                    }
+                }
+                if let status = row.flagStatus { Text(status).foregroundStyle(.secondary) }
+                if !row.verified { Label("Couldn't verify issue", systemImage: "exclamationmark.triangle") }
+            }
+            Spacer()
+            RolloutMenu(state: state, row: row, batches: batches)
+        }
+        .padding(.vertical, 6)
     }
 }
 

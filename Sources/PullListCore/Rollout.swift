@@ -25,6 +25,7 @@ struct RolloutRow: Identifiable, Sendable {
     let verified: Bool
     var batchID = "default"
     var batchName = "Default"
+    var watch: WatchWindow?
 
     var url: URL? {
         guard let parts = id.wholeMatch(of: /([\w.-]+\/[\w.-]+)#([1-9][0-9]*)/),
@@ -62,6 +63,7 @@ extension AppState {
                 row.batchID = id.uuidString
                 row.batchName = note?.batchName ?? id.uuidString
             }
+            row.watch = watches.windows[account]?[row.batchID]
             return row
         }
     }
@@ -86,6 +88,7 @@ extension AppState {
         }
         annotations[key]?.rollouts[source.account] = note
         save()
+        updateWatches()
         return true
     }
 }
