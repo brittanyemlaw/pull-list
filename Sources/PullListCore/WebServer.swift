@@ -355,11 +355,12 @@ final class WebServer {
             }
             let showingRollout = request.uri.queryParameters["rollout"] != nil
             let id = tabID(request)
-            let (rows, repositories, tabs, unread, hideRequested, redacted, auto, pool, autoOnAllowed, rollout, error) = await MainActor.run {
+            let (rows, repositories, tabs, unread, hideRequested, redacted, auto, pool, autoOnAllowed, rollout, pulls, error) = await MainActor.run {
                 let state = AppState.shared
                 return (state.webRows(in: id), state.repositories(in: id), state.boardTabs, state.unreadOnly(in: id),
                         state.hideRequested(in: id), state.redacted,
-                        state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows, state.errorMessage)
+                        state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows,
+                        showingRollout ? state.batchPulls.first : nil, state.errorMessage)
             }
             if request.uri.queryParameters["tab"] != nil && !tabs.contains(where: { $0.id == id }) {
                 return redirect("/?stale=1")
@@ -369,7 +370,7 @@ final class WebServer {
                 : refused != nil ? AppState.macTextRefusal
                 : request.uri.queryParameters["stale"] != nil ? "That had already changed, so nothing was done. Here's the current list." : error
             return html(WebPages.list(rows, repositories: repositories, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice,
-                                      rollout: rollout, showingRollout: showingRollout, boardTabs: tabs, tabID: id,
+                                      rollout: rollout, pulls: pulls, showingRollout: showingRollout, boardTabs: tabs, tabID: id,
                                       unreadOnly: unread, hideRequested: hideRequested, redacted: redacted))
         }
         router.get("/pair") { _, _ -> Response in
@@ -635,6 +636,11 @@ enum WebPages {
     .tab-editor { display: grid; gap: 8px; }
     .tab-editor input:not([type=checkbox]) { min-width: 0; font-size: 16px; padding: 8px; }
     .tabs a[aria-current] { border-bottom: 3px solid var(--accent); font-weight: 600; }
+    .rollout-pulls { padding: 14px; overflow-wrap: anywhere; }
+    .rollout-pulls h2 { margin: 0 0 10px; font-size: 16px; }
+    .rollout-pulls form { display: flex; align-items: end; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+    .rollout-pulls label { display: grid; gap: 4px; font-size: 14px; }
+    .rollout-pulls input { min-width: 0; max-width: 100%; }
     .rollout li { display: flex; flex-wrap: wrap; align-items: flex-start; padding: 14px; gap: 12px; }
     .rollout section { flex: 1 1 230px; min-width: 0; overflow-wrap: anywhere; }
     .rollout h2 { font-size: 16px; margin: 3px 0 8px; }
@@ -642,6 +648,9 @@ enum WebPages {
     .rollout code { font-size: 14px; }
     .rollout strong { background: rgba(130,80,223,.16); padding: 2px 6px; border-radius: 5px; font-size: 13px; }
     .rollout p { margin: 6px 0 0; font-size: 14px; }
+    .progress { padding: 12px 14px; overflow-wrap: anywhere; }
+    .progress form.act { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 0; }
+    .progress input[type=number] { width: 6em; font-size: 16px; }
     .empty { padding: 16px; }
     ul { list-style: none; padding: 0; margin: 0; }
     li { display: grid; grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; column-gap: 10px; row-gap: 6px; padding: 10px 14px 10px 11px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; break-inside: avoid; }
@@ -1136,6 +1145,32 @@ enum WebPages {
         return "<span class=\"pool\(pool.inUse == pool.total ? " full" : "")\" aria-label=\"\(label)\">\(Octicons.svg(for: "shippingbox"))\(pool.inUse)/\(pool.total)\(queued)</span>"
     }
 
+    private static func progressControls(_ group: BatchPulls) -> String {
+        guard let progress = group.progress else { return "" }
+        let fields = """
+        <input type="hidden" name="key" value="\(progress.id)">
+        <input type="hidden" name="batchAccount" value="\(escape(group.account))">
+        <input type="hidden" name="revision" value="\(progress.revision)">
+        """
+        let confirmation = progress.confirmedAt.map { "Full rollout confirmed \(escape($0.formatted()))" } ?? """
+        <form class="act" method="post" action="/menu">\(fields)
+        <input type="hidden" name="cmd" value="confirmRollout"><button>Confirm full rollout</button></form>
+        """
+        let editors = progress.targets.flags.sorted().map { flag in
+            let name = escape(flag)
+            let status = progress.percentages[flag].map { "Last reported: \($0)%" } ?? "Not reported"
+            return """
+            <form class="act" method="post" action="/menu">\(fields)
+            <input type="hidden" name="cmd" value="recordRollout">
+            <input type="hidden" name="flag" value="\(name)">
+            <code>\(name)</code> <span>\(status)</span>
+            <label><input name="percentage" type="number" inputmode="decimal" min="0" max="100" step="any" required aria-label="Percentage for \(name)"> %</label>
+            <button aria-label="Save percentage for \(name)">Save</button></form>
+            """
+        }.joined()
+        return "<section class=\"progress\">\(confirmation)\(editors)</section>"
+    }
+
     private static func checklist(_ rows: [RolloutRow]) -> String {
         guard !rows.isEmpty else {
             return "<p class=\"empty\">No issues batched. Choose Batch for Rollout on an issue on the board.</p>"
@@ -1193,7 +1228,7 @@ enum WebPages {
     }
 
     static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil,
-                     rollout: [RolloutRow]? = nil, showingRollout: Bool = false, boardTabs: [BoardTab] = [],
+                     rollout: [RolloutRow]? = nil, pulls: BatchPulls? = nil, showingRollout: Bool = false, boardTabs: [BoardTab] = [],
                      tabID: UUID? = nil, unreadOnly: Bool = false, hideRequested: Bool = false, redacted: Bool = false) -> String {
         let selected = showingRollout && rollout != nil
         let current = " aria-current=\"page\""
@@ -1285,7 +1320,7 @@ enum WebPages {
         <header class="board-header"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(inTab(controls, active?.id))</header>\(tabs)
         <div id="ptr" aria-live="polite"></div>
         \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main>
-        \(selected ? inTab(checklist(rollout ?? []), active?.id) : inTab(board, active?.id))</main><script src="/app.js"></script></body></html>
+        \(selected ? inTab((pulls.map { progressControls($0) + pullControls($0, redacted: redacted) } ?? "") + checklist(rollout ?? []), active?.id) : inTab(board, active?.id))</main><script src="/app.js"></script></body></html>
         """
     }
 }

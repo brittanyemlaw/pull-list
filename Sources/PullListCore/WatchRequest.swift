@@ -80,6 +80,16 @@ struct WatchRequest: Equatable, Sendable {
         """
     }
 
+    func report(_ outcome: CLIRunner.Outcome) throws -> WatchReport {
+        let report = try report(outcome.message)
+        let approved = Self.reads.map { "\($0)-\($1)" }
+        if report.findings.contains(where: { $0.status != .incomplete && $0.status != .inaccessible }),
+           outcome.successfulTools.isDisjoint(with: approved) {
+            throw CLIRunner.Failure(message: "Watch couldn't confirm any successful evidence reads.")
+        }
+        return report
+    }
+
     func report(_ answer: String) throws -> WatchReport {
         let invalid = CLIRunner.Failure(message: "Watch returned incomplete or invalid evidence for this batch.")
         guard let report = try? JSONDecoder().decode(WatchReport.self, from: Data(answer.utf8)),
@@ -110,6 +120,7 @@ struct WatchRequest: Equatable, Sendable {
 
     func start(in codespace: String?) async throws -> String {
         try Task.checkCancellation()
+        try batch.validate()
         if let codespace {
             return try CodespaceRunner.start(codespace: codespace, prompt: prompt(), directory: CodespaceRunner.root,
                                               extraDirs: [], model: model, denied: [], watch: true)
