@@ -17,6 +17,7 @@ struct WebItem: Sendable {
     var chatText = true
     var notesEditable = true
     var askAutofix = true
+    var ciDetails: [String] = []
 }
 
 extension AppState {
@@ -34,6 +35,7 @@ extension AppState {
         item.chatText = !chatOnMac(pr)
         item.notesEditable = !notesOnMac(pr)
         item.askAutofix = !agentOnMac(.autofix, pr)
+        item.ciDetails = pr.ciDetails
         return item
     }
 
@@ -223,7 +225,7 @@ extension WebPages {
 
     private static func autofixBody(_ run: AgentRun, item: WebItem) -> String {
         let key = item.row.key
-        var html = ""
+        var html = item.ciDetails.map(text).joined()
         if let count = run.resolvedThreads, count > 0 { html += text("Resolved \(count) bot review thread\(count == 1 ? "" : "s") as you.") }
         if let note = run.bodyNote { html += text(note) }
         if let note = run.resolveNote { html += text(note) }

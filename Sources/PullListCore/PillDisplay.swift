@@ -269,7 +269,7 @@ extension AppState {
     }
 
     private func checksText(_ pr: WorkItem) -> String {
-        pr.checks == .success && pr.optionalChecksFailing == true ? "passing all required" : pr.checks.label
+        pr.checks == .success && pr.optionalChecksFailing == true ? "passing all required" : pr.ciLabel
     }
 
     func reviewPill(_ pr: WorkItem, step: Step?) -> PillDisplay {

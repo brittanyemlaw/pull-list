@@ -184,13 +184,13 @@ enum API {
         return try await send(method, path, body: body, token: token, version: version)
     }
 
-    private static func send(
+    private static func request(
         _ method: String,
         _ path: String,
         body: Data?,
         token override: String? = nil,
         version: String = "2022-11-28"
-    ) async throws -> Data {
+    ) throws -> URLRequest {
         guard let token = override ?? Auth.token() else { throw SignedOut() }
         var request = URLRequest(url: URL(string: base + (path.hasPrefix("/") ? path : "/" + path))!)
         request.httpMethod = method
@@ -203,7 +203,33 @@ enum API {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        return request
+    }
 
+    static func jobLogTail(repo: String, job: Int) async throws -> Data {
+        var request = try request("GET", "repos/\(repo)/actions/jobs/\(job)/logs", body: nil)
+        request.timeoutInterval = 15
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        // Job logs can be hundreds of MB. Keep only the end in memory.
+        let (url, response) = try await URLSession.shared.download(for: request)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else { throw GitHubError(message: "job log unavailable (HTTP \(status))") }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let size = try file.seekToEnd()
+        try file.seek(toOffset: size - min(size, 65_536))
+        return try file.readToEnd() ?? Data()
+    }
+
+    private static func send(
+        _ method: String,
+        _ path: String,
+        body: Data?,
+        token: String? = nil,
+        version: String = "2022-11-28"
+    ) async throws -> Data {
+        let request = try request(method, path, body: body, token: token, version: version)
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse { RateBudget.shared.record(http) }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0

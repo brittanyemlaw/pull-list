@@ -539,11 +539,12 @@ public final class AppState {
                 cancelBatchCheck()
                 verifiedBatch.removeAll()
             }
+            let items = rolloutAccount == account ? retainingCI(on: fetched.items) : fetched.items
             rolloutAccount = account
             if let warning = fetched.warnings.first {
                 errorMessage = "github hid some results: \(warning)"
             }
-            pullRequests = fetched.items
+            pullRequests = items
             seedOrdering(for: pullRequests)
             annotations.linkPulls(pullRequests, account: account)
             save()
@@ -713,6 +714,7 @@ public final class AppState {
     func canAutoRun(_ step: Step, on pr: WorkItem) -> Bool {
         guard autoMode, step.auto, let action = step.action,
               action != .testCodespace || canTest(pr) else { return false }
+        if step.pill == .checks && investigatingSameCI(as: pr) { return false }
         return autoFired[pr.key] != step.autoStamp(for: pr)
     }
 
@@ -814,7 +816,9 @@ public final class AppState {
     var queuedReruns: [String: QueuedRerun] = [:]
 
     func rerunChecks(_ pr: WorkItem) async {
-        guard pr.canRerunChecks, let targets = pr.rerunTargets, !rerunningChecks.contains(pr.id) else { return }
+        guard let current = pullRequests.first(where: { $0.id == pr.id }), current.headOid == pr.headOid,
+              current.canRerunChecks, let targets = current.rerunTargets, targets == pr.rerunTargets,
+              !rerunningChecks.contains(pr.id) else { return }
         rerunningChecks.insert(pr.id)
         defer { rerunningChecks.remove(pr.id) }
         do {
@@ -833,7 +837,7 @@ public final class AppState {
     private func retryQueuedReruns() {
         for (key, queued) in queuedReruns {
             guard let pr = pullRequests.first(where: { $0.key == key }), pr.headOid == queued.headOid,
-                  Date().timeIntervalSince(queued.since) < 1800, pr.checks == .failure || pr.checks == .error
+                  Date().timeIntervalSince(queued.since) < 1800, pr.canRerunChecks, pr.rerunTargets == queued.targets
             else {
                 queuedReruns[key] = nil
                 continue
@@ -1163,7 +1167,12 @@ public final class AppState {
         )
     }
 
-    private func launchAgent(_ pr: WorkItem, lastRound: String?, humanInput: String?, round: Int, previous: PlanSnapshot?, kind forced: AgentKind? = nil) {
+    func itemForAgent(_ item: WorkItem) -> WorkItem {
+        item.isIssue ? item : pullRequests.first { $0.id == item.id } ?? item
+    }
+
+    private func launchAgent(_ item: WorkItem, lastRound: String?, humanInput: String?, round: Int, previous: PlanSnapshot?, kind forced: AgentKind? = nil) {
+        let pr = itemForAgent(item)
         guard canRunAgent(pr), let base = pr.baseRef else { return }
         if agentRuns[pr.key]?.isActive == true { return }
         let continuing = lastRound != nil ? agentRuns[pr.key]?.kind : nil
@@ -1171,7 +1180,12 @@ public final class AppState {
         let head = pr.originHead
         let flags = rolloutAccount.flatMap { annotation(for: pr).rollouts[$0]?.flags }
         let blockers = lastRound == nil ? agentRuns[pr.key]?.issues?.filter { $0.status == .blocked } : nil
-        let prompt = AgentPrompt.render(for: pr, kind: kind, lastRound: lastRound, humanInput: humanInput, notes: annotation(for: pr).autofixNotes, flags: flags, blockers: blockers)
+        let notes = annotation(for: pr).autofixNotes
+        let related = kind.isFix ? relatedCI(for: pr) : []
+        func render(_ logs: [String: String]) -> String {
+            AgentPrompt.render(for: pr, kind: kind, lastRound: lastRound, humanInput: humanInput, notes: notes, flags: flags, blockers: blockers, failureLogs: logs, relatedCI: related)
+        }
+        let prompt = render([:])
         var run = AgentRun(
             phase: .starting, kind: kind, repo: pr.repo, headRef: head ?? "", baseRef: base, headOid: pr.headOid,
             prompt: prompt, startedAt: Date(), updatedAt: Date(), progress: "\(kind.label) starting"
@@ -1184,24 +1198,6 @@ public final class AppState {
         run.round = round
         run.previous = previous
         let job = AgentDispatch.job(kind, for: pr.repo, pools: codespaces.pools)
-        if kind.isFix, job.environment == .codespace, let head {
-            run.phase = .starting
-            run.progress = Self.preparingCodespace
-            run.model = job.model
-            agentRuns[pr.key] = run
-            agentStore.save(agentRuns)
-            launchCodespaceAutofix(pr, prompt: prompt, head: head, reviewOnly: run.isFixhelpReview, job: job)
-            return
-        }
-        if kind.isFix, job.environment == .cli, let head {
-            run.phase = .starting
-            run.progress = "\(kind.label) starting"
-            run.model = job.model
-            agentRuns[pr.key] = run
-            agentStore.save(agentRuns)
-            launchCLIAutofix(pr, prompt: prompt, head: head, reviewOnly: run.isFixhelpReview, job: job)
-            return
-        }
         if kind == .plan, job.environment == .codespace {
             run.phase = .starting
             run.progress = "planning"
@@ -1236,14 +1232,33 @@ public final class AppState {
             pollAgents()
             return
         }
+        run.model = job.model
         agentRuns[pr.key] = run
-        let model = job.model
-        agentRuns[pr.key]?.model = model
         agentStore.save(agentRuns)
         let key = pr.key
         Task {
+            // Send excerpts to the agent without saving CI logs in the run history.
+            var request = prompt
+            if run.workAtStart?.failing == true {
+                let logs = await GitHubClient.failureLogs(for: pr)
+                guard agentRuns[key]?.startedAt == run.startedAt else { return }
+                let latest = itemForAgent(pr)
+                guard latest.headOid == pr.headOid, latest.ciRevision == pr.ciRevision else {
+                    failCLI(key, "PR revisions or checks changed while fetching CI logs. Start a new round.")
+                    return
+                }
+                request = render(logs)
+            }
+            if kind.isFix, job.environment == .codespace, let head {
+                launchCodespaceAutofix(pr, prompt: request, head: head, reviewOnly: run.isFixhelpReview, job: job)
+                return
+            }
+            if kind.isFix, job.environment == .cli, let head {
+                launchCLIAutofix(pr, prompt: request, head: head, reviewOnly: run.isFixhelpReview, job: job)
+                return
+            }
             do {
-                let task = try await AgentClient.start(repo: pr.repo, prompt: prompt, head: head, base: base, model: model)
+                let task = try await AgentClient.start(repo: pr.repo, prompt: request, head: head, base: base, model: job.model)
                 updateRun(key) {
                     $0.phase = .running
                     $0.updateCloudTask(task)
@@ -1732,7 +1747,7 @@ public final class AppState {
     private func sweepInterruptedCLIRuns() {
         var changed = false
         for (key, run) in agentRuns {
-            if run.phase == .starting, run.progress == "planning" || run.progress == "autofix starting" || run.progress == Self.preparingCodespace || run.progress == "preparing the codespace" || run.progress == "preparing the agents codespace", run.cliBase == nil, run.taskID == nil {
+            if run.phase == .starting, run.progress == "planning" || run.progress == "autofix starting" || run.progress == "fixhelp starting" || run.progress == Self.preparingCodespace || run.progress == "preparing the codespace" || run.progress == "preparing the agents codespace", run.cliBase == nil, run.taskID == nil {
                 agentRuns[key]?.phase = .failed
                 agentRuns[key]?.progress = nil
                 agentRuns[key]?.error = CLIRunner.interrupted
@@ -1748,6 +1763,7 @@ public final class AppState {
 
     private func launchCodespaceAutofix(_ pr: WorkItem, prompt: String, head: String, reviewOnly: Bool, job: AgentJob) {
         let key = pr.key
+        updateRun(key) { $0.progress = Self.preparingCodespace }
         let model = job.model
         let path = CodespaceRunner.worktree("autofix", CLIRunner.scope(pr) + "-" + UUID().uuidString)
         runInCodespace(for: pr.repo) { codespace in
@@ -1990,6 +2006,12 @@ public final class AppState {
 
     func clearAgentRun(_ pr: WorkItem) {
         resetAutoCount(pr)
+        if let index = pullRequests.firstIndex(where: { $0.key == pr.key }), pullRequests[index].ciFindings != nil {
+            pullRequests[index].ciFindings = nil
+            autoFired[pr.key] = nil
+            if !isPreview { UserDefaults.standard.set(autoFired, forKey: "autoFired") }
+            saveCache()
+        }
         if let path = agentRuns[pr.key]?.resultPath { LocalPlan.cleanUp(path) }
         if let path = agentRuns[pr.key]?.buildResultPath { LocalPlan.cleanUp(path) }
         for base in [agentRuns[pr.key]?.cliBase, agentRuns[pr.key]?.buildCLIBase].compactMap({ $0 }) {
@@ -2151,6 +2173,16 @@ public final class AppState {
                 }
             }
             if run.kind != .plan, let issues {
+                if current.kind?.isFix == true, let revision = current.workAtStart?.ciRevision,
+                   current.rolloutAccount == nil || current.rolloutAccount == rolloutAccount || current.rolloutAccount == pendingAccount,
+                   let index = pullRequests.firstIndex(where: { $0.key == key }) {
+                    let findings = AgentPrompt.parseCI(content)
+                    pullRequests[index].applyCI(findings, from: revision)
+                    if pullRequests[index].ciFindings != nil {
+                        queuedReruns[key] = nil
+                        saveCache()
+                    }
+                }
                 let blocked = issues.contains { $0.status == .blocked }
                 let feedback = blocked ? [] : (run.feedbackAtStart ?? [])
                 let flags = run.kind?.isFix == true ? AgentPrompt.fixFlags(content) : nil
@@ -2310,7 +2342,7 @@ public final class AppState {
             key: pr.key, repo: pr.repo, number: pr.number, title: pr.title, url: pr.url,
             emoji: note.emoji, isIssue: pr.isIssue, priority: note.priority.rawValue,
             pill: pill(for: pr), needsYou: current?.engage == true, focused: focus.key == pr.key,
-            lanes: pr.isIssue ? [] : visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } },
+            lanes: pr.isIssue ? [] : [ciSummary(for: pr)].compactMap { $0 } + visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } },
             mergeOffer: merging.contains(pr.id) ? nil : pr.mergeOffer,
             queueLabel: pr.inMergeQueue ? (pr.shipState == .none || pr.shipState == .ready ? "queued" : pr.shipState.label) : nil
         )
