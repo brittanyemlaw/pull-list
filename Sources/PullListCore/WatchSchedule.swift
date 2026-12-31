@@ -95,6 +95,11 @@ final class WatchSchedule {
         }
     }
 
+    func close(account: String, id: String) {
+        tasks[id]?.cancel()
+        windows[account]?[id] = nil
+    }
+
     func control(_ action: WatchAction, batch: WatchBatch, at now: Date) -> Bool {
         var window = windows[batch.account]?[batch.id]
         switch action {
@@ -118,14 +123,12 @@ final class WatchSchedule {
     }
 
     func tick(state: AppState, now: Date = .now,
-              work: @escaping @MainActor (AppState) -> [WatchBatch] = { $0.watchBatches },
               run: @escaping @MainActor (WatchRequest) async throws -> WatchReport) {
         guard !shuttingDown, let account = state.rolloutAccount, state.signedIn, state.workflow.rolloutBatching,
               let groups = windows[account], !groups.isEmpty else { return }
-        let batches = work(state)
+        let batches = state.watchBatches
         for id in groups.keys where !batches.contains(where: { $0.id == id }) {
-            tasks[id]?.cancel()
-            windows[account]?[id] = nil
+            close(account: account, id: id)
         }
         for batch in batches {
             let id = batch.id
@@ -153,7 +156,7 @@ final class WatchSchedule {
                             throw CLIRunner.Failure(message: "Couldn't verify all issues in this batch.")
                         }
                         try batch.validate()
-                        guard work(state).contains(batch) else { throw CancellationError() }
+                        guard state.watchBatches.contains(batch) else { throw CancellationError() }
                         let request = WatchRequest(batch: batch, pools: state.codespaces.pools)
                         let report = try await self.check(request, before: window.next, run: run)
                         guard request == WatchRequest(batch: batch, pools: state.codespaces.pools) else {
@@ -175,7 +178,7 @@ final class WatchSchedule {
                     } catch {
                         result.failure = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
                     }
-                    guard !Task.isCancelled, state.rolloutAccount == account, work(state).contains(batch),
+                    guard !Task.isCancelled, state.rolloutAccount == account, state.watchBatches.contains(batch),
                           let current = self.windows[account]?[id], current.started == now,
                           current.active else { return }
                     result.end = current.end

@@ -62,12 +62,13 @@ extension AppState {
     }
 
     func rolloutGroups(account: String) -> [BatchPulls] {
-        let batch = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
-        let issues = annotations.compactMap { $0.value.rollouts[account]?.batchTitle == nil ? nil : $0.key }
-        return [BatchPulls(account: account, batch: batch, issues: issues,
-                           pulls: annotations.rolloutPulls(account: account, batch: batch,
-                                                           issues: issues, statuses: mergeStatuses),
-                           progress: rolloutProgress[account]?[batch])]
+        (batches[account] ?? []).filter { !$0.closed }.map { batch in
+            let issues = Array(batch.members.keys)
+            return BatchPulls(account: account, batch: batch.id, issues: issues,
+                              pulls: annotations.rolloutPulls(account: account, batch: batch.id,
+                                                             issues: issues, statuses: mergeStatuses),
+                              progress: batch.progress)
+        }
     }
 
     var pendingPulls: [String: Set<PullMembership>] {

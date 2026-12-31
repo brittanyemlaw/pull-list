@@ -1,24 +1,10 @@
 import SwiftUI
 
-struct WatchGroup: Identifiable, Sendable {
-    let id: String
-    let name: String
-    let account: String
-    let watch: WatchWindow?
-
-    var controls: [WatchAction] {
+extension RolloutSection {
+    var watchControls: [WatchAction] {
+        guard !group.issues.isEmpty || group.pulls.contains(where: \.included) else { return [] }
         guard let watch else { return [.start] }
         return watch.active ? [.stop, .extend, .restart] : [.restart]
-    }
-}
-
-extension AppState {
-    var watchGroups: [WatchGroup] {
-        watchBatches.map { batch in
-            let name = batch.pulls.map(\.key).joined(separator: ", ")
-            return WatchGroup(id: batch.id, name: name.isEmpty ? "Watch" : "Watch: \(name)", account: batch.account,
-                              watch: watches.windows[batch.account]?[batch.id])
-        }
     }
 }
 
@@ -62,7 +48,7 @@ extension WatchFinding {
 
 struct WatchView: View {
     let state: AppState
-    let batch: WatchGroup
+    let batch: RolloutSection
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -70,11 +56,11 @@ struct WatchView: View {
                 if batch.watch?.needsAttention == true {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
-                Text(verbatim: Redactor.text(batch.name, state.redacted)).font(.headline)
+                Text("Watch").font(.headline)
                 Spacer()
-                ForEach(batch.controls, id: \.rawValue) { action in
+                ForEach(batch.watchControls, id: \.rawValue) { action in
                     Button(action.buttonTitle) {
-                        _ = state.controlWatch(action, account: batch.account, batchID: batch.id)
+                        _ = state.controlWatch(action, account: batch.group.account, batchID: batch.id.uuidString)
                     }
                 }
                 .buttonStyle(.bordered)

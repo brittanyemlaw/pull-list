@@ -106,7 +106,7 @@ Focus asks again when those details or its settings change, including local chan
 
 ### Rollout
 
-Turn on **Batch issues for rollout** to show **Board** and **Rollout** on the Mac and paired web app. A merge makes an issue eligible; it doesn't add it. Click `merged` or choose **Batch for Rollout** from the issue menu.
+Turn on **Batch issues for rollout** to show **Rollout** on the Mac and paired web app. Click `merged` or choose **Batch for Rollout** from the issue menu. If there's one active batch, the issue goes straight in. Otherwise, create your first batch or pick one. A merge alone never adds an issue.
 
 Pull List checks Build PRs and explicit GitHub links for a merge. For mentions and older links with no known source, choose **Confirm link** only if the PR belongs to that issue. This confirms the link, not the merge. Use **Add PR** with a GitHub PR URL for work outside the board, including a teammate's PR without an issue. **Remove PR** removes only that direct link.
 
@@ -118,7 +118,11 @@ Enter a percentage from 0 to 100 next to a flag and choose **Save**. Shared flag
 
 Choose **Confirm full rollout** when you're done. You can confirm even if the last reported percentages are missing or below 100%. Saving 100% doesn't confirm anything. Confirmation records the time on the Mac, not a health check. Changing the batch membership, linked PRs, flag reports or percentages clears it.
 
-The batch is local to your GitHub account. It ignores board filters and search limits. Pull List checks missing issues separately and keeps the last known details with a warning if it can't verify them. Closing an issue on GitHub or choosing **Remove from Batch** takes it off the list without deleting its flag history. Turning off the workflow hides the tab without clearing the batch. Nothing here changes flags or closes issues.
+**Also in** lists other active batches using the same flag. Each batch keeps its own percentages and confirmation time, even after a rename.
+
+Use **Rollout** to create, rename or close batches and move or remove issues. An issue can be in only one active batch. Closing a batch frees its issues for another batch and keeps the old membership on the Mac. There's no history view yet. Nothing here changes flags or closes GitHub issues.
+
+Batches are local to your GitHub account. Your previous checklist becomes **Default**. Board tabs, filters and search limits don't affect batches. Pull List checks missing issues separately and keeps the last known details with a warning if it can't verify them. A confirmed GitHub closure removes the issue from its active batch. Removing an issue doesn't delete PR reports. Turning off the workflow hides Rollout without clearing it.
 
 **Start Watch** on Mac or paired web checks a batch now and every ten minutes for two hours. **Extend** adds two hours. **Restart** starts a fresh window. Stop only affects that batch. Pull List must be running and the Mac awake. Missed checks aren’t replayed.
 
