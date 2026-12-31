@@ -97,7 +97,7 @@ struct RolloutTests {
             #expect(release.wait(timeout: .now() + 30) == .success)
         }
 
-        func waitForStart() async {
+        @MainActor func waitForStart() async {
             let entered = await withCheckedContinuation { continuation in
                 DispatchQueue.global().async {
                     continuation.resume(returning: started.wait(timeout: .now() + 30) == .success)
