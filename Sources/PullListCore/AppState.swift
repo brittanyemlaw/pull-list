@@ -1452,18 +1452,24 @@ public final class AppState {
 
     func startTest(_ pr: WorkItem) {
         guard canTest(pr), ![.running, .queued].contains(codespaceTests[pr.key]?.status) else { return }
+        enqueueTest(pr)
+        dispatchTests()
+        pollAgents()
+    }
+
+    func enqueueTest(_ pr: WorkItem) {
         let stack = testStack(for: pr).filter {
             $0.key == pr.key || ![.running, .queued, .skipped].contains(codespaceTests[$0.key]?.status)
         }
         let keys = stack.count > 1 ? stack.map(\.key) : nil
+        let order = (codespaceTests.values.compactMap(\.queueOrder).max() ?? 0) + 1
         for member in stack {
             var test = CodespaceTest(status: .queued, startedAt: Date(), updatedAt: Date(), headOid: member.headOid, progress: "waiting for a free codespace")
+            test.queueOrder = order
             test.stack = keys
             codespaceTests[member.key] = test
         }
         testStore.save(codespaceTests)
-        dispatchTests()
-        pollAgents()
     }
 
     func testStack(for pr: WorkItem) -> [WorkItem] {
@@ -1509,6 +1515,23 @@ public final class AppState {
         Set(codespaceTests.values.filter { $0.status == .running }.compactMap(\.codespace)).union(preparingTestCodespaces)
     }
 
+    func moveTest(from: Int, to: Int, revision: String) -> Bool {
+        let jobs = testJobs
+        var waiting = jobs.filter { $0.test.status == .queued }
+        guard revision == queueRevision(jobs), waiting.indices.contains(from), waiting.indices.contains(to), from != to else { return false }
+        waiting.insert(waiting.remove(at: from), at: to)
+        // Keep setup slots in place in case capacity or a disk check sends a job back.
+        var reordered = jobs
+        for (index, job) in zip(jobs.indices.filter { jobs[$0].test.status == .queued }, waiting) {
+            reordered[index] = job
+        }
+        for (index, job) in reordered.enumerated() {
+            for key in job.keys { codespaceTests[key]?.queueOrder = index + 1 }
+        }
+        testStore.save(codespaceTests)
+        return true
+    }
+
     func dispatchTests() {
         guard !dispatching, codespaceTests.values.contains(where: { $0.status == .queued }) else { return }
         dispatching = true
@@ -1522,58 +1545,62 @@ public final class AppState {
                 if requested.contains(where: { $0.enabled && $0.tests }) { try await codespaces.discover() }
             } catch {
                 for key in codespaceTests.keys where codespaceTests[key]?.status == .queued {
-                    blockTest(key, message: (error as? CLIRunner.Failure)?.message ?? error.localizedDescription)
+                    blockTest([key], message: (error as? CLIRunner.Failure)?.message ?? error.localizedDescription)
                 }
                 return
             }
             guard requested == codespaces.pools else { return }
-            let routing = codespaceRouting
-            var busy = routing.busy
-            let queued = codespaceTests.filter { $0.value.status == .queued }.sorted { $0.value.startedAt < $1.value.startedAt }
-            for (key, test) in queued where codespaceTests[key]?.status == .queued {
-                guard let pr = pullRequests.first(where: { $0.key == key }), canTest(pr), let pool = testPool(for: pr.repo) else {
-                    blockTest(key, message: "This PR needs a matching test group in Settings > Codespaces and Copilot CLI on this Mac.")
-                    continue
-                }
-                let eligible = testStack(for: pr)
-                let members = (test.stack ?? [key]).compactMap { member in
-                    codespaceTests[member]?.status == .queued ? eligible.first { $0.key == member } : nil
-                }
-                codespaceTests[key]?.stack = members.count > 1 ? members.map(\.key) : nil
-                let testers = routing.tests(in: pool)
-                guard !testers.isEmpty else {
-                    blockTest(key, message: pool.missing(in: routing.list) ?? "All matching Codespaces are reserved for agents. Add another Codespace for tests in Settings > Codespaces.")
-                    continue
-                }
-                let candidates = testCandidates(testers, since: test.startedAt)
-                guard !candidates.isEmpty else {
-                    blockTest(key, message: testers.compactMap { failedDiskChecks[$0.name]?.message }.joined(separator: "\n"))
-                    continue
-                }
-                let score = { (item: CLIRunner.Codespace) in members.reduce(0) { $0 + self.codespaceScore(item.name, for: $1) } }
-                let ranked = candidates.sorted { a, b in
-                    if a.shuttingDown != b.shuttingDown { return !a.shuttingDown }
-                    let (sa, sb) = (score(a), score(b))
-                    if sa != sb { return sa > sb }
-                    return (a.lastUsedAt ?? .distantPast) < (b.lastUsedAt ?? .distantPast)
-                }
-                guard let free = ranked.first(where: { !busy.contains($0.name) }) else { continue }
-                if let best = ranked.first, !best.shuttingDown, score(best) >= 3, score(best) > score(free),
-                   Date().timeIntervalSince(test.startedAt) < Self.codespaceHold {
-                    for member in members { codespaceTests[member.key]?.progress = "waiting for \(best.name), which already has this branch" }
-                    continue
-                }
-                busy.insert(free.name)
-                launchTest(members.isEmpty ? [pr] : members, codespace: free, hasAlternative: candidates.count > 1)
+            dispatchQueuedTests(using: codespaceRouting, eligible: canTest) { members, free, alternative in
+                launchTest(members, codespace: free, hasAlternative: alternative)
             }
         }
     }
 
-    private func blockTest(_ key: String, message: String) {
-        codespaceTests[key]?.status = .blocked
-        codespaceTests[key]?.progress = nil
-        codespaceTests[key]?.summary = message
-        codespaceTests[key]?.stack = nil
+    func dispatchQueuedTests(using routing: CodespaceRouting, eligible: (WorkItem) -> Bool,
+                             launch: ([WorkItem], CLIRunner.Codespace, Bool) -> Void) {
+        var busy = routing.busy
+        for job in testJobs where job.test.status == .queued {
+            let test = job.test
+            let members = job.members
+            guard let pr = members.first, eligible(pr), let pool = testPool(for: pr.repo) else {
+                blockTest(job.keys, message: "This PR needs a matching test group in Settings > Codespaces and Copilot CLI on this Mac.")
+                continue
+            }
+            let testers = routing.tests(in: pool)
+            guard !testers.isEmpty else {
+                blockTest(job.keys, message: pool.missing(in: routing.list) ?? "All matching Codespaces are reserved for agents. Add another Codespace for tests in Settings > Codespaces.")
+                continue
+            }
+            let candidates = testCandidates(testers, since: test.startedAt)
+            guard !candidates.isEmpty else {
+                blockTest(job.keys, message: testers.compactMap { failedDiskChecks[$0.name]?.message }.joined(separator: "\n"))
+                continue
+            }
+            let score = { (item: CLIRunner.Codespace) in members.reduce(0) { $0 + self.codespaceScore(item.name, for: $1) } }
+            let ranked = candidates.sorted { a, b in
+                if a.shuttingDown != b.shuttingDown { return !a.shuttingDown }
+                let (sa, sb) = (score(a), score(b))
+                if sa != sb { return sa > sb }
+                return (a.lastUsedAt ?? .distantPast) < (b.lastUsedAt ?? .distantPast)
+            }
+            guard let free = ranked.first(where: { !busy.contains($0.name) }) else { continue }
+            if let best = ranked.first, !best.shuttingDown, score(best) >= 3, score(best) > score(free),
+               Date().timeIntervalSince(test.startedAt) < Self.codespaceHold {
+                for member in members { codespaceTests[member.key]?.progress = "waiting for \(best.name), which already has this branch" }
+                continue
+            }
+            busy.insert(free.name)
+            launch(members, free, candidates.count > 1)
+        }
+    }
+
+    private func blockTest(_ keys: [String], message: String) {
+        for key in keys {
+            codespaceTests[key]?.status = .blocked
+            codespaceTests[key]?.progress = nil
+            codespaceTests[key]?.summary = message
+            codespaceTests[key]?.stack = nil
+        }
     }
 
     @discardableResult
@@ -1590,6 +1617,7 @@ public final class AppState {
         for member in members {
             codespaceTests[member.key]?.stack = members.count > 1 ? members.map(\.key) : nil
             codespaceTests[member.key]?.status = .running
+            codespaceTests[member.key]?.queueID = UUID()
             codespaceTests[member.key]?.runningSince = runningSince
             codespaceTests[member.key]?.codespace = codespace
             codespaceTests[member.key]?.progress = item.shuttingDown
@@ -1655,7 +1683,7 @@ public final class AppState {
                     return
                 }
                 for member in members where isCurrent(member) {
-                    blockTest(member.key, message: message)
+                    blockTest([member.key], message: message)
                 }
             }
         }
@@ -1692,9 +1720,8 @@ public final class AppState {
                 codespaceTests[key] = nil
             }
         }
-        if let stack = codespaceTests[pr.key]?.stack, codespaceTests[pr.key]?.status == .queued {
-            let eligible = Set(testStack(for: pr).map(\.key))
-            for key in stack where eligible.contains(key) && key != pr.key && codespaceTests[key]?.status == .queued { codespaceTests[key] = nil }
+        if codespaceTests[pr.key]?.status == .queued, let job = testJobs.first(where: { $0.keys.contains(pr.key) }) {
+            for key in job.keys { codespaceTests[key] = nil }
         }
         codespaceTests[pr.key] = nil
         testStore.save(codespaceTests)

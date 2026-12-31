@@ -147,6 +147,93 @@ private let spareBox = CLIRunner.Codespace(name: "spare", displayName: "Spare", 
 
 @MainActor private func testerInventory() async throws -> [CLIRunner.Codespace] { [testBox, spareBox] }
 
+@Test @MainActor func movedTestLaunchesFirstAfterRelaunchAndKeepsItsPlaceOnRetry() async throws {
+    let state = queuedStack()
+    let first = state.pullRequests[0], second = state.pullRequests[1]
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = CodespaceTestStore(directory: directory)
+    for (index, pr) in state.pullRequests.enumerated() {
+        state.codespaceTests[pr.key]?.startedAt = Date(timeIntervalSince1970: 100 + Double(index))
+        state.codespaceTests[pr.key]?.queueID = nil
+    }
+    store.save(state.codespaceTests)
+    state.codespaceTests = store.load()
+    #expect(state.workQueue.waiting.map(\.id) == [first.key, second.key])
+    let move = ["revision": state.workQueue.revision, "from": "1", "to": "0"]
+    try #require(state.moveTestFromWeb(move))
+    #expect(!state.moveTestFromWeb(move))
+    store.save(state.codespaceTests)
+    let reopened = queuedStack()
+    reopened.codespaceTests = store.load()
+    #expect(reopened.codespaceTests[first.key]?.startedAt == Date(timeIntervalSince1970: 100))
+    #expect(reopened.workQueue.waiting.map(\.id) == [second.key, first.key])
+    let stale = ["revision": reopened.workQueue.revision, "from": "0", "to": "1"]
+    let routing = CodespaceRouting(list: [testBox, spareBox], pools: reopened.codespaces.pools,
+                                   kept: [:], busyTests: [spareBox.name], busyAgents: [])
+    var tasks: [Task<Void, Never>] = []
+    reopened.dispatchQueuedTests(using: routing, eligible: { _ in true }) { members, box, alternative in
+        if let task = reopened.launchTest(members, codespace: box, hasAlternative: alternative, inventory: testerInventory,
+                                          ssh: { _, _, _ in Data("low 63488".utf8) }, start: { _, _ in
+            Issue.record("Launched on a full tester")
+            return "unexpected"
+        }) { tasks.append(task) }
+    }
+    #expect(reopened.workQueue.running.map(\.id) == [second.key])
+    #expect(reopened.codespaceTests[second.key]?.codespace == testBox.name)
+    #expect(!reopened.moveTestFromWeb(stale))
+    for task in tasks { await task.value }
+    #expect(reopened.workQueue.waiting.map(\.id) == [second.key, first.key])
+    #expect(!reopened.moveTestFromWeb(stale))
+}
+
+@Test @MainActor func queueGroupsStacksAndRejectsMovesAfterReplacementOrCancellation() throws {
+    let state = queuedStack()
+    state.codespaceTests = [:]
+    state.workflow.groupsEmojiTests = true
+    for i in state.pullRequests.indices {
+        state.pullRequests[i].headRef = "branch-\(i)"
+        state.pullRequests[i].isCrossRepository = false
+        state.update(state.pullRequests[i]) { $0.emoji = "🔥" }
+    }
+    let stack = state.pullRequests
+    let other = item(43, "Other", .success, .none, repo: "other/maps")
+    state.pullRequests.append(other)
+    state.enqueueTest(other)
+    state.enqueueTest(stack[0])
+    try #require(state.moveTest(from: 1, to: 0, revision: state.workQueue.revision))
+    #expect(state.testJobs.map(\.keys) == [stack.map(\.key), [other.key]])
+    let fields = ["revision": state.workQueue.revision, "from": "1", "to": "0"]
+    state.codespaceTests[other.key] = nil
+    state.enqueueTest(other)
+    #expect(!state.moveTestFromWeb(fields))
+    let revision = state.workQueue.revision
+    state.codespaceTests[other.key] = nil
+    state.clearTest(stack[1])
+    #expect(state.codespaceTests.isEmpty)
+    #expect(!state.moveTest(from: 0, to: 1, revision: revision))
+}
+
+@Test @MainActor func busyTestGroupDoesNotHoldUpAnotherGroup() throws {
+    let state = queuedStack()
+    let other = item(43, "Other", .success, .none, repo: "other/maps")
+    state.pullRequests.append(other)
+    state.enqueueTest(other)
+    let pools = try [("sample/atlas", testBox), (other.repo, spareBox)].map { repo, box in
+        CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: repo)),
+                      source: .names([box.name]), tests: true, agents: false, reservation: .automatic)
+    }
+    state.codespaces.save(pools)
+    let routing = CodespaceRouting(list: [testBox, spareBox], pools: pools, kept: [:], busyTests: [], busyAgents: [testBox.name])
+    var launches: [String] = []
+    state.dispatchQueuedTests(using: routing, eligible: { _ in true }) { members, box, _ in
+        #expect(box.name == spareBox.name)
+        launches += members.map(\.key)
+    }
+    #expect(launches == [other.key])
+}
+
 @Test @MainActor func lowDiskRetriesTheWholeStackOnAnotherTester() async throws {
     let state = queuedStack()
     let spare = spareBox

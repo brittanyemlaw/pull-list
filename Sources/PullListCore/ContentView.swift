@@ -6,7 +6,8 @@ struct ContentView: View {
     @Bindable var state: AppState
     @State private var listWidth: CGFloat = .infinity
     @State private var search = ""
-    @State private var showingRollout: Bool
+    enum ViewTab: String { case board, queue, rollout }
+    @State private var viewTab: ViewTab
     @State private var selectedTab: UUID?
     @State private var editingTab = false
     @State private var renaming = false
@@ -16,9 +17,9 @@ struct ContentView: View {
     @State private var viewport = BoardViewport()
     @State private var moveRevision = 0
 
-    init(state: AppState, collapsed: Set<String> = [], showingRollout: Bool = false) {
+    init(state: AppState, collapsed: Set<String> = [], viewTab: ViewTab = .board) {
         self.state = state
-        _showingRollout = State(initialValue: showingRollout)
+        _viewTab = State(initialValue: viewTab)
         _collapsed = State(initialValue: collapsed)
     }
 
@@ -54,7 +55,9 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             if state.signedIn { tabs }
-            if showingRollout, state.workflow.rolloutBatching, state.signedIn {
+            if viewTab == .queue, state.signedIn {
+                QueueView(state: state)
+            } else if viewTab == .rollout, state.workflow.rolloutBatching, state.signedIn {
                 rollout
             } else {
                 BoardHeader(state: state, search: $search, selectedTab: selectedTab, repositoryMenu: repositoryMenu)
@@ -63,7 +66,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: state.workflow.rolloutBatching && state.signedIn) { _, enabled in
-            if !enabled { showingRollout = false }
+            if !enabled && viewTab == .rollout { viewTab = .board }
         }
         .onChange(of: state.boardTab(selectedTab)?.id) { _, id in
             if id == nil {
@@ -77,11 +80,11 @@ struct ContentView: View {
         }
     }
 
-    private func tabButton(_ title: String, id: UUID? = nil, rollout: Bool = false) -> some View {
-        let active = showingRollout == rollout && (rollout || selectedTab == id)
+    private func tabButton(_ title: String, id: UUID? = nil, tab: ViewTab = .board) -> some View {
+        let active = viewTab == tab && (tab != .board || selectedTab == id)
         return Button {
-            showingRollout = rollout
-            if !rollout { selectedTab = id }
+            viewTab = tab
+            if tab == .board { selectedTab = id }
         } label: {
             Text(verbatim: title).fontWeight(active ? .semibold : .regular).lineLimit(1).frame(maxWidth: 190)
         }
@@ -90,7 +93,7 @@ struct ContentView: View {
             if active { Capsule().fill(Color.accentColor).frame(height: 3).offset(y: 4) }
         }
         .accessibilityAddTraits(active ? .isSelected : [])
-        .id(rollout ? "rollout" : id?.uuidString ?? "board")
+        .id(id?.uuidString ?? tab.rawValue)
     }
 
     private var tabs: some View {
@@ -102,12 +105,13 @@ struct ContentView: View {
                         ForEach(state.boardTabs) { tab in
                             tabButton(Redactor.text(tab.name, state.redacted), id: tab.id)
                         }
-                        if state.workflow.rolloutBatching { tabButton("Rollout", rollout: true) }
+                        tabButton("Queue", tab: .queue)
+                        if state.workflow.rolloutBatching { tabButton("Rollout", tab: .rollout) }
                     }
                     .padding(4)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .onChange(of: showingRollout ? "rollout" : selectedTab?.uuidString ?? "board") { _, id in
+                .onChange(of: viewTab == .board ? selectedTab?.uuidString ?? "board" : viewTab.rawValue) { _, id in
                     proxy.scrollTo(id, anchor: .center)
                 }
             }
@@ -140,7 +144,7 @@ struct ContentView: View {
                             if let selectedTab { state.renameTab(selectedTab, to: tabName) }
                         } else {
                             selectedTab = state.createTab(tabName, copying: selectedTab, includeNew: includeNew)
-                            showingRollout = false
+                            viewTab = .board
                         }
                         editingTab = false
                     }

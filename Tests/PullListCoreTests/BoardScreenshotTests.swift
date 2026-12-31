@@ -463,7 +463,51 @@ struct MacInterfaceTests {
     batch.pullRequests.removeLast()
     await batch.refreshBatch { _ in throw URLError(.timedOut) }?.value
     try await captureWebBoard(batch, in: directory, rollout: true)
-    try await captureMacBoard(batch, in: directory, name: "rollout", rollout: true)
+    try await captureMacBoard(batch, in: directory, name: "rollout", tab: .rollout)
+    try await captureQueue(in: directory)
+}
+
+@MainActor private func captureQueue(in directory: URL) async throws {
+    let items = [
+        item(41, "Add offline maps", .success, .none),
+        item(42, "Filter routes by distance", .success, .none, repo: "sample/routes"),
+        item(43, "Show trail conditions", .success, .none),
+        item(44, "Update map tiles", .failure, .none)
+    ]
+    let state = AppState(previewItems: items)
+    let start = Date().addingTimeInterval(-420)
+    for (i, pr) in items.prefix(2).enumerated() {
+        state.codespaceTests[pr.key] = CodespaceTest(status: .queued, startedAt: start, updatedAt: start, queueOrder: i + 1,
+                                                    progress: "waiting for a free codespace")
+    }
+    state.codespaceTests[items[2].key] = CodespaceTest(status: .running, startedAt: start, updatedAt: start,
+                                                       runningSince: start, progress: "Running tests", codespace: "atlas-tests")
+    state.queuedReruns[items[3].key] = .init(targets: [], headOid: nil, since: start)
+    try await captureMacBoard(state, in: directory, name: "queue", tab: .queue)
+    let html = WebPages.list([], repositories: [], queue: state.workQueue)
+    try await withWebPage(html, appearance: .aqua) { web, width in
+        try await capture(web, to: directory.appendingPathComponent("queue-web-\(width).png"))
+        let moves = try await web.evaluateJavaScript("""
+        (() => {
+          if (document.documentElement.scrollWidth > innerWidth ||
+              document.querySelectorAll('.jobs form').length !== 2 ||
+              document.querySelectorAll('.jobs a').length !== 3) return [];
+          const moves = [];
+          document.addEventListener('submit', e => {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            const fields = new FormData(e.target);
+            moves.push([fields.get('revision'), fields.get('from'), e.submitter?.value ?? fields.get('to')]);
+          }, true);
+          const rows = document.querySelectorAll('[data-position]');
+          rows[0].querySelector('button:enabled').click();
+          rows[1].querySelector('button:enabled').click();
+          return moves;
+        })()
+        """)
+        let revision = state.workQueue.revision
+        #expect(moves as? [[String]] == [[revision, "0", "1"], [revision, "1", "0"]])
+    }
 }
 
 @MainActor private func visibleText(in view: NSView) throws -> [String] {
@@ -888,18 +932,18 @@ struct MacInterfaceTests {
     }
 }
 
-@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false) async throws {
-    let expected = rollout ? 4 : state.pullRequests.count
+@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, tab: ContentView.ViewTab = .board) async throws {
+    let expected = tab == .rollout ? 4 : state.pullRequests.count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
-            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 565 : height)
+            let frame = NSRect(x: 0, y: 0, width: width, height: tab == .board ? height : 565)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = try #require(NSAppearance(named: appearance))
-            let host = NSHostingView(rootView: ContentView(state: state, showingRollout: rollout).background(Color(nsColor: .windowBackgroundColor)))
+            let host = NSHostingView(rootView: ContentView(state: state, viewTab: tab).background(Color(nsColor: .windowBackgroundColor)))
             window.contentView = host
             window.setContentSize(frame.size)
 
-            try await waitForRows(expected, in: host, window: window)
+            if tab != .queue { try await waitForRows(expected, in: host, window: window) }
             try capture(host, in: window, to: directory.appendingPathComponent("\(name)-\(size)-\(theme).png"))
         }
     }

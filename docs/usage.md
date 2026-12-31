@@ -161,6 +161,16 @@ For Plan, Build, and Draft ADR outside the cloud, you can add extra repositories
 
 Pull List appends the CI reporting rules to custom Autofix and Fixhelp prompts. Remove any custom instruction to fix every red check or mark every external CI failure as blocked. Use **Restore Default** in each agent's prompt editor only if you want to discard its customizations.
 
+## Queue
+
+Open **Queue** on the Mac or a paired device to see waiting tests, running tests and pending CI reruns across all repositories. Board filters don't apply here. Select a test to see its details and actions.
+
+Drag a waiting test by its handle onto another row or use the up and down arrows. The Mac saves the order. New tests, including Auto requests, go to the end. A stack tested together moves as one job.
+
+The first eligible test gets the next free tester. A test waiting for a particular branch or group doesn't hold up other groups. Once setup starts you can't move it. If setup sends it back to the queue, it keeps its place.
+
+CI reruns retry independently on refresh for up to 30 minutes. You can't reorder them.
+
 ## Codespaces
 
 New installations have no groups. A group tells Pull List **which work it covers** and **which Codespaces it can use**. These can be different repositories. For example, PRs across `team` can use Codespaces created from `team/dev`.

@@ -354,12 +354,14 @@ final class WebServer {
                 return redirect("/pair")
             }
             let showingRollout = request.uri.queryParameters["rollout"] != nil
+            let showingQueue = request.uri.queryParameters["queue"] != nil
             let id = tabID(request)
-            let (rows, repositories, tabs, unread, hideRequested, redacted, auto, pool, autoOnAllowed, rollout, error) = await MainActor.run {
+            let (rows, repositories, tabs, unread, hideRequested, redacted, auto, pool, autoOnAllowed, rollout, error, queue) = await MainActor.run {
                 let state = AppState.shared
-                return (state.webRows(in: id), state.repositories(in: id), state.boardTabs, state.unreadOnly(in: id),
+                return (showingQueue ? [] : state.webRows(in: id), state.repositories(in: id), state.boardTabs, state.unreadOnly(in: id),
                         state.hideRequested(in: id), state.redacted,
-                        state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows, state.errorMessage)
+                        state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows, state.errorMessage,
+                        showingQueue ? state.workQueue : nil)
             }
             if request.uri.queryParameters["tab"] != nil && !tabs.contains(where: { $0.id == id }) {
                 return redirect("/?stale=1")
@@ -370,7 +372,7 @@ final class WebServer {
                 : request.uri.queryParameters["stale"] != nil ? "That had already changed, so nothing was done. Here's the current list." : error
             return html(WebPages.list(rows, repositories: repositories, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice,
                                       rollout: rollout, showingRollout: showingRollout, boardTabs: tabs, tabID: id,
-                                      unreadOnly: unread, hideRequested: hideRequested, redacted: redacted))
+                                      unreadOnly: unread, hideRequested: hideRequested, redacted: redacted, queue: queue))
         }
         router.get("/pair") { _, _ -> Response in
             html(WebPages.pair(error: nil))
@@ -447,6 +449,13 @@ final class WebServer {
             WebServer.log("menu \(command) on \(key): \(next.map { $0.hasPrefix("/?refused") ? "refused" : "done" } ?? "stale")")
             return redirect(next ?? "/?stale=1", from: request)
         }
+        router.post("/queue") { request, _ -> Response in
+            if let refusal = await refuse(request) { return refusal }
+            let body = try await request.body.collect(upTo: 1024)
+            let fields = WebPages.form(String(buffer: body))
+            let moved = await AppState.shared.moveTestFromWeb(fields)
+            return redirect(moved ? "/?queue=1" : "/?queue=1&stale=1")
+        }
         router.post("/tabs") { request, _ -> Response in
             if let refusal = await refuse(request) { return refusal }
             let body = try await request.body.collect(upTo: 4096)
@@ -509,6 +518,12 @@ final class WebServer {
 }
 
 extension AppState {
+    func moveTestFromWeb(_ fields: [String: String]) -> Bool {
+        guard let revision = fields["revision"], let from = fields["from"].flatMap(Int.init),
+              let to = fields["to"].flatMap(Int.init) else { return false }
+        return moveTest(from: from, to: to, revision: revision)
+    }
+
     func editTabFromWeb(_ fields: [String: String], target: String?) -> String {
         let id = target.flatMap(UUID.init(uuidString:))
         let stale = "/?stale=1"
@@ -635,6 +650,13 @@ enum WebPages {
     .tab-editor { display: grid; gap: 8px; }
     .tab-editor input:not([type=checkbox]) { min-width: 0; font-size: 16px; padding: 8px; }
     .tabs a[aria-current] { border-bottom: 3px solid var(--accent); font-weight: 600; }
+    .jobs h2 { font-size: 17px; margin: 18px 14px 6px; }
+    .jobs li { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 14px; }
+    .jobs .job { flex: 1 1 160px; overflow-wrap: anywhere; }
+    .jobs .meta { white-space: normal; }
+    .jobs form { display: flex; gap: 6px; margin-left: auto; }
+    .jobs .grip { cursor: grab; touch-action: none; user-select: none; padding: 10px; }
+    .jobs [data-target] { outline: 2px solid Highlight; outline-offset: -2px; }
     .rollout li { display: flex; flex-wrap: wrap; align-items: flex-start; padding: 14px; gap: 12px; }
     .rollout section { flex: 1 1 230px; min-width: 0; overflow-wrap: anywhere; }
     .rollout h2 { font-size: 16px; margin: 3px 0 8px; }
@@ -949,7 +971,7 @@ enum WebPages {
         let start = null, pull = 0;
         const limit = 70;
         const bar = () => document.getElementById('ptr');
-        addEventListener('touchstart', e => { if (scrollY <= 0 && !top() && !e.target.closest('.repos')) start = e.touches[0].clientY; }, { passive: true });
+        addEventListener('touchstart', e => { if (scrollY <= 0 && !top() && !e.target.closest('.repos, .grip')) start = e.touches[0].clientY; }, { passive: true });
         addEventListener('touchmove', e => {
           if (start === null) return;
           pull = Math.max(0, e.touches[0].clientY - start);
@@ -968,7 +990,43 @@ enum WebPages {
           pull = 0;
         });
 
-        const busy = () => document.hidden || opening || start !== null ||
+        let moving = null;
+        const stopMove = () => {
+          moving?.target?.removeAttribute('data-target');
+          moving = null;
+        };
+        document.addEventListener('pointerdown', e => {
+          const grip = e.target.closest('.jobs .grip');
+          if (!grip || e.button !== 0 || !e.isPrimary) return;
+          grip.setPointerCapture(e.pointerId);
+          moving = {id: e.pointerId, row: grip.closest('li')};
+        });
+        const markJob = e => {
+          if (moving?.id !== e.pointerId) return;
+          moving.target?.removeAttribute('data-target');
+          const row = document.elementFromPoint(e.clientX, e.clientY)?.closest('li[data-position]');
+          moving.target = row && row !== moving.row ? row : null;
+          moving.target?.setAttribute('data-target', '');
+        };
+        document.addEventListener('pointermove', markJob);
+        document.addEventListener('pointerup', e => {
+          if (moving?.id !== e.pointerId) return;
+          markJob(e);
+          const {row, target} = moving;
+          stopMove();
+          if (!target) return;
+          const form = row.querySelector('form');
+          const destination = document.createElement('input');
+          destination.type = 'hidden';
+          destination.name = 'to';
+          destination.value = target.dataset.position;
+          form.append(destination);
+          form.requestSubmit();
+          destination.remove();
+        });
+        document.addEventListener('lostpointercapture', stopMove);
+        document.addEventListener('keydown', e => { if (e.key === 'Escape') stopMove(); });
+        const busy = () => moving || document.hidden || opening || start !== null ||
           document.activeElement !== document.body || document.querySelector('dialog[open], .tabs details[open], .repos[open]');
         setInterval(async () => {
           if (busy()) return;
@@ -1061,6 +1119,12 @@ enum WebPages {
           if (layer && url.pathname !== '/' && fill(layer, url.pathname + url.search, html)) return;
           if (!onList) return location.replace(response.url);
           swap(html);
+          if (form.closest('.jobs') && url.searchParams.has('queue')) {
+            const row = document.querySelector(`.jobs [data-position="${Number(data.get('to'))}"]`);
+            const direction = Number(data.get('to')) < Number(data.get('from')) ? 'first' : 'last';
+            const control = row?.querySelector(`button:${direction}-of-type:enabled`) || row?.querySelector('button:enabled');
+            control?.focus();
+          }
         } catch (error) {
           form.submit();
         }
@@ -1136,6 +1200,31 @@ enum WebPages {
         return "<span class=\"pool\(pool.inUse == pool.total ? " full" : "")\" aria-label=\"\(label)\">\(Octicons.svg(for: "shippingbox"))\(pool.inUse)/\(pool.total)\(queued)</span>"
     }
 
+    private static func jobs(_ queue: WorkQueue) -> String {
+        func section(_ heading: String, _ rows: [WorkQueue.Row], movable: Bool = false) -> String {
+            let title = "<h2>\(heading)</h2>"
+            guard !rows.isEmpty else { return title + "<p>None</p>" }
+            let items = rows.enumerated().map { index, row in
+                let label = escape(row.title)
+                let link = row.pr.map { "<a href=\"/item?key=\(query($0.key))&amp;pane=test\">\(label)</a>" } ?? label
+                let content = "<div class=\"job\">\(link)<div class=\"meta\">\(AppState.shortAge(row.since)) · \(escape(row.detail))</div></div>"
+                guard movable else { return "<li>\(content)</li>" }
+                return """
+                <li data-position="\(index)"><span class="grip" aria-hidden="true">☰</span>\(content)
+                <form class="act" action="/queue" method="post">
+                <input type="hidden" name="revision" value="\(escape(queue.revision))">
+                <input type="hidden" name="from" value="\(index)">
+                <button name="to" value="\(index - 1)" aria-label="Move up: \(label)"\(index == 0 ? " disabled" : "")>↑</button>
+                <button name="to" value="\(index + 1)" aria-label="Move down: \(label)"\(index == rows.count - 1 ? " disabled" : "")>↓</button>
+                </form></li>
+                """
+            }.joined()
+            return title + "<ul role=\"list\">\(items)</ul>"
+        }
+        return "<div class=\"jobs\">" + section("Waiting tests", queue.waiting, movable: true)
+            + section("Running tests", queue.running) + section("Pending CI reruns", queue.reruns) + "</div>"
+    }
+
     private static func checklist(_ rows: [RolloutRow]) -> String {
         guard !rows.isEmpty else {
             return "<p class=\"empty\">No issues batched. Choose Batch for Rollout on an issue on the board.</p>"
@@ -1194,16 +1283,17 @@ enum WebPages {
 
     static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil,
                      rollout: [RolloutRow]? = nil, showingRollout: Bool = false, boardTabs: [BoardTab] = [],
-                     tabID: UUID? = nil, unreadOnly: Bool = false, hideRequested: Bool = false, redacted: Bool = false) -> String {
-        let selected = showingRollout && rollout != nil
+                     tabID: UUID? = nil, unreadOnly: Bool = false, hideRequested: Bool = false, redacted: Bool = false,
+                     queue: WorkQueue? = nil) -> String {
+        let selected = queue != nil || (showingRollout && rollout != nil)
         let current = " aria-current=\"page\""
         let active = boardTabs.first { $0.id == tabID }
         let custom = boardTabs.map { tab in
             "<a href=\"/?tab=\(tab.id)\"\(!selected && active?.id == tab.id ? current : "")>\(escape(Redactor.text(tab.name, redacted)))</a>"
         }.joined()
-        let batch = rollout == nil ? "" : "<a href=\"\(escape(tabPath("/?rollout=1", active?.id)))\"\(selected ? current : "")>Rollout</a>"
+        let batch = rollout == nil ? "" : "<a href=\"\(escape(tabPath("/?rollout=1", active?.id)))\"\(selected && queue == nil ? current : "")>Rollout</a>"
         let tabs = """
-        <nav class="tabs" aria-label="View"><section><a href="/"\(!selected && active == nil ? current : "")>Board</a>\(custom)\(batch)</section>
+        <nav class="tabs" aria-label="View"><section><a href="/"\(!selected && active == nil ? current : "")>Board</a>\(custom)<a href="/?queue=1"\(queue != nil ? current : "")>Queue</a>\(batch)</section>
         <details><summary aria-label="New Board Tab">+</summary>
         <form class="tab-editor" method="post" action="\(tabPath("/tabs", active?.id))">
         <input type="hidden" name="op" value="create">
@@ -1285,7 +1375,7 @@ enum WebPages {
         <header class="board-header"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(inTab(controls, active?.id))</header>\(tabs)
         <div id="ptr" aria-live="polite"></div>
         \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main>
-        \(selected ? inTab(checklist(rollout ?? []), active?.id) : inTab(board, active?.id))</main><script src="/app.js"></script></body></html>
+        \(queue.map(jobs) ?? inTab(selected ? checklist(rollout ?? []) : board, active?.id))</main><script src="/app.js"></script></body></html>
         """
     }
 }
