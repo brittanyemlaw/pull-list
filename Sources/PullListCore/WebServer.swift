@@ -870,9 +870,22 @@ enum WebPages {
       };
       if (onList) { updateGroups(); showTab(); }
 
-      const swap = html => {
+      const rolloutKey = data => JSON.stringify(['batchAccount', 'key', 'flag'].map(name => data.get(name)));
+      const swap = (html, saved = null) => {
         if (document.querySelector('.merge-confirm[open]')) return;
         const next = new DOMParser().parseFromString(html, 'text/html');
+        const drafts = new Map();
+        const percentages = '.progress input[name="percentage"]';
+        for (const input of document.querySelectorAll(percentages)) {
+          if (input.value) drafts.set(rolloutKey(new FormData(input.form)), input.value);
+        }
+        if (saved && drafts.get(rolloutKey(saved)) === saved.get('percentage')) {
+          drafts.delete(rolloutKey(saved));
+        }
+        for (const input of next.querySelectorAll(percentages)) {
+          const draft = drafts.get(rolloutKey(new FormData(input.form)));
+          if (draft) input.value = draft;
+        }
         const y = scrollY;
         document.body.replaceChildren(...next.body.childNodes);
         updateGroups();
@@ -1069,7 +1082,9 @@ enum WebPages {
           const layer = form.closest('.layer');
           if (layer && url.pathname !== '/' && fill(layer, url.pathname + url.search, html)) return;
           if (!onList) return location.replace(response.url);
-          swap(html);
+          const recorded = data.get('cmd') === 'recordRollout' && response.ok &&
+            url.searchParams.has('rollout') && !url.searchParams.has('stale');
+          swap(html, recorded ? data : null);
         } catch (error) {
           form.submit();
         }

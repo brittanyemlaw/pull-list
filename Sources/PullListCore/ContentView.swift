@@ -183,7 +183,7 @@ struct ContentView: View {
                     if let group, let progress = group.progress {
                         ForEach(progress.targets.flags.sorted(), id: \.self) { flag in
                             RolloutEditor(state: state, account: group.account, progress: progress, flag: flag)
-                                .id(progress.revision.uuidString + flag)
+                                .id([group.account, progress.id.uuidString, flag])
                         }
                     }
                     if let group {

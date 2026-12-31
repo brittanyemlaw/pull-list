@@ -344,7 +344,7 @@ struct MacInterfaceTests {
         let issue = item(40, "Offline maps", .none, .none, issue: true)
         let state = AppState(previewItems: [issue])
         state.workflow.rolloutBatching = true
-        let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/140", "featureFlags": ["maps&routes"]]))
+        let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/140", "featureFlags": ["maps&routes", "tiles"]]))
         state.annotations.record([report], issue: issue.key, account: "preview")
         state.annotations[report.key]?.rollouts["preview"]?.merge = VerifiedMerge(url: report.url, mergedAt: .now)
         state.perform(.batchForRollout, on: issue)
@@ -368,6 +368,30 @@ struct MacInterfaceTests {
             #expect((progress.confirmedAt != nil) == value.isEmpty)
             #expect(progress.percentages["maps&routes"] == (value == "0" ? 0 : 75))
         }
+        let page = WebPages.list([], repositories: [], rollout: state.rolloutRows, pulls: state.batchPulls.first, showingRollout: true)
+        let web = try await loadWebBoard(page)
+        let drafts = try await web.callAsyncJavaScript("""
+        const inputs = () => document.querySelectorAll('.progress input[name=percentage]');
+        const [first, second] = inputs();
+        first.value = '25';
+        second.value = '50';
+        let url = 'https://board.invalid/?rollout=1';
+        window.fetch = async () => ({ok: true, url, text: async () => page});
+        await timers[\(AppState.boardRefreshSeconds * 1000)]();
+        if (first.isConnected || inputs()[0].value !== '25' || inputs()[1].value !== '50') return 'poll';
+        const submit = async () => {
+          const input = inputs()[0];
+          input.form.requestSubmit();
+          await new Promise(resolve => setTimeout(resolve, 0));
+          return !input.isConnected;
+        };
+        url += '&stale=1';
+        if (!await submit() || inputs()[0].value !== '25') return 'stale';
+        url = 'https://board.invalid/?rollout=1';
+        if (!await submit() || inputs()[0].value !== '' || inputs()[1].value !== '50') return 'save';
+        return 'ok';
+        """, arguments: ["page": page], in: nil, contentWorld: .page)
+        #expect(drafts as? String == "ok")
     }
 
     @Test func newIssueSheetAllowsEditingSuggestedRepository() async throws {
@@ -649,21 +673,7 @@ struct MacInterfaceTests {
     NSApp.run()
 }
 
-@MainActor private func checkWebBoardNavigation() async throws {
-    _ = NSApplication.shared
-    let pr = item(42, String(repeating: "Keep downloaded maps available offline ", count: 5), .success, .none)
-    let state = AppState(previewItems: [pr])
-    state.chats[pr.key] = ChatThread(base: "chat")
-    state.codespaceTests[pr.key] = CodespaceTest(status: .running, startedAt: Date(), updatedAt: Date())
-    let row = state.webRow(pr)
-    let panel = WebItem(row: row, menu: [], notes: "", run: nil, test: nil, chat: state.chats[pr.key],
-                        canRunAgent: false, buildDisabled: false, pane: .chat, canChat: true)
-    let tabs = (1...20).map { BoardTab(id: UUID(), name: "Region \($0)", includeNew: true, visible: []) }
-    let board = WebPages.list([
-        BoardEntry(id: "group", depth: 0, content: .heading("Maps")),
-        BoardEntry(id: "nested", depth: 1, content: .heading("Regions")),
-        BoardEntry(id: pr.key, depth: 2, content: .item(row, childCount: 0))
-    ], repositories: state.boardRepositories, rollout: [], boardTabs: tabs)
+@MainActor private func loadWebBoard(_ board: String) async throws -> WKWebView {
     let html = board.replacingOccurrences(of: "\"/logo.svg\"", with: "\"data:,\"")
         .replacingOccurrences(of: "<script src=\"/app.js\"></script>", with: """
         <script>
@@ -682,6 +692,25 @@ struct MacInterfaceTests {
         try await Task.sleep(for: .milliseconds(20))
     }
     try #require(!web.isLoading)
+    return web
+}
+
+@MainActor private func checkWebBoardNavigation() async throws {
+    _ = NSApplication.shared
+    let pr = item(42, String(repeating: "Keep downloaded maps available offline ", count: 5), .success, .none)
+    let state = AppState(previewItems: [pr])
+    state.chats[pr.key] = ChatThread(base: "chat")
+    state.codespaceTests[pr.key] = CodespaceTest(status: .running, startedAt: Date(), updatedAt: Date())
+    let row = state.webRow(pr)
+    let panel = WebItem(row: row, menu: [], notes: "", run: nil, test: nil, chat: state.chats[pr.key],
+                        canRunAgent: false, buildDisabled: false, pane: .chat, canChat: true)
+    let tabs = (1...20).map { BoardTab(id: UUID(), name: "Region \($0)", includeNew: true, visible: []) }
+    let board = WebPages.list([
+        BoardEntry(id: "group", depth: 0, content: .heading("Maps")),
+        BoardEntry(id: "nested", depth: 1, content: .heading("Regions")),
+        BoardEntry(id: pr.key, depth: 2, content: .item(row, childCount: 0))
+    ], repositories: state.boardRepositories, rollout: [], boardTabs: tabs)
+    let web = try await loadWebBoard(board)
     let boardVisible = try await web.callAsyncJavaScript("""
     const strip = document.querySelector('.tabs section');
     const board = strip.querySelector('a[aria-current]').getBoundingClientRect();
