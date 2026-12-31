@@ -636,6 +636,11 @@ enum WebPages {
     .tab-editor { display: grid; gap: 8px; }
     .tab-editor input:not([type=checkbox]) { min-width: 0; font-size: 16px; padding: 8px; }
     .tabs a[aria-current] { border-bottom: 3px solid var(--accent); font-weight: 600; }
+    .rollout-pulls { padding: 14px; overflow-wrap: anywhere; }
+    .rollout-pulls h2 { margin: 0 0 10px; font-size: 16px; }
+    .rollout-pulls form { display: flex; align-items: end; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+    .rollout-pulls label { display: grid; gap: 4px; font-size: 14px; }
+    .rollout-pulls input { min-width: 0; max-width: 100%; }
     .rollout li { display: flex; flex-wrap: wrap; align-items: flex-start; padding: 14px; gap: 12px; }
     .rollout section { flex: 1 1 230px; min-width: 0; overflow-wrap: anywhere; }
     .rollout h2 { font-size: 16px; margin: 3px 0 8px; }
