@@ -16,13 +16,17 @@ struct CleanupBatch: Codable, Equatable, Sendable {
 struct CleanupTarget: Codable, Hashable, Sendable {
     let flag: String
     let repo: String
-    let batches: [String]
+    var batches: [String]
     let sources: [String]
+
+    func includesSources(of target: CleanupTarget) -> Bool {
+        flag == target.flag && repo == target.repo && Set(sources).isSuperset(of: target.sources)
+    }
 }
 
 struct CleanupDraft: Codable, Equatable, Sendable {
     let branch: String
-    let targets: [CleanupTarget]
+    var targets: [CleanupTarget]
     var base: String?
     var number: Int?
     var failure: String?
@@ -33,7 +37,7 @@ struct CleanupDraft: Codable, Equatable, Sendable {
     var url: URL? { number.flatMap { URL(string: "https://github.com/\(repo)/pull/\($0)") } }
 
     func covers(_ target: CleanupTarget) -> Bool {
-        targets.contains { $0.flag == target.flag && $0.repo == target.repo && $0.sources == target.sources }
+        targets.contains { $0.includesSources(of: target) && Set($0.batches).isSuperset(of: target.batches) }
     }
 }
 
@@ -45,6 +49,7 @@ struct CleanupPreview: Sendable {
         let draft: CleanupDraft?
 
         var label: String { "\(target.flag) · \(target.repo) · \(names.joined(separator: ", "))" }
+        var needsCheck: Bool { blockers.isEmpty && (draft?.number == nil || draft?.base != nil) }
         var status: String {
             if !blockers.isEmpty { return "Waiting for " + blockers.joined(separator: ", ") }
             if let failure = draft?.failure { return failure }
@@ -60,7 +65,7 @@ struct CleanupPreview: Sendable {
     var closures: [ClosurePreview] = []
 
     var pending: [CleanupTarget] {
-        rows.filter { $0.blockers.isEmpty && $0.draft?.number == nil }.map(\.target)
+        rows.filter(\.needsCheck).map(\.target)
     }
 
     init(error: String) {
@@ -93,7 +98,7 @@ struct CleanupPreview: Sendable {
         }
         self.rows = rows
         self.notice = running ? "Checking GitHub and cleaning up flags…" : notice
-        if running || !rows.contains(where: { $0.blockers.isEmpty && $0.draft?.number == nil }) {
+        if running || !rows.contains(where: \.needsCheck) {
             token = nil
         } else {
             struct Scope: Encodable {
@@ -217,24 +222,45 @@ final class RolloutCleanup {
         let current = { @MainActor in enabled() && self.batches(account) == snapshot }
         return Task {
             defer { running = false }
+            @MainActor func recover(_ saved: CleanupDraft) async throws -> CleanupDraft {
+                var draft = saved
+                if let base = draft.base {
+                    do {
+                        try await wait(base)
+                        draft.base = nil
+                    } catch {
+                        if !CLIRunner.isAlive(base) { draft.base = nil }
+                        draft.failure = error.localizedDescription
+                    }
+                    try save(draft, account: account)
+                }
+                guard enabled() else { return draft }
+                if draft.number == nil { draft.number = try await lookup(draft) }
+                if let failure = draft.failure, draft.base != nil {
+                    try save(draft, account: account)
+                    throw GitHubError(message: failure)
+                }
+                if draft.number != nil { draft.failure = nil }
+                return draft
+            }
+
             let groups = Dictionary(grouping: preview.pending, by: \.repo)
             for (repo, targets) in groups.sorted(by: { $0.key < $1.key }) {
                 do {
                     var pending = targets
-                    for var old in records[account] ?? [] where old.repo == repo && pending.contains(where: old.covers) {
+                    for saved in records[account] ?? [] where saved.repo == repo {
+                        let overlaps = pending.contains { target in saved.targets.contains { $0.flag == target.flag } }
+                        guard saved.base != nil || overlaps else { continue }
                         guard current() else { throw GitHubError(message: "Cleanup changed. Review the current preview.") }
-                        if let base = old.base {
-                            do { try await wait(base) }
-                            catch {
-                                if CLIRunner.isAlive(base) { throw error }
-                                old.failure = error.localizedDescription
-                            }
-                            old.base = nil
-                        }
+                        var old = try await recover(saved)
                         guard enabled() else { return }
-                        if let number = try await lookup(old) {
-                            old.number = number
-                            old.failure = nil
+                        if old.number != nil {
+                            for index in old.targets.indices {
+                                let saved = old.targets[index]
+                                if let target = pending.first(where: saved.includesSources) {
+                                    old.targets[index].batches = Set(saved.batches).union(target.batches).sorted()
+                                }
+                            }
                             pending.removeAll(where: old.covers)
                         }
                         try save(old, account: account)
@@ -252,21 +278,10 @@ final class RolloutCleanup {
                     } catch {
                         draft.failure = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
                     }
-                    if let base = draft.base {
-                        try save(draft, account: account)
-                        do { try await wait(base) }
-                        catch {
-                            if CLIRunner.isAlive(base) { throw error }
-                            draft.failure = error.localizedDescription
-                        }
-                    }
-                    draft.base = nil
                     try save(draft, account: account)
+                    draft = try await recover(draft)
                     guard enabled() else { return }
-                    draft.number = try await lookup(draft)
-                    if draft.number != nil {
-                        draft.failure = nil
-                    } else if draft.failure == nil {
+                    if draft.number == nil && draft.failure == nil {
                         draft.failure = "Couldn't find a cleanup PR. Retry to check GitHub again."
                     }
                     try save(draft, account: account)
