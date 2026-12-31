@@ -551,9 +551,11 @@ struct MacInterfaceTests {
 
 @MainActor private func checkRolloutForms(_ state: AppState) async throws {
     let saved = state.annotations
+    let savedStatuses = state.mergeStatuses
     let html = WebPages.list([], repositories: [], rollout: state.rollout, showingRollout: true)
     try await withWebPage(html, appearance: .aqua) { web, _ in
         state.annotations = saved
+        state.mergeStatuses = savedStatuses
         state.mergeLookup = { key in
             VerifiedMerge(url: "https://github.com/" + key.replacingOccurrences(of: "#", with: "/pull/"), mergedAt: .now)
         }
