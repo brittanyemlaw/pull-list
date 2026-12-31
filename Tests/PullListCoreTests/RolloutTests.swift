@@ -485,7 +485,8 @@ struct RolloutTests {
             return state.runFromWeb(key: issue, command: command, fields: form)
         }
         func board() -> String { WebPages.list(state.webRows(in: nil), repositories: []) }
-        #expect(board().contains("data-batch-picker"))
+        let picker = #"<dialog class="batch-picker""#
+        #expect(board().contains(picker))
         #expect(post("batchForRollout", ["name": "First"]) == "/#\(WebPages.anchor(issue))")
         let one = try #require(state.membership(issue)?.batch)
         #expect(post("createBatch", ["name": "Second"]) == "/?rollout=1")
@@ -500,10 +501,10 @@ struct RolloutTests {
         #expect(state.membership(issue)?.batch == two)
         #expect(post("closeBatch", ["batch": two.uuidString]) == "/?rollout=1")
         state.pullRequests = [first]
-        #expect(!board().contains("data-batch-picker"))
+        #expect(!board().contains(picker))
         #expect(board().contains(one.uuidString))
         state.createBatch("Third")
-        #expect(board().contains("data-batch-picker"))
+        #expect(board().contains(picker))
         let beforeSwitch = state.batchRevision
         state.rolloutAccount = "other"
         #expect(post("batchForRollout", ["name": "Wrong account"], revision: beforeSwitch) == "/?stale=1")
