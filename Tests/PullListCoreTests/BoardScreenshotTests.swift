@@ -347,9 +347,9 @@ struct MacInterfaceTests {
         let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/140", "featureFlags": ["maps&routes"]]))
         state.annotations.record([report], issue: issue.key, account: "preview")
         state.annotations[report.key]?.rollouts["preview"]?.merge = VerifiedMerge(url: report.url, mergedAt: .now)
-        state.perform(.batchForRollout, on: issue)
+        state.createBatch("Maps", adding: issue)
         for value in ["75", "", "0"] {
-            let page = WebPages.list([], repositories: [], rollout: state.rolloutRows, pulls: state.batchPulls.first, showingRollout: true)
+            let page = WebPages.list([], repositories: [], rollout: state.rollout, showingRollout: true)
             try await withWebPage(page, appearance: .aqua) { web, width in
                 guard width == 390 else { return }
                 let command = value.isEmpty ? "confirmRollout" : "recordRollout"
@@ -367,6 +367,39 @@ struct MacInterfaceTests {
             let progress = try #require(state.batchPulls.first?.progress)
             #expect((progress.confirmedAt != nil) == value.isEmpty)
             #expect(progress.percentages["maps&routes"] == (value == "0" ? 0 : 75))
+        }
+    }
+
+    @Test func mergedPickerPostsTheSelectedBatch() async throws {
+        _ = NSApplication.shared
+        var issue = item(40, "Offline maps", .none, .none, issue: true)
+        issue.hasMergedPullRequest = true
+        let state = AppState(previewItems: [issue])
+        state.workflow.rolloutBatching = true
+        state.createBatch("First")
+        let second = try #require(state.createBatch("Second"))
+        let page = WebPages.list(state.webRows(), repositories: state.boardRepositories, rollout: state.rollout)
+        try await withWebPage(page, appearance: .aqua) { web, width in
+            let body = try await web.evaluateJavaScript("""
+            (() => {
+              document.querySelector('button[data-batch-picker]').click();
+              const picker = document.querySelector('dialog.batch-picker[open]');
+              if (!picker || picker.scrollWidth > picker.clientWidth) return null;
+              const select = picker.querySelector('select');
+              select.selectedIndex = 1;
+              return new URLSearchParams(new FormData(select.form)).toString();
+            })()
+            """)
+            let fields = WebPages.form(try #require(body as? String))
+            let next = state.runFromWeb(key: try #require(fields["key"]), command: try #require(fields["cmd"]), fields: fields)
+            if width == 390 {
+                #expect(next == "/#\(WebPages.anchor(issue.key))")
+                #expect(state.membership(issue.key)?.batch == second)
+                #expect(state.assign(issue.key, to: nil))
+            } else {
+                #expect(next == "/?stale=1")
+                #expect(!state.isBatched(issue))
+            }
         }
     }
 
@@ -486,7 +519,13 @@ struct MacInterfaceTests {
         item(45, "Add a keyboard shortcut to recenter the map", .none, .none, issue: true),
     ])
     batch.workflow.rolloutBatching = true
+    batch.createBatch("Offline maps")
     for issue in batch.pullRequests { batch.perform(.batchForRollout, on: issue) }
+    let routes = try #require(batch.createBatch("Route filters"))
+    let shortcuts = try #require(batch.createBatch("Shortcuts and units"))
+    try #require(batch.assign("sample/atlas#43", to: routes))
+    try #require(batch.assign("sample/atlas#44", to: shortcuts))
+    try #require(batch.assign("sample/atlas#45", to: shortcuts))
     for (number, flags) in [(40, ["offline_maps", "saved_routes"]), (43, ["saved_routes"]), (44, [])] {
         let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/\(number + 100)", "featureFlags": flags]))
         batch.annotations.record([report], issue: "sample/atlas#\(number)", account: "preview")
@@ -517,7 +556,7 @@ struct MacInterfaceTests {
 
 @MainActor private func checkRolloutForms(_ state: AppState) async throws {
     let saved = state.annotations
-    let html = WebPages.list([], repositories: [], rollout: state.rolloutRows, pulls: state.batchPulls.first, showingRollout: true)
+    let html = WebPages.list([], repositories: [], rollout: state.rollout, showingRollout: true)
     try await withWebPage(html, appearance: .aqua) { web, _ in
         state.annotations = saved
         state.mergeLookup = { key in
@@ -545,7 +584,7 @@ struct MacInterfaceTests {
         try await submit("confirmPull")
         try await submit("removePull")
         try await submit("addPull", value: "https://github.com/sample/routes/pull/12")
-        let shipped = try #require(state.batchPulls.first?.shipped.map(\.id))
+        let shipped = state.batchPulls.flatMap(\.shipped).map(\.id)
         #expect(shipped.contains("sample/trails#20"))
         #expect(!shipped.contains("sample/maps#16"))
         #expect(shipped.contains("sample/routes#12"))
@@ -663,7 +702,7 @@ struct MacInterfaceTests {
         BoardEntry(id: "group", depth: 0, content: .heading("Maps")),
         BoardEntry(id: "nested", depth: 1, content: .heading("Regions")),
         BoardEntry(id: pr.key, depth: 2, content: .item(row, childCount: 0))
-    ], repositories: state.boardRepositories, rollout: [], boardTabs: tabs)
+    ], repositories: state.boardRepositories, rollout: RolloutSnapshot(revision: UUID(), sections: []), boardTabs: tabs)
     let html = board.replacingOccurrences(of: "\"/logo.svg\"", with: "\"data:,\"")
         .replacingOccurrences(of: "<script src=\"/app.js\"></script>", with: """
         <script>
@@ -868,10 +907,10 @@ struct MacInterfaceTests {
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
                                         appearance: NSAppearance.Name = .aqua) async throws {
     let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
-                             rollout: state.rolloutRows, pulls: state.batchPulls.first, showingRollout: rollout, boardTabs: state.boardTabs)
+                             rollout: state.rollout, showingRollout: rollout, boardTabs: state.boardTabs)
     try await withWebPage(html, appearance: appearance) { web, width in
         let rows = try await web.evaluateJavaScript("document.querySelectorAll('.\(rollout ? "rollout" : "board") > li').length")
-        try #require(rows as? Int == (rollout ? 4 : state.pullRequests.count))
+        try #require(rows as? Int == (rollout ? 3 : state.pullRequests.count))
         let ordered = try await web.evaluateJavaScript("""
         [...document.querySelectorAll('main > ul > li')].every((row, i, rows) =>
           !i || row.getBoundingClientRect().top >= rows[i - 1].getBoundingClientRect().bottom) &&
@@ -880,11 +919,16 @@ struct MacInterfaceTests {
         #expect(ordered as? Bool == true)
         if rollout {
             let fits = try await web.evaluateJavaScript("""
-            document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2 &&
-            document.querySelectorAll('.progress input[type=number]').length === 2 &&
-            document.body.innerText.includes('Last reported: 25%') && document.body.innerText.includes('Full rollout confirmed') &&
+            document.documentElement.scrollWidth <= innerWidth &&
+              document.querySelectorAll('.progress input[type=number]').length === 3 &&
+              document.body.innerText.includes('Last reported: 25%') && document.body.innerText.includes('Full rollout confirmed') &&
               !!document.querySelector('input[name=pullURL]') && document.querySelectorAll('input[name=pullFlags]').length === 4 &&
-              !!document.querySelector('input[value=confirmPull]') && !!document.querySelector('input[value=removePull]')
+              !!document.querySelector('input[value=confirmPull]') && !!document.querySelector('input[value=removePull]') &&
+              document.querySelectorAll('.rollout strong').length === 2 &&
+              document.querySelectorAll('.rollout .member').length === 4 &&
+              !document.querySelector('.rollout li:last-child code') &&
+              document.querySelector('.rollout li:last-child').innerText.includes("No flags needed") &&
+              document.querySelector('.rollout li:last-child').innerText.includes("Couldn't verify issue")
             """)
             try #require(fits as? Bool == true)
         } else if let blocked = state.pullRequests.first(where: { state.annotation(for: $0).priority == .blocked }) {
@@ -981,10 +1025,10 @@ struct MacInterfaceTests {
 }
 
 @MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false) async throws {
-    let expected = rollout ? 7 : state.pullRequests.count
+    let expected = rollout ? 3 : state.pullRequests.count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
-            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 960 : height)
+            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 940 : height)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = try #require(NSAppearance(named: appearance))
             let host = NSHostingView(rootView: ContentView(state: state, showingRollout: rollout).background(Color(nsColor: .windowBackgroundColor)))
