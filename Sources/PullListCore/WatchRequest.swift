@@ -83,9 +83,20 @@ struct WatchRequest: Equatable, Sendable {
 
     func report(_ outcome: CLIRunner.Outcome) throws -> WatchReport {
         let report = try report(outcome.message)
-        if report.findings.contains(where: { $0.status == .noMetrics }),
+        let healthy = report.findings.contains { $0.status == .healthy }
+        if healthy || report.findings.contains(where: { $0.status == .noMetrics }),
            outcome.successfulTools.isDisjoint(with: ["datadog-search_datadog_metrics", "datadog-get_datadog_metric"]) {
             throw CLIRunner.Failure(message: "Watch couldn't confirm a successful metrics read.")
+        }
+        if healthy {
+            guard outcome.successfulTools.contains("datadog-search_datadog_logs") else {
+                throw CLIRunner.Failure(message: "Watch couldn't confirm a successful log read.")
+            }
+            let deployments = ["github-mcp-server-actions_get", "github-mcp-server-actions_list",
+                               "datadog-search_datadog_events", "datadog-aggregate_events"]
+            guard !outcome.successfulTools.isDisjoint(with: deployments) else {
+                throw CLIRunner.Failure(message: "Watch couldn't confirm a successful deployment read.")
+            }
         }
         let approved = Self.reads.map { "\($0)-\($1)" }
         if report.findings.contains(where: { $0.status != .incomplete && $0.status != .inaccessible }),
@@ -126,7 +137,6 @@ struct WatchRequest: Equatable, Sendable {
 
     func start(in codespace: String?) async throws -> String {
         try Task.checkCancellation()
-        try batch.validate()
         if let codespace {
             return try CodespaceRunner.start(codespace: codespace, prompt: prompt(), directory: CodespaceRunner.root,
                                               extraDirs: [], model: model, denied: [], watch: true)
@@ -138,6 +148,8 @@ struct WatchRequest: Equatable, Sendable {
 
 extension AppState {
     func runWatch(_ request: WatchRequest) async throws -> WatchReport {
+        try Task.checkCancellation()
+        try request.batch.validate()
         var host: String?
         defer { if let host { watchReservations.remove(host) } }
         if let pool = request.pool {

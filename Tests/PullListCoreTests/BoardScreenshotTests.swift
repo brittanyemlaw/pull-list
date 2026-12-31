@@ -1003,6 +1003,7 @@ struct MacInterfaceTests {
               document.querySelector('.rollout li:last-child').innerText.includes("Couldn't verify issue")
             """)
             try #require(fits as? Bool == true)
+            try await capture(web, to: directory.appendingPathComponent("\(prefix)rollout-web-\(width).png"))
             let posted = try await web.evaluateJavaScript("""
             (() => {
               let body;
@@ -1015,6 +1016,7 @@ struct MacInterfaceTests {
             let body = try #require(posted as? String)
             try #require(state.watchFromWeb(body))
             #expect(state.rollout?.sections.first?.watch?.end == oldEnd.addingTimeInterval(7200))
+            return
         } else if let blocked = state.pullRequests.first(where: { state.annotation(for: $0).priority == .blocked }) {
             let opacity = try await web.evaluateJavaScript("""
             (() => {
@@ -1029,8 +1031,7 @@ struct MacInterfaceTests {
             let expected = [0.55, state.boardColorScheme == .classic ? 0.55 : 1.0, 0.33]
             #expect(opacity as? [Double] == expected)
         }
-        try await capture(web, to: directory.appendingPathComponent("\(prefix)\(rollout ? "rollout-" : "")web-\(width).png"))
-        if rollout { return }
+        try await capture(web, to: directory.appendingPathComponent("\(prefix)web-\(width).png"))
         let creation = try await web.evaluateJavaScript("""
         (() => {
           const plus = document.querySelector('.tabs summary');

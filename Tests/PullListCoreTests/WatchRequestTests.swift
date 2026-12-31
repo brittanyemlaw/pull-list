@@ -36,6 +36,20 @@ import Testing
         }
     }
 
+    @Test func uncoveredIssueFailsBeforeRunnerSelection() async throws {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        defaults.set("codespace", forKey: AgentDispatch.environmentKey(.watch))
+        let pool = CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: "team")),
+                                 source: .names(["dev"]), tests: false, agents: true, reservation: .automatic)
+        let batch = WatchBatch(account: "test", id: "batch", issues: ["team/api#2"],
+                               pulls: [WatchPull(key: pull.key, flags: [], mergedAt: .now)],
+                               percentages: [:], confirmedAt: nil)
+        let request = WatchRequest(batch: batch, pools: [pool], defaults: defaults)
+        try #require(request.pool == pool)
+        let state = AppState(previewItems: [], previewDefaults: defaults)
+        await #expect(throws: GitHubError.self) { try await state.runWatch(request) }
+    }
+
     @Test func noMetricsRequiresVerifiedMetricsAndASuccessfulRead() throws {
         let request = WatchRequest(batch: batch([pull]), pools: [])
         let denied = """
@@ -55,12 +69,52 @@ import Testing
         #expect(try request.report(outcome).findings.first?.status == .noMetrics)
     }
 
-    @Test func rejectsIncompleteAndUnrelatedHealthClaims() throws {
-        let request = WatchRequest(batch: batch([pull]), pools: [])
-        let valid = """
+    let valid = """
         {"findings":[{"key":"team/api#1","flags":["gate"],"status":"healthy","checked":"release and telemetry",
         "detail":"stable","evidence":["https://example.org/run"],"gaps":[],"verifiedSignals":["deployment","metrics","logs"]}]}
         """
+
+    @Test func healthyRequiresSuccessfulReadsForAllThreeSignals() throws {
+        let request = WatchRequest(batch: batch([pull]), pools: [])
+        let deployment = "github-mcp-server-actions_get"
+        let metrics = "datadog-get_datadog_metric"
+        let logs = "datadog-search_datadog_logs"
+        for tools in [[deployment], [deployment, logs], [deployment, metrics], [metrics, logs]] {
+            let outcome = CLIRunner.Outcome(exitCode: 0, message: valid, error: "", successfulTools: Set(tools))
+            #expect(throws: CLIRunner.Failure.self) { try request.report(outcome) }
+        }
+        let outcome = CLIRunner.Outcome(exitCode: 0, message: valid, error: "", successfulTools: [deployment, metrics, logs])
+        #expect(try request.report(outcome).findings.first?.status == .healthy)
+    }
+
+    @Test func outcomeMatchesSuccessfulCallsAcrossAssistantMessages() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer {
+            try? FileManager.default.removeItem(atPath: base + ".exit")
+            try? FileManager.default.removeItem(atPath: base + ".jsonl")
+        }
+        let answer = String(decoding: try JSONEncoder().encode(valid), as: UTF8.self)
+        let events = """
+        {"type":"tool.execution_start","data":{"toolCallId":"1","toolName":"github-mcp-server-actions_get"}}
+        {"type":"assistant.message","data":{"content":"Checking telemetry"}}
+        {"type":"tool.execution_start","data":{"toolCallId":"2","toolName":"datadog-search_datadog_logs"}}
+        {"type":"tool.execution_complete","data":{"toolCallId":"2","success":false}}
+        {"type":"tool.execution_complete","data":{"toolCallId":"1","success":true}}
+        {"type":"tool.execution_start","data":{"toolCallId":"3","toolName":"datadog-search_datadog_metrics"}}
+        {"type":"tool.execution_complete","data":{"toolCallId":"4","success":true}}
+        {"type":"assistant.message","data":{"content":\(answer)}}
+        """
+        try events.write(toFile: base + ".jsonl", atomically: true, encoding: .utf8)
+        try "0".write(toFile: base + ".exit", atomically: true, encoding: .utf8)
+        let outcome = try #require(CLIRunner.outcome(base))
+        #expect(outcome.message == valid)
+        #expect(outcome.successfulTools == ["github-mcp-server-actions_get"])
+        let request = WatchRequest(batch: batch([pull]), pools: [])
+        #expect(throws: CLIRunner.Failure.self) { try request.report(outcome) }
+    }
+
+    @Test func rejectsIncompleteAndUnrelatedHealthClaims() throws {
+        let request = WatchRequest(batch: batch([pull]), pools: [])
         #expect(try request.report(valid).findings.first?.status == .healthy)
         #expect(throws: CLIRunner.Failure.self) {
             try request.report(CLIRunner.Outcome(exitCode: 0, message: valid, error: ""))
