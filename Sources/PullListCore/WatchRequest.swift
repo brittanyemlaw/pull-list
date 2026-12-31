@@ -73,6 +73,7 @@ struct WatchRequest: Equatable, Sendable {
         "checked":"what you checked","detail":"what you found","evidence":[],"gaps":["what is missing"]}]}.
         Include exactly one finding per merged PR, copying its key and all its flags (missing flags: use [] and report a gap).
         Status: healthy, stalled, failed (deployment), regression, inaccessible, noMetrics (verified absence), or incomplete.
+        Use noMetrics only after a successful metrics read confirms absence. Use inaccessible or incomplete if the read fails.
         Use HTTPS evidence links. Report every gap. Include "verifiedSignals" listing only the signals you actually
         checked from ["deployment","metrics","logs"]. Only use healthy with deployment, metrics and log evidence,
         no gaps and a known flag list. Never infer health from a successful build or silence.
@@ -82,6 +83,10 @@ struct WatchRequest: Equatable, Sendable {
 
     func report(_ outcome: CLIRunner.Outcome) throws -> WatchReport {
         let report = try report(outcome.message)
+        if report.findings.contains(where: { $0.status == .noMetrics }),
+           outcome.successfulTools.isDisjoint(with: ["datadog-search_datadog_metrics", "datadog-get_datadog_metric"]) {
+            throw CLIRunner.Failure(message: "Watch couldn't confirm a successful metrics read.")
+        }
         let approved = Self.reads.map { "\($0)-\($1)" }
         if report.findings.contains(where: { $0.status != .incomplete && $0.status != .inaccessible }),
            outcome.successfulTools.isDisjoint(with: approved) {
@@ -110,7 +115,8 @@ struct WatchRequest: Equatable, Sendable {
             case .failed, .regression, .stalled:
                 guard !item.evidence.isEmpty else { throw invalid }
             case .noMetrics:
-                guard !item.evidence.isEmpty, !item.gaps.isEmpty else { throw invalid }
+                guard !item.evidence.isEmpty, !item.gaps.isEmpty,
+                      item.verifiedSignals?.contains("metrics") == true else { throw invalid }
             case .incomplete, .inaccessible:
                 guard !item.gaps.isEmpty else { throw invalid }
             }

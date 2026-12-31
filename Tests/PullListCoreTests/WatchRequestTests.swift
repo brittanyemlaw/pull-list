@@ -36,6 +36,25 @@ import Testing
         }
     }
 
+    @Test func noMetricsRequiresVerifiedMetricsAndASuccessfulRead() throws {
+        let request = WatchRequest(batch: batch([pull]), pools: [])
+        let denied = """
+        {"findings":[{"key":"team/api#1","flags":["gate"],"status":"noMetrics","checked":"deployment",
+        "detail":"released","evidence":["https://example.org/run"],"gaps":["Datadog access denied"]}]}
+        """
+        #expect(throws: CLIRunner.Failure.self) { try request.report(denied) }
+        let absent = """
+        {"findings":[{"key":"team/api#1","flags":["gate"],"status":"noMetrics","checked":"metrics",
+        "detail":"no matches","evidence":["https://example.org/search"],"gaps":["missing metrics"],
+        "verifiedSignals":["metrics"]}]}
+        """
+        var outcome = CLIRunner.Outcome(exitCode: 0, message: absent, error: "",
+                                        successfulTools: ["github-mcp-server-actions_get"])
+        #expect(throws: CLIRunner.Failure.self) { try request.report(outcome) }
+        outcome.successfulTools.insert("datadog-search_datadog_metrics")
+        #expect(try request.report(outcome).findings.first?.status == .noMetrics)
+    }
+
     @Test func rejectsIncompleteAndUnrelatedHealthClaims() throws {
         let request = WatchRequest(batch: batch([pull]), pools: [])
         let valid = """

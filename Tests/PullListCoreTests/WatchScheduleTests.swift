@@ -82,20 +82,21 @@ import Testing
             #expect(state.watches.control(.restart, batch: batch, at: .now))
         }
 
-        @Test func closingOneBatchLeavesTheOtherRunning() throws {
-            let state = try preview()
-            let first = try #require(state.activeBatches.first?.id)
-            let second = try #require(state.activeBatches.last?.id)
-            for batch in state.watchBatches {
-                #expect(state.controlWatch(.start, account: batch.account, batchID: batch.id))
-            }
-            try #require(state.closeBatch(first))
-            #expect(state.watches.windows["preview"]?[first.uuidString] == nil)
-            #expect(state.watches.windows["preview"]?[second.uuidString]?.active == true)
-            #expect(!state.controlWatch(.restart, account: "preview", batchID: first.uuidString))
-        }
         for task in pending { await task.value }
         #expect(state.watches.windows["preview"]?.values.allSatisfy { $0.report == nil && $0.started == nil } == true)
+    }
+
+    @Test func closingOneBatchLeavesTheOtherRunning() throws {
+        let state = try preview()
+        let first = try #require(state.activeBatches.first?.id)
+        let second = try #require(state.activeBatches.last?.id)
+        for batch in state.watchBatches {
+            #expect(state.controlWatch(.start, account: batch.account, batchID: batch.id))
+        }
+        try #require(state.closeBatch(first))
+        #expect(state.watches.windows["preview"]?[first.uuidString] == nil)
+        #expect(state.watches.windows["preview"]?[second.uuidString]?.active == true)
+        #expect(!state.controlWatch(.restart, account: "preview", batchID: first.uuidString))
     }
 
     @Test func staleResultsAreInvalidatedByChangedFlagsAndAccountSwitch() async throws {
