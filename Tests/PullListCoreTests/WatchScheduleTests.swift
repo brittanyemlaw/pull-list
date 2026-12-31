@@ -10,10 +10,16 @@ import Testing
         for issue in issues {
             state.perform(.batchForRollout, on: issue)
             state.annotations["team/api#\(issue.number)", default: Annotation()].rollouts["preview"] =
-                RolloutNote(issue: issue.key, flags: ["gate"])
+                RolloutNote(issue: issue.key, fromBuild: true, flags: ["gate"],
+                            merge: VerifiedMerge(url: "https://github.com/team/api/pull/\(issue.number)", mergedAt: .now))
         }
-        try #require(state.moveRollout(issues[1].key, to: nil, newName: "Second"))
         return state
+    }
+
+    private func groups(_ state: AppState) -> [WatchBatch] {
+        state.watchBatches.flatMap(\.pulls).map {
+            WatchBatch(account: "preview", id: $0.key, issues: $0.issues, pulls: [$0], percentages: [:], confirmedAt: nil)
+        }
     }
 
     @Test func missedChecksAreNotReplayedOrCountedTwice() {
@@ -31,11 +37,11 @@ import Testing
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let state = try preview(defaults: defaults)
         let now = Date.now
-        let first = try #require(state.watchBatches.first)
-        let second = try #require(state.watchBatches.last)
+        let first = try #require(groups(state).first)
+        let second = try #require(groups(state).last)
         #expect(state.watches.control(.start, batch: first, at: now.addingTimeInterval(-8000)))
         #expect(state.watches.control(.start, batch: second, at: now))
-        state.watches.tick(state: state, now: now, verify: { $0 }) { _ in
+        state.watches.tick(state: state, now: now, work: groups) { _ in
             Issue.record("Cancelled check ran")
             return WatchReport(findings: [])
         }
@@ -46,7 +52,7 @@ import Testing
         try state.watches.restore()
         #expect(state.watches.windows["preview"]?[first.id]?.expired == true)
         #expect(state.watches.windows["preview"]?[second.id]?.missed == 1)
-        state.watches.tick(state: state, now: now.addingTimeInterval(600), verify: { $0 }) { request in
+        state.watches.tick(state: state, now: now.addingTimeInterval(600), work: groups) { request in
             #expect(request.batch == second)
             return WatchReport(findings: [])
         }
@@ -61,7 +67,7 @@ import Testing
     @Test func capacityAndRestartNeverOverlapOrPublishCancelledAnswers() async throws {
         let state = try preview()
         let now = Date.now
-        for batch in state.watchBatches {
+        for batch in groups(state) {
             #expect(state.watches.control(.start, batch: batch, at: now))
         }
         var calls = 0
@@ -70,13 +76,13 @@ import Testing
             try? await Task.sleep(for: .seconds(30))
             return WatchReport(findings: [])
         }
-        state.watches.tick(state: state, now: now, verify: { $0 }, run: run)
-        try await Task.sleep(for: .milliseconds(100))
-        state.watches.tick(state: state, now: now, verify: { $0 }, run: run)
+        state.watches.tick(state: state, now: now, work: groups, run: run)
+        for _ in 0..<100 where calls == 0 { await Task.yield() }
+        state.watches.tick(state: state, now: now, work: groups, run: run)
         #expect(calls == 1)
         let pending = Array(state.watches.tasks.values)
         #expect(pending.count == 2)
-        for batch in state.watchBatches {
+        for batch in groups(state) {
             #expect(state.watches.control(.restart, batch: batch, at: .now))
         }
         for task in pending { await task.value }
@@ -89,14 +95,14 @@ import Testing
         let key = try #require(batch.pulls.first?.key)
         let now = Date.now
         #expect(state.watches.control(.start, batch: batch, at: now))
-        state.watches.tick(state: state, now: now, verify: { $0 }) { _ in
+        state.watches.tick(state: state, now: now) { _ in
             state.annotations[key]?.rollouts["preview"]?.flags = ["different"]
             return WatchReport(findings: [])
         }
         let old = try #require(state.watches.tasks[batch.id])
         await old.value
         #expect(state.watches.windows["preview"]?[batch.id]?.report == nil)
-        state.watches.tick(state: state, now: now, verify: { $0 }) { _ in
+        state.watches.tick(state: state, now: now) { _ in
             state.rolloutAccount = "other"
             return WatchReport(findings: [])
         }

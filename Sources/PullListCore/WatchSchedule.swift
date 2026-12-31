@@ -118,11 +118,11 @@ final class WatchSchedule {
     }
 
     func tick(state: AppState, now: Date = .now,
-              verify: @escaping @Sendable (WatchBatch) async throws -> WatchBatch = { try await $0.verified() },
+              work: @escaping @MainActor (AppState) -> [WatchBatch] = { $0.watchBatches },
               run: @escaping @MainActor (WatchRequest) async throws -> WatchReport) {
         guard !shuttingDown, let account = state.rolloutAccount, state.signedIn, state.workflow.rolloutBatching,
               let groups = windows[account], !groups.isEmpty else { return }
-        let batches = state.watchBatches
+        let batches = work(state)
         for id in groups.keys where !batches.contains(where: { $0.id == id }) {
             tasks[id]?.cancel()
             windows[account]?[id] = nil
@@ -152,16 +152,15 @@ final class WatchSchedule {
                         guard state.verifiedBatch.isSuperset(of: batch.issues) else {
                             throw CLIRunner.Failure(message: "Couldn't verify all issues in this batch.")
                         }
-                        let verified = try await verify(batch)
-                        try Task.checkCancellation()
-                        guard state.watchBatches.contains(batch) else { throw CancellationError() }
-                        let request = WatchRequest(batch: verified, pools: state.codespaces.pools)
+                        try batch.validate()
+                        guard work(state).contains(batch) else { throw CancellationError() }
+                        let request = WatchRequest(batch: batch, pools: state.codespaces.pools)
                         let report = try await self.check(request, before: window.next, run: run)
-                        guard request == WatchRequest(batch: verified, pools: state.codespaces.pools) else {
+                        guard request == WatchRequest(batch: batch, pools: state.codespaces.pools) else {
                             throw CancellationError()
                         }
                         result.report = report
-                        result.covered = verified
+                        result.covered = batch
                         result.lastCheckStarted = now
                         if !report.findings.contains(where: { [.inaccessible, .incomplete].contains($0.status) }) {
                             result.lastSuccess = .now
@@ -176,7 +175,7 @@ final class WatchSchedule {
                     } catch {
                         result.failure = (error as? CLIRunner.Failure)?.message ?? error.localizedDescription
                     }
-                    guard !Task.isCancelled, state.rolloutAccount == account, state.watchBatches.contains(batch),
+                    guard !Task.isCancelled, state.rolloutAccount == account, work(state).contains(batch),
                           let current = self.windows[account]?[id], current.started == now,
                           current.active else { return }
                     result.end = current.end

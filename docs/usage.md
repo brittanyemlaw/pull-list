@@ -108,11 +108,19 @@ Focus asks again when those details or its settings change, including local chan
 
 Turn on **Batch issues for rollout** to show **Board** and **Rollout** on the Mac and paired web app. A merge makes an issue eligible; it doesn't add it. Click `merged` or choose **Batch for Rollout** from the issue menu.
 
-Build reports the flags each PR needs, including existing flags. Autofix and Fixhelp update that PR's list as the code changes. Pull List combines the lists by issue, even across repositories and after merge. **Shared** means another issue in the batch needs the same flag. **No flags needed** means the PRs reported empty lists. Older work stays unknown until a Build or fix round reports flags. There's no backfill or live flag check.
+Pull List checks Build PRs and explicit GitHub links for a merge. For mentions and older links with no known source, choose **Confirm link** only if the PR belongs to that issue. This confirms the link, not the merge. Use **Add PR** with a GitHub PR URL for work outside the board, including a teammate's PR without an issue. **Remove PR** removes only that direct link.
+
+Only verified merges count. Choose **Retry** after a failed check, or refresh to check pending PRs again. Pull List remembers verified merges even when they disappear from the board or issue timeline.
+
+Build, Autofix and Fixhelp report flags per PR. To supply or correct a list on Mac or paired web, enter comma-separated names and choose **Save flags**. Save a blank field for **No flags needed**. Until you save or an agent reports, the list is unknown. Your edits take precedence over later agent reports. There's no live flag check.
+
+Enter a percentage from 0 to 100 next to a flag and choose **Save**. Shared flags have one entry for the batch. Flags can move at different speeds. If you roll back, save the lower value. **Not reported** is different from 0%.
+
+Choose **Confirm full rollout** when you're done. You can confirm even if the last reported percentages are missing or below 100%. Saving 100% doesn't confirm anything. Confirmation records the time on the Mac, not a health check. Changing the batch membership, linked PRs, flag reports or percentages clears it.
 
 The batch is local to your GitHub account. It ignores board filters and search limits. Pull List checks missing issues separately and keeps the last known details with a warning if it can't verify them. Closing an issue on GitHub or choosing **Remove from Batch** takes it off the list without deleting its flag history. Turning off the workflow hides the tab without clearing the batch. Nothing here changes flags or closes issues.
 
-Use **Batch** on the Mac to move an issue to a new or existing batch. **Start Watch** on Mac or paired web checks that batch now and every ten minutes for two hours. **Extend** adds two hours. **Restart** starts a fresh window. Stop only affects that batch. Pull List must be running and the Mac awake. Missed checks aren’t replayed.
+**Start Watch** on Mac or paired web checks a batch now and every ten minutes for two hours. **Extend** adds two hours. **Restart** starts a fresh window. Stop only affects that batch. Pull List must be running and the Mac awake. Missed checks aren’t replayed.
 
 Choose the runner, model and instructions under **Agents > Watch** on the Mac. A Codespace may start and incur charges. If the merged PRs don’t share an agent group, Watch uses the Mac. Both runners allow only specific read tools. Watch verifies linked PRs, reports what it checked and links to evidence. A failed check or missing evidence isn’t a production failure. Watch never confirms a rollout or approves cleanup.
 

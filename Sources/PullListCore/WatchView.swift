@@ -1,22 +1,24 @@
 import SwiftUI
 
-struct RolloutGroup: Identifiable {
+struct WatchGroup: Identifiable, Sendable {
     let id: String
     let name: String
     let account: String
     let watch: WatchWindow?
-    let rows: [RolloutRow]
-
-    static func group(_ rows: [RolloutRow]) -> [Self] {
-        Dictionary(grouping: rows, by: \.batchID).values.compactMap { group -> Self? in
-            guard let row = group.first else { return nil }
-            return Self(id: row.batchID, name: row.batchName, account: row.account, watch: row.watch, rows: group)
-        }.sorted { ($0.id == "default" ? 0 : 1, $0.name, $0.id) < ($1.id == "default" ? 0 : 1, $1.name, $1.id) }
-    }
 
     var controls: [WatchAction] {
         guard let watch else { return [.start] }
         return watch.active ? [.stop, .extend, .restart] : [.restart]
+    }
+}
+
+extension AppState {
+    var watchGroups: [WatchGroup] {
+        watchBatches.map { batch in
+            let name = batch.pulls.map(\.key).joined(separator: ", ")
+            return WatchGroup(id: batch.id, name: name.isEmpty ? "Watch" : "Watch: \(name)", account: batch.account,
+                              watch: watches.windows[batch.account]?[batch.id])
+        }
     }
 }
 
@@ -60,7 +62,7 @@ extension WatchFinding {
 
 struct WatchView: View {
     let state: AppState
-    let batch: RolloutGroup
+    let batch: WatchGroup
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -112,43 +114,5 @@ struct WatchView: View {
         }
         .font(result.quiet ? .caption : .callout)
         .foregroundStyle(result.quiet ? Color.secondary : .primary)
-    }
-}
-
-struct RolloutMenu: View {
-    let state: AppState
-    let row: RolloutRow
-    let batches: [RolloutGroup]
-    @State private var naming = false
-    @State private var name = ""
-
-    var body: some View {
-        Menu("Batch") {
-            if row.batchID != "default" && !batches.contains(where: { $0.id == "default" }) {
-                Button("Move to Default") { move(to: "default") }
-            }
-            ForEach(batches.filter { $0.id != row.batchID }) { target in
-                Button("Move to \(Redactor.text(target.name, state.redacted))") { move(to: target.id) }
-            }
-            Button("Move to New Batch…") {
-                name = ""
-                naming = true
-            }
-            Divider()
-            Button("Remove from Batch") { state.unbatch(row.id, account: row.account) }
-        }
-        .fixedSize()
-        .accessibilityLabel("Batch for \(Redactor.text(row.id, state.redacted))")
-        .alert("Move to New Batch", isPresented: $naming) {
-            TextField("Batch name", text: $name)
-            Button("Cancel", role: .cancel) {}
-            Button("Move") { move(to: nil) }
-                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-    }
-
-    private func move(to id: String?) {
-        guard state.rolloutAccount == row.account else { return }
-        _ = state.moveRollout(row.id, to: id, newName: id == nil ? name : nil)
     }
 }

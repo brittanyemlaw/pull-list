@@ -339,6 +339,37 @@ struct MacInterfaceTests {
         try await checkWebBoardNavigation()
     }
 
+    @Test func webRolloutForms() async throws {
+        _ = NSApplication.shared
+        let issue = item(40, "Offline maps", .none, .none, issue: true)
+        let state = AppState(previewItems: [issue])
+        state.workflow.rolloutBatching = true
+        let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/140", "featureFlags": ["maps&routes"]]))
+        state.annotations.record([report], issue: issue.key, account: "preview")
+        state.annotations[report.key]?.rollouts["preview"]?.merge = VerifiedMerge(url: report.url, mergedAt: .now)
+        state.perform(.batchForRollout, on: issue)
+        for value in ["75", "", "0"] {
+            let page = WebPages.list([], repositories: [], rollout: state.rolloutRows, pulls: state.batchPulls.first, showingRollout: true)
+            try await withWebPage(page, appearance: .aqua) { web, width in
+                guard width == 390 else { return }
+                let command = value.isEmpty ? "confirmRollout" : "recordRollout"
+                let body = try await web.evaluateJavaScript("""
+                (() => {
+                    const form = document.querySelector('input[value="\(command)"]').form;
+                    if (form.elements.percentage) form.elements.percentage.value = '\(value)';
+                    return form.checkValidity() && new URLSearchParams(new FormData(form)).toString();
+                })()
+                """)
+                let fields = WebPages.form(try #require(body as? String))
+                let next = state.runFromWeb(key: fields["key"] ?? "", command: fields["cmd"] ?? "", fields: fields)
+                try #require(next == "/?rollout=1")
+            }
+            let progress = try #require(state.batchPulls.first?.progress)
+            #expect((progress.confirmedAt != nil) == value.isEmpty)
+            #expect(progress.percentages["maps&routes"] == (value == "0" ? 0 : 75))
+        }
+    }
+
     @Test func newIssueSheetAllowsEditingSuggestedRepository() async throws {
         _ = NSApplication.shared
         let visible = item(1, "Visible", .none, .none)
@@ -463,9 +494,20 @@ struct MacInterfaceTests {
         let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/\(number + 100)", "featureFlags": flags]))
         batch.annotations.record([report], issue: "sample/atlas#\(number)", account: "preview")
     }
+    batch.annotations["sample/trails#20"] = Annotation()
+    batch.annotations["sample/trails#20"]?.rollouts["preview"] = RolloutNote(issue: "sample/atlas#40")
+    batch.annotations["sample/trails#21"] = Annotation()
+    batch.annotations["sample/trails#21"]?.rollouts["preview"] = RolloutNote(issue: "sample/atlas#43", fromBuild: true)
+    let group = try #require(batch.batchPulls.first)
+    batch.mergeLookup = { key in
+        if key == "sample/trails#21" { throw URLError(.timedOut) }
+        return VerifiedMerge(url: "https://github.com/" + key.replacingOccurrences(of: "#", with: "/pull/"), mergedAt: .now)
+    }
+    try #require(batch.changePull(.addPull, account: "preview", batch: group.batch,
+                                 value: "https://github.com/sample/maps/pull/16"))
+    await batch.mergeCheck?.task.value
     batch.pullRequests.removeLast()
     await batch.refreshBatch { _ in throw URLError(.timedOut) }?.value
-    try #require(batch.moveRollout("sample/atlas#45", to: nil, newName: "Map shortcuts"))
     var watch = WatchWindow(start: Date.now.addingTimeInterval(-2400))
     watch.lastSuccess = Date.now.addingTimeInterval(-720)
     watch.missed = 1
@@ -480,10 +522,53 @@ struct MacInterfaceTests {
         WatchFinding(key: "sample/atlas#144", flags: [], status: .noMetrics,
                      checked: "Distance formatting", detail: "Client-only change.", evidence: ["https://example.org/catalog"], gaps: ["No client metrics."])
     ])
-    watchDefaults.set(try JSONEncoder().encode(["preview": ["default": watch]]), forKey: WatchSchedule.storageKey)
+    watchDefaults.set(try JSONEncoder().encode(["preview": [group.batch.uuidString: watch]]), forKey: WatchSchedule.storageKey)
     try batch.watches.restore()
+    let progress = try #require(batch.batchPulls.first?.progress)
+    try #require(batch.updateRollout(.record(flag: "saved_routes", percentage: "25"), account: "preview",
+                                     batch: progress.id, revision: progress.revision))
+    let updated = try #require(batch.batchPulls.first?.progress)
+    try #require(batch.updateRollout(.confirm, account: "preview", batch: updated.id, revision: updated.revision))
     try await captureWebBoard(batch, in: directory, rollout: true)
     try await captureMacBoard(batch, in: directory, name: "rollout", rollout: true)
+    try await checkRolloutForms(batch)
+}
+
+@MainActor private func checkRolloutForms(_ state: AppState) async throws {
+    let saved = state.annotations
+    let html = WebPages.list([], repositories: [], rollout: state.rolloutRows, pulls: state.batchPulls.first, showingRollout: true)
+    try await withWebPage(html, appearance: .aqua) { web, _ in
+        state.annotations = saved
+        state.mergeLookup = { key in
+            VerifiedMerge(url: "https://github.com/" + key.replacingOccurrences(of: "#", with: "/pull/"), mergedAt: .now)
+        }
+        @MainActor func submit(_ command: String, value: String = "") async throws {
+            let result = try await web.evaluateJavaScript("""
+            (() => {
+                const form = document.querySelector('input[name=cmd][value=\(command)]').form;
+                const input = form.querySelector('input:not([type=hidden])');
+                if (input) input.value = '\(value)';
+                return new URLSearchParams(new FormData(form)).toString();
+            })()
+            """)
+            let fields = WebPages.form(try #require(result as? String))
+            let key = try #require(fields["key"])
+            let cmd = try #require(fields["cmd"])
+            try #require(state.runFromWeb(key: key, command: cmd, fields: fields) == "/?rollout=1")
+            await state.mergeCheck?.task.value
+        }
+        try await submit("saveFlags", value: "map_v2, saved_routes")
+        #expect(state.annotations["sample/atlas#140"]?.rollouts["preview"]?.manualFlags == ["map_v2", "saved_routes"])
+        try await submit("retryPull")
+        #expect(state.annotations["sample/trails#21"]?.rollouts["preview"]?.merge != nil)
+        try await submit("confirmPull")
+        try await submit("removePull")
+        try await submit("addPull", value: "https://github.com/sample/routes/pull/12")
+        let shipped = try #require(state.batchPulls.first?.shipped.map(\.id))
+        #expect(shipped.contains("sample/trails#20"))
+        #expect(!shipped.contains("sample/maps#16"))
+        #expect(shipped.contains("sample/routes#12"))
+    }
 }
 
 @MainActor private func visibleText(in view: NSView) throws -> [String] {
@@ -802,7 +887,8 @@ struct MacInterfaceTests {
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
                                         appearance: NSAppearance.Name = .aqua) async throws {
     let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
-                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
+                             rollout: state.rolloutRows, pulls: state.batchPulls.first, watches: state.watchGroups,
+                             showingRollout: rollout, boardTabs: state.boardTabs)
     try await withWebPage(html, appearance: appearance) { web, width in
         let rows = try await web.evaluateJavaScript("document.querySelectorAll('.\(rollout ? "rollout" : "board") > li').length")
         try #require(rows as? Int == (rollout ? 4 : state.pullRequests.count))
@@ -814,11 +900,14 @@ struct MacInterfaceTests {
         #expect(ordered as? Bool == true)
         if rollout {
             let fits = try await web.evaluateJavaScript("""
-            document.documentElement.scrollWidth <= innerWidth &&
-            document.querySelectorAll('.rollout strong').length === 2 &&
-            document.querySelectorAll('.watch form').length === 2 &&
+            document.querySelectorAll('.watch form').length === 1 &&
             document.querySelectorAll('.watch .problem a').length === 1 &&
-            document.querySelectorAll('.watch .quiet').length === 1
+            document.querySelectorAll('.watch .quiet').length === 1 &&
+            document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2 &&
+            document.querySelectorAll('.progress input[type=number]').length === 2 &&
+            document.body.innerText.includes('Last reported: 25%') && document.body.innerText.includes('Full rollout confirmed') &&
+              !!document.querySelector('input[name=pullURL]') && document.querySelectorAll('input[name=pullFlags]').length === 4 &&
+              !!document.querySelector('input[value=confirmPull]') && !!document.querySelector('input[value=removePull]')
             """)
             try #require(fits as? Bool == true)
             let posted = try await web.evaluateJavaScript("""
@@ -829,10 +918,10 @@ struct MacInterfaceTests {
               return body;
             })()
             """)
-            let oldEnd = try #require(state.watches.windows["preview"]?["default"]?.end)
+            let oldEnd = try #require(state.watchGroups.first?.watch?.end)
             let body = try #require(posted as? String)
             try #require(state.watchFromWeb(body))
-            #expect(state.watches.windows["preview"]?["default"]?.end == oldEnd.addingTimeInterval(7200))
+            #expect(state.watchGroups.first?.watch?.end == oldEnd.addingTimeInterval(7200))
         } else if let blocked = state.pullRequests.first(where: { state.annotation(for: $0).priority == .blocked }) {
             let opacity = try await web.evaluateJavaScript("""
             (() => {
@@ -927,10 +1016,10 @@ struct MacInterfaceTests {
 }
 
 @MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false) async throws {
-    let expected = rollout ? 6 : state.pullRequests.count
+    let expected = rollout ? 8 : state.pullRequests.count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
-            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 850 : height)
+            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 1280 : height)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = try #require(NSAppearance(named: appearance))
             let host = NSHostingView(rootView: ContentView(state: state, showingRollout: rollout).background(Color(nsColor: .windowBackgroundColor)))

@@ -462,6 +462,7 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
     var relations: Set<Relation>
     var parentID: String?
     var hasMergedPullRequest: Bool?
+    var issuePulls: [IssuePull]?
     var hasOpenPullRequest: Bool?
     var rerunTargets: [RerunTarget]? = nil
     var checksRetried: Bool? = nil

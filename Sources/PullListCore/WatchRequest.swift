@@ -120,6 +120,7 @@ struct WatchRequest: Equatable, Sendable {
 
     func start(in codespace: String?) async throws -> String {
         try Task.checkCancellation()
+        try batch.validate()
         if let codespace {
             return try CodespaceRunner.start(codespace: codespace, prompt: prompt(), directory: CodespaceRunner.root,
                                               extraDirs: [], model: model, denied: [], watch: true)
