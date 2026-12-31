@@ -23,7 +23,7 @@ struct RolloutPull: Identifiable, Sendable {
     var shipped: Bool { included && merge != nil }
     var url: URL? {
         if let merge { return URL(string: merge.url) }
-        return URL(string: "https://github.com/" + id.replacingOccurrences(of: "#", with: "/pull/"))
+        return RolloutLink(id: id, pull: true).url
     }
 }
 
@@ -49,7 +49,7 @@ enum RolloutPullAction: String {
 
 struct PullMembership: Hashable {
     let batch: UUID
-    let issues: [String]
+    let issues: [UUID]
     let direct: Bool
 }
 
@@ -58,24 +58,25 @@ extension AppState {
 
     var batchPulls: [BatchPulls] {
         guard signedIn, workflow.rolloutBatching, let account = rolloutAccount else { return [] }
-        return rolloutGroups(account: account)
+        return activeBatches.map { pulls(in: $0, account: account) }
     }
 
-    func rolloutGroups(account: String) -> [BatchPulls] {
-        (batches[account] ?? []).filter { !$0.closed }.map { batch in
-            let issues = Array(batch.members.keys)
-            return BatchPulls(account: account, batch: batch.id, issues: issues,
-                              pulls: annotations.rolloutPulls(account: account, batch: batch.id,
-                                                             issues: issues, statuses: mergeStatuses),
-                              progress: batch.progress)
-        }
+    func pulls(in batch: RolloutBatch, account: String) -> BatchPulls {
+        let issues = Array(batch.members.keys)
+        return BatchPulls(account: account, batch: batch.id, issues: issues,
+                          pulls: annotations.rolloutPulls(account: account, batch: batch.id,
+                                                          issues: issues, statuses: mergeStatuses),
+                          progress: batch.progress)
     }
 
     var pendingPulls: [String: Set<PullMembership>] {
         var result: [String: Set<PullMembership>] = [:]
-        for group in batchPulls {
+        guard let account = rolloutAccount else { return result }
+        for batch in activeBatches {
+            let group = pulls(in: batch, account: account)
             for pull in group.pulls where pull.included && !pull.shipped {
-                let membership = PullMembership(batch: group.batch, issues: pull.issues, direct: pull.direct)
+                let ids = pull.issues.compactMap { batch.members[$0]?.id }
+                let membership = PullMembership(batch: group.batch, issues: ids, direct: pull.direct)
                 result[pull.id.lowercased(), default: []].insert(membership)
             }
         }
@@ -105,6 +106,7 @@ extension AppState {
                 note.directBatches?.remove(batch)
             case .retryPull:
                 guard pull.included, !pull.shipped else { return false }
+                cancelMergeCheck()
             case .saveFlags:
                 guard pull.shipped, let value else { return false }
                 let text = value.trimmingCharacters(in: .whitespacesAndNewlines)

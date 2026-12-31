@@ -216,7 +216,7 @@ public final class AppState {
         disabledPlugins = Set(UserDefaults.standard.stringArray(forKey: "disabledPlugins") ?? [])
         load()
         loadLanes()
-        loadCache()
+        if let data = try? Data(contentsOf: cacheURL) { loadCache(data) }
         agentRuns = agentStore.load().filter { $0.value.error != "the agent cancelled" }
         bindRolloutRuns(from: nil, to: rolloutAccount ?? pendingAccount)
         sweepInterruptedCLIRuns()
@@ -2507,13 +2507,18 @@ public final class AppState {
         }
     }
 
-    private func loadCache() {
-        guard let data = try? Data(contentsOf: cacheURL) else { return }
+    func loadCache(_ data: Data) {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let snapshot = try? decoder.decode(Snapshot.self, from: data) else { return }
         pullRequests = snapshot.pullRequests
-        if signedIn { rolloutAccount = snapshot.account }
+        if signedIn {
+            rolloutAccount = snapshot.account
+            if let rolloutAccount {
+                migrateBatches(account: rolloutAccount)
+                reconcileRollout(account: rolloutAccount)
+            }
+        }
         lastRefreshed = snapshot.fetchedAt
     }
 

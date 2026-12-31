@@ -777,6 +777,22 @@ struct MacInterfaceTests {
     const wait = () => new Promise(resolve => setTimeout(resolve, 300));
     const repos = document.querySelector('.repos');
     const link = document.querySelector('.board a[href*="pane=chat"]');
+    const drafts = document.createElement('section');
+    drafts.className = 'rollout-pulls';
+    drafts.innerHTML = '<input name="pullURL"><input name="pullFlags" value="gate">';
+    document.body.append(drafts);
+    let fetched = false;
+    window.fetch = async () => { fetched = true; return response(''); };
+    for (const input of drafts.querySelectorAll('input')) {
+      input.focus();
+      input.value = input.name === 'pullURL' ? 'https://github.com/team/app/pull/2' : '';
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+      input.blur();
+      await refresh();
+      if (fetched) return 'polled with unsaved ' + input.name;
+      input.remove();
+    }
+    drafts.remove();
     let release;
     window.fetch = () => new Promise(resolve => release = resolve);
     const pending = refresh();
