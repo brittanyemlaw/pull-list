@@ -103,6 +103,7 @@ struct PillDisplay: Sendable, Equatable {
     var trailing: String? = nil
     var perform: Step.Action? = nil
     var opensPR = false
+    var isRequested = false
     var opens: DetailSheet? = nil
     /// What kind of running work this pill shows, if any.
     var work: Work? = nil
@@ -204,7 +205,7 @@ extension AppState {
         return pills
     }
 
-    private func mainPill(for item: WorkItem) -> PillDisplay? {
+    func mainPill(for item: WorkItem) -> PillDisplay? {
         let pr = withPendingCopilot(item)
         let input = progressInput(for: pr)
         let steps = Progression.steps(input)
@@ -297,7 +298,8 @@ extension AppState {
             return PillDisplay(symbol: display.symbol, text: "draft", tint: tint, dashed: true, trailing: "arrow.up.forward.app", opensPR: true)
         case .requested:
             let at = reviewRequested(for: pr)
-            return PillDisplay(symbol: display.symbol, text: at.map { "requested \(Self.shortAge($0))" } ?? display.label, tint: tint, perform: canRequestReview(pr) ? .markReviewRequested : nil)
+            return PillDisplay(symbol: display.symbol, text: at.map { "requested \(Self.shortAge($0))" } ?? display.label,
+                               tint: tint, perform: canRequestReview(pr) ? .markReviewRequested : nil, isRequested: true)
         case .state(let value):
             let requestable = value == .reviewRequired && canRequestReview(pr)
             return PillDisplay(symbol: value.symbol, text: value.label, tint: tint, dashed: requestable, perform: requestable ? .markReviewRequested : nil)
