@@ -378,14 +378,6 @@ enum ShipState: Equatable {
     }
 }
 
-enum Attention {
-    static func isWorking(on pr: WorkItem, annotation: Annotation, externalWork: Bool = false) -> Bool {
-        if externalWork { return true }
-        guard let marker = annotation.workingMarker else { return false }
-        return marker == pr.progressMarker
-    }
-}
-
 public enum Redactor {
     static let block = "********"
     static let wide = "****************"
@@ -406,31 +398,9 @@ public enum Redactor {
     }
 }
 
-enum Priority: String, Codable, CaseIterable, Identifiable {
-    case blocked
-    case high
+enum Priority: String, Codable {
     case normal
-    case low
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .blocked: return "blocked"
-        case .high: return "high"
-        case .normal: return "normal"
-        case .low: return "low"
-        }
-    }
-
-    var rank: Int {
-        switch self {
-        case .high: return 0
-        case .normal: return 1
-        case .low: return 2
-        case .blocked: return 3
-        }
-    }
+    case blocked
 }
 
 enum ItemKind: String, Codable, Hashable {
@@ -616,8 +586,10 @@ struct MergeOffer: Equatable, Sendable {
 }
 public struct Annotation: Codable, Sendable {
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case emoji, priority, order, reviewRequestedAt, batchedForRollout, rollouts, lastSeenFeedbackAt, workingMarker, workingSince, workingElsewhere, autofixNotes
+        case emoji, priority, order, reviewRequestedAt, batchedForRollout, rollouts, lastSeenFeedbackAt, workingElsewhere, autofixNotes
         case reviewedFeedback
+        // Reserve retired keys so they aren't saved as plugin data.
+        case workingMarker, workingSince
     }
 
     private struct AnyKey: CodingKey {
@@ -637,22 +609,17 @@ public struct Annotation: Codable, Sendable {
     var rollouts: [String: RolloutNote] = [:]
     var lastSeenFeedbackAt: Date?
     var reviewedFeedback: Set<String> = []
-    var workingMarker: String?
-    var workingSince: Date?
     var workingElsewhere = false
     var autofixNotes = ""
     var extras: [String: JSONValue] = [:]
 
     init(emoji: String = "", priority: Priority = .normal, order: Int = 0,
-         reviewRequestedAt: Date? = nil, lastSeenFeedbackAt: Date? = nil,
-         workingMarker: String? = nil, workingSince: Date? = nil) {
+         reviewRequestedAt: Date? = nil, lastSeenFeedbackAt: Date? = nil) {
         self.emoji = emoji
         self.priority = priority
         self.order = order
         self.reviewRequestedAt = reviewRequestedAt
         self.lastSeenFeedbackAt = lastSeenFeedbackAt
-        self.workingMarker = workingMarker
-        self.workingSince = workingSince
     }
 
     public init(from decoder: Decoder) throws {
@@ -665,8 +632,6 @@ public struct Annotation: Codable, Sendable {
         rollouts = (try? container.decodeIfPresent([String: RolloutNote].self, forKey: .rollouts)) ?? [:]
         lastSeenFeedbackAt = Annotation.lenientDate(container, .lastSeenFeedbackAt)
         reviewedFeedback = (try? container.decode(Set<String>.self, forKey: .reviewedFeedback)) ?? []
-        workingMarker = (try? container.decodeIfPresent(String.self, forKey: .workingMarker)).flatMap { $0 }
-        workingSince = Annotation.lenientDate(container, .workingSince)
         workingElsewhere = (try? container.decodeIfPresent(Bool.self, forKey: .workingElsewhere)).flatMap { $0 } ?? false
         autofixNotes = (try? container.decodeIfPresent(String.self, forKey: .autofixNotes)).flatMap { $0 } ?? ""
 
@@ -690,8 +655,6 @@ public struct Annotation: Codable, Sendable {
         if !reviewedFeedback.isEmpty { try container.encode(reviewedFeedback.sorted(), forKey: .reviewedFeedback) }
         if workingElsewhere { try container.encode(true, forKey: .workingElsewhere) }
         if !autofixNotes.isEmpty { try container.encode(autofixNotes, forKey: .autofixNotes) }
-        try container.encodeIfPresent(workingMarker, forKey: .workingMarker)
-        try container.encodeIfPresent(workingSince, forKey: .workingSince)
 
         var others = encoder.container(keyedBy: AnyKey.self)
         for (key, value) in extras where !Annotation.known.contains(key) {

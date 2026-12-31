@@ -155,7 +155,7 @@ struct AgentPromptTests {
         #expect(mixed.hasSuffix(AgentPrompt.stackTestContract))
     }
 
-    @Test func planReviewShowsTheApproachBeforeTheGoalWhenAvailable() throws {
+    @Test func planReviewShowsSummaryAndQuestionsBeforeDetails() throws {
         let row = WebRow(key: "team/tool#7", repo: "team/tool", number: 7, title: "Example", url: "https://github.com/team/tool/issues/7",
                          emoji: "", isIssue: true, priority: "", pill: nil, needsYou: false, lanes: [])
         func review(_ response: String) throws -> String {
@@ -166,14 +166,34 @@ struct AgentPromptTests {
                                            canRunAgent: true, buildDisabled: false, pane: .agent, canChat: false))
         }
 
-        let html = try review(#"{"planStatus":"complete","summary":"Reuse the cache & refresh it.","goal":"Reduce requests."}"#)
-        let beforeGoal = try #require(html.range(of: "<h3>Goal</h3>")).lowerBound
-        #expect(html[..<beforeGoal].contains("<h3>Summary</h3>"))
-        #expect(html[..<beforeGoal].contains("Reuse the cache &amp; refresh it."))
+        func expectOrder(_ html: String, _ parts: [String]) throws {
+            var remaining = html[...]
+            for part in parts {
+                let match = try #require(remaining.range(of: part), "Expected \(part) next")
+                remaining = remaining[match.upperBound...]
+            }
+        }
 
-        let legacy = try review(#"{"planStatus":"complete","goal":"Reduce requests."}"#)
+        let html = try review(#"""
+        {"planStatus":"complete with questions","path":"build","pathReason":"Small change.",
+         "summary":"Reuse the cache & refresh it.","goal":"Reduce requests.","assessment":"Too many misses.",
+         "plan":["Cache results."],"sources":["Cache.swift"],
+         "questions":[{"id":"ttl","question":"How long?"},{"id":"scope","question":"Which cache?","answer":"Local."}]}
+        """#)
+        try expectOrder(html, [
+            "Path: Build", "<h3>Summary</h3>", "Reuse the cache &amp; refresh it.",
+            "<h3>Questions (1 open)</h3>", "How long?", "Explain Simpler", "name=\"a_ttl\"",
+            "Which cache?", "Local.", "name=\"a_scope\"", "<h3>Why Build</h3>", "Small change.",
+            "<h3>Goal</h3>", "<h3>Assessment</h3>", "<h3>Plan</h3>", "<h3>Sources</h3>"
+        ])
+        #expect(!html.contains("name=\"x_scope\""))
+
+        let legacy = try review(#"{"planStatus":"needs work","questions":["How long?"],"goal":"Reduce requests."}"#)
         #expect(!legacy.contains("<h3>Summary</h3>"))
-        #expect(legacy.contains("Reduce requests."))
+        try expectOrder(legacy, ["How long?", "<h3>Goal</h3>", "Reduce requests."])
+        let settled = try review(#"{"planStatus":"complete","summary":"Cache results.","questions":[],"goal":"Reduce requests."}"#)
+        #expect(!settled.contains("<h3>Questions"))
+        try expectOrder(settled, ["Cache results.", "<h3>Goal</h3>"])
         let blank = try review(#"{"planStatus":"needs work","summary":"  \n"}"#)
         #expect(!blank.contains("<h3>Summary</h3>"))
     }
