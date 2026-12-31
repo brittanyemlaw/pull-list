@@ -685,7 +685,7 @@ enum WebPages {
     .pillcell { grid-area: pill; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
     .pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow: hidden; font-size: 13px; font-weight: 500; padding: 4px 10px; border-radius: 999px; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) 13%, transparent); border: 1px solid color-mix(in srgb, var(--c) 25%, transparent); }
     form.act { display: inline; min-width: 0; margin: 0; }
-    .pill.merge { background: #1a7f37; color: white; }
+    .pill.merge:not([data-batch-picker]) { background: #1a7f37; color: white; }
     .pill.queue { --c: CanvasText; }
     .merge-confirm .pill { white-space: normal; }
     dialog.merge-confirm { max-width: min(90vw, 28rem); border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
@@ -1038,7 +1038,7 @@ enum WebPages {
       });
 
       document.addEventListener('click', e => {
-        const trigger = e.target.closest('button.merge[type="button"], button[data-batch-picker]');
+        const trigger = e.target.closest('button.merge[type="button"]');
         if (trigger) {
           trigger.nextElementSibling.showModal();
           return;
@@ -1187,8 +1187,9 @@ enum WebPages {
         let choices = options.choices.map { "<option value=\"\($0.id)\">\(escape($0.name))</option>" }.joined()
         let picker = choices.isEmpty ? "" : batchForm(options.revision, command, key: key, controls:
             "<select name=\"batch\" aria-label=\"Batch\">\(choices)</select><button>Add to Batch</button>")
+        // Paired tabs running older app.js only open dialogs after a button.merge trigger.
         return """
-        <button type="button" class="\(classes)" data-batch-picker aria-haspopup="dialog">\(label)</button>
+        <button type="button" class="merge \(classes)" data-batch-picker aria-haspopup="dialog">\(label)</button>
         <dialog class="batch-picker" aria-label="Batch for Rollout">
         <h2>Batch \(escape(Redactor.text(key, options.redacted))) for Rollout</h2>
         \(picker)

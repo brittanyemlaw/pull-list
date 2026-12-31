@@ -351,7 +351,7 @@ struct MacInterfaceTests {
         try await withWebPage(page, appearance: .aqua) { web, width in
             let body = try await web.evaluateJavaScript("""
             (() => {
-              document.querySelector('button[data-batch-picker]').click();
+              document.querySelector('button.merge[type="button"][data-batch-picker]').click();
               const picker = document.querySelector('dialog.batch-picker[open]');
               if (!picker || picker.scrollWidth > picker.clientWidth) return null;
               const select = picker.querySelector('select');
@@ -893,7 +893,7 @@ struct MacInterfaceTests {
         if state.pullRequests.contains(where: { $0.number == 42 }) {
             let cancelled = try await web.evaluateJavaScript("""
             (() => {
-              const button = document.querySelector('button.merge');
+              const button = document.querySelector('button.merge[aria-label^="Merge "]');
               button.focus();
               button.click();
               const dialog = document.querySelector('dialog[open]');
