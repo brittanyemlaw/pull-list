@@ -62,6 +62,46 @@ struct ReviewsTests {
         #expect(inbox.rows.map(\.requested) == [true, false])
     }
 
+    @Test func incomingReviewsKeepLastCompleteInboxAcrossPages() async {
+        let inbox = ReviewInbox(defaults: nil)
+        inbox.bind("viewer")
+        for failedCursor in [nil, "incoming-next", "direct-next"] {
+            await inbox.refresh(lanes: []) { account, manual, lanes in
+                try await GitHubClient.incomingReviews(account: account, manual: manual, lanes: lanes) { @Sendable _, variables in
+                    let filter = try #require(variables["q"] as? String)
+                    let direct = filter.hasSuffix("user-review-requested:@me")
+                    let cursor = direct ? "direct-next" : "incoming-next"
+                    let after = variables["after"] as? String
+                    if let after {
+                        #expect(after == cursor)
+                        if after == failedCursor { throw GitHubError(message: "Failed \(after)") }
+                    }
+                    func pull(_ id: Int) -> String {
+                        """
+                        {"id":"\(id)","number":\(id),"title":"PR \(id)","author":{"login":"other"},
+                         "state":"OPEN","isDraft":false,"updatedAt":"2026-01-0\(id)T00:00:00Z",
+                         "repository":{"nameWithOwner":"org/repo"},"url":"https://github.com/org/repo/pull/\(id)"}
+                        """
+                    }
+                    let nodes: String
+                    if direct {
+                        nodes = after == nil ? #"{"id":"2"}"# : #"{"id":"3"}"#
+                    } else {
+                        let team = failedCursor == nil ? 4 : 5
+                        nodes = after == nil ? "\(pull(team)),\(pull(2))" : pull(3)
+                    }
+                    return (Data("""
+                    {"data":{"viewer":{"id":"viewer","login":"me"},"results":{"issueCount":\(direct ? 2 : 3),
+                    "pageInfo":{"hasNextPage":\(after == nil),"endCursor":"\(cursor)"},"nodes":[\(nodes)]}}}
+                    """.utf8), [])
+                }
+            }
+            #expect(inbox.error == failedCursor.map { "Failed \($0)" })
+            #expect(inbox.rows.map(\.id) == ["3", "2", "4"])
+            #expect(inbox.rows.map(\.direct) == [true, true, false])
+        }
+    }
+
     @Test func agentReplyDoesNotResolveFinding() {
         var pr = item(1, "Feature", .success, .approved)
         pr.humanFeedback = []
