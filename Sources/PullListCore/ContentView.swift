@@ -260,9 +260,15 @@ private struct BatchView: View {
                     Text("Also in: \(flag.shared.map(label).joined(separator: ", "))").foregroundStyle(.secondary)
                 }
                 ForEach(flag.reports) { report in
-                    HStack { link(report.id, pull: true); Text("for"); link(report.issue) }
+                    VStack(alignment: .leading) {
+                        link(report.id, pull: true)
+                        ForEach(report.issues, id: \.self) { issue in
+                            HStack { Text("for"); link(issue) }
+                        }
+                    }
                 }
             }
+            RolloutPullControls(state: state, group: section.group)
             if section.rows.isEmpty { Text("No issues batched").foregroundStyle(.secondary) }
             ForEach(section.rows) { row in
                 Divider()
@@ -270,7 +276,7 @@ private struct BatchView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         link(row.id)
                         if !row.title.isEmpty { Text(verbatim: Redactor.title(row.title, state.redacted)) }
-                        if row.reports.isEmpty { Text("Flags not reported") }
+                        if row.reports.isEmpty { Text("No verified merges") }
                         ForEach(row.exceptions) { report in
                             HStack {
                                 link(report.id, pull: true)

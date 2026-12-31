@@ -879,9 +879,29 @@ enum WebPages {
       };
       if (onList) { updateGroups(); showTab(); }
 
-      const swap = html => {
+      const draftKey = input => {
+        const fields = input.form.elements;
+        return JSON.stringify([fields.batchAccount.value, fields.batch.value, fields.key.value, input.name]);
+      };
+      const swap = (html, submitted, data) => {
         if (document.querySelector('.merge-confirm[open]')) return;
         const next = new DOMParser().parseFromString(html, 'text/html');
+        const drafts = new Map();
+        for (const input of document.querySelectorAll('.rollout-pulls input[data-dirty]')) {
+          if (input.form === submitted && input.value === data.get(input.name)) continue;
+          drafts.set(draftKey(input), input);
+        }
+        if (drafts.size) {
+          for (const input of next.querySelectorAll('.rollout-pulls input[name="pullURL"], .rollout-pulls input[name="pullFlags"]')) {
+            const draft = drafts.get(draftKey(input));
+            if (!draft) continue;
+            input.value = draft.value;
+            input.dataset.dirty = 'true';
+            if (input.defaultValue !== draft.defaultValue) {
+              input.form.elements.revision.value = draft.form.elements.revision.value;
+            }
+          }
+        }
         const y = scrollY;
         document.body.replaceChildren(...next.body.childNodes);
         updateGroups();
@@ -986,7 +1006,11 @@ enum WebPages {
           pull = 0;
         });
 
+        document.addEventListener('input', e => {
+          if (e.target.matches('.rollout-pulls input')) e.target.dataset.dirty = 'true';
+        });
         const busy = () => document.hidden || opening || start !== null ||
+          document.querySelector('.rollout-pulls input[data-dirty]') ||
           document.activeElement !== document.body || document.querySelector('dialog[open], .tabs details[open], .repos[open], .rollout details[open], .batch-controls[open]');
         setInterval(async () => {
           if (busy()) return;
@@ -1078,7 +1102,7 @@ enum WebPages {
           const layer = form.closest('.layer');
           if (layer && url.pathname !== '/' && fill(layer, url.pathname + url.search, html)) return;
           if (!onList) return location.replace(response.url);
-          swap(html);
+          swap(html, form, data);
         } catch (error) {
           form.submit();
         }
@@ -1158,7 +1182,7 @@ enum WebPages {
         return "<span class=\"pool\(pool.inUse == pool.total ? " full" : "")\" aria-label=\"\(label)\">\(Octicons.svg(for: "shippingbox"))\(pool.inUse)/\(pool.total)\(queued)</span>"
     }
 
-    private static func batchForm(_ revision: UUID, _ command: String, key: String = "", batch: UUID? = nil,
+    static func batchForm(_ revision: UUID, _ command: String, key: String = "", batch: UUID? = nil,
                                   controls: String) -> String {
         """
         <form class="act" method="post" action="/menu">
@@ -1216,14 +1240,17 @@ enum WebPages {
             let close = batchForm(revision, "closeBatch", batch: section.id, controls: "<button>Close Batch</button>")
             let flags = section.flags.map { flag in
                 let shared = flag.shared.isEmpty ? "" : " <strong>Also in: \(flag.shared.map(text).joined(separator: ", "))</strong>"
-                let reports = flag.reports.map { "<p>\(link($0.id, pull: true)) for \(link($0.issue))</p>" }.joined()
+                let reports = flag.reports.map { report in
+                    let issues = report.issues.map { link($0) }.joined(separator: ", ")
+                    return "<p>\(link(report.id, pull: true))\(issues.isEmpty ? "" : " for " + issues)</p>"
+                }.joined()
                 return "<h3><code>\(text(flag.id))</code>\(shared)</h3>\(reports)"
             }.joined()
             let choices = snapshot.sections.filter { $0.id != section.id }.map {
                 "<option value=\"\($0.id)\">\(text($0.name))</option>"
             }.joined()
             let members = section.rows.map { row in
-                let status = row.reports.isEmpty ? "<p>Flags not reported</p>" : row.exceptions.map {
+                let status = row.reports.isEmpty ? "<p>No verified merges</p>" : row.exceptions.map {
                     "<p>\(link($0.id, pull: true)): \($0.flags == nil ? "Flags not reported" : "No flags needed")</p>"
                 }.joined()
                 let move = choices.isEmpty ? "" : batchForm(revision, "moveBatch", key: row.id, batch: section.id, controls:
@@ -1240,7 +1267,8 @@ enum WebPages {
             <li><section><h2>\(text(section.name))</h2>
             <details><summary>Manage \(text(section.name))</summary>\(rename)
             <p>Closing releases the issues without closing them on GitHub.</p>\(close)</details>
-            \(flags)\(section.rows.isEmpty ? "<p>No issues batched</p>" : members)</section></li>
+            \(flags)\(pullControls(section.group, revision: revision, redacted: redacted))
+            \(section.rows.isEmpty ? "<p>No issues batched</p>" : members)</section></li>
             """
         }.joined()
         return editor + "<ul class=\"rollout\" role=\"list\">\(items)</ul>"

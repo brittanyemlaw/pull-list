@@ -19,6 +19,7 @@ public final class AppState {
     var rolloutAccount: String? {
         didSet {
             if oldValue != rolloutAccount {
+                cancelMergeCheck()
                 cancelBatchCheck()
                 verifiedBatch.removeAll()
                 batchRevision = UUID()
@@ -27,6 +28,9 @@ public final class AppState {
         }
     }
     var batches: [String: [RolloutBatch]] = [:]
+    var mergeCheck: (account: String, pending: [String: Set<PullMembership>], task: Task<Void, Never>)?
+    var mergeStatuses: [String: String] = [:]
+    var mergeLookup: MergeLookup = GitHubClient.rolloutPull
     var batchRevision = UUID()
     var batchEditor: BatchEditor?
     private(set) var verifiedBatch: Set<String> = []
@@ -70,6 +74,7 @@ public final class AppState {
         didSet {
             if !isPreview { workflow.save(to: .standard) }
             if !workflow.rolloutBatching {
+                cancelMergeCheck()
                 batchEditor = nil
                 batchRevision = UUID()
                 cancelBatchCheck()
@@ -483,6 +488,7 @@ public final class AppState {
     private func saveBatches() {
         batchRevision = UUID()
         batchEditor = nil
+        if !isPreview { refreshMerges(lookup: mergeLookup) }
         save()
     }
 
@@ -695,6 +701,7 @@ public final class AppState {
             saveCache()
             retryQueuedReruns()
             refreshBatch()
+            if !isPreview { refreshMerges(lookup: mergeLookup) }
             save()
             runAuto()
         } catch {
@@ -2046,6 +2053,7 @@ public final class AppState {
         let link = pulls.first?.url ?? message.firstMatch(of: /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/).map { String($0.0) }
         if !pulls.isEmpty {
             annotations.record(pulls, issue: key, account: run.rolloutAccount ?? rolloutAccount ?? pendingAccount)
+            if !isPreview { refreshMerges(lookup: mergeLookup) }
             save()
         }
         updateRun(key) {
@@ -2613,7 +2621,7 @@ public final class AppState {
         errorMessage = "your tags \(reason). a copy is saved at annotations.recovered.json"
     }
 
-    private func save() {
+    func save() {
         guard !isPreview else { return }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

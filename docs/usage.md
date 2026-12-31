@@ -108,7 +108,11 @@ Focus asks again when those details or its settings change, including local chan
 
 Turn on **Batch issues for rollout** to show **Rollout** on the Mac and paired web app. Click `merged` or choose **Batch for Rollout** from the issue menu. If there's one active batch, the issue goes straight in. Otherwise, create your first batch or pick one. A merge alone never adds an issue.
 
-Each batch lists each flag once, with links to the PRs and issues that need it across repositories. **Also in** names other active batches using that flag. Build reports flags and Autofix and Fixhelp update them. **No flags needed** means a PR reported an empty list. **Flags not reported** means a report is missing, even if other PRs reported flags. There's no backfill or live flag check.
+Pull List checks Build PRs and explicit GitHub links for a merge. For mentions and older links, choose **Confirm link** only if the PR belongs to that issue. This confirms the link, not the merge. Use **Add PR** with a GitHub PR URL for work outside the board, including a teammate's PR without an issue. **Remove PR** removes only that direct link.
+
+Only verified merges count. Choose **Retry** after a failed check, or refresh to check pending PRs again. Pull List remembers verified merges even when they disappear from the board or issue timeline.
+
+Each batch lists each flag once, with links to the PRs and issues that need it across repositories. **Also in** names other active batches using that flag. **Flags not reported** means a report is missing. To supply or correct flags, enter comma-separated names and choose **Save flags**. Save a blank field for **No flags needed**. Your edits take precedence over later Build, Autofix and Fixhelp reports. There's no live flag check.
 
 Use **Rollout** to create, rename or close batches and move or remove issues. An issue can be in only one active batch. Closing a batch frees its issues for another batch and keeps the old membership on the Mac. There's no history view yet. Nothing here changes flags or closes GitHub issues.
 

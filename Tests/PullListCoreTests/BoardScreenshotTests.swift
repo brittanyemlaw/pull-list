@@ -328,6 +328,37 @@ struct MacInterfaceTests {
             try #require(state.annotation(for: pr).workingElsewhere)
             try #require((state.annotation(for: pr).priority == .blocked) == blocked)
         }
+
+    }
+
+    @MainActor fileprivate static func checkRolloutDrafts(in web: WKWebView) async throws {
+        let pulls = [1, 2].map { number in
+            RolloutPull(id: "team/app#\(number)", issues: [], mentions: [], direct: true,
+                        merge: VerifiedMerge(url: "https://github.com/team/app/pull/\(number)", mergedAt: .now),
+                        flags: ["gate"], status: nil)
+        }
+        let group = BatchPulls(account: "preview", batch: UUID(), pulls: pulls)
+        let keptDrafts = try await web.callAsyncJavaScript("""
+        document.body.innerHTML = before;
+        const edit = (input, value) => {
+          input.value = value;
+          input.dispatchEvent(new Event('input', {bubbles: true}));
+        };
+        const url = 'https://github.com/team/app/pull/3';
+        edit(document.querySelector('[name=pullURL]'), url);
+        const [first, second] = document.querySelectorAll('[name=pullFlags]');
+        edit(first, ' gate ');
+        edit(second, '');
+        window.fetch = async () => ({ok: true, url: location.href, text: async () => after});
+        first.form.querySelector('button').click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const [saved, blank] = document.querySelectorAll('[name=pullFlags]');
+        return !first.isConnected && saved.value === 'gate' && !saved.dataset.dirty &&
+          blank.value === '' && !!blank.dataset.dirty && document.querySelector('[name=pullURL]').value === url;
+        """, arguments: ["before": WebPages.pullControls(group, revision: UUID(), redacted: false),
+                         "after": WebPages.pullControls(group, revision: UUID(), redacted: false)],
+             in: nil, contentWorld: .page)
+        #expect(keptDrafts as? Bool == true)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
@@ -499,10 +530,62 @@ struct MacInterfaceTests {
         let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/\(number + 100)", "featureFlags": flags]))
         batch.annotations.record([report], issue: "sample/atlas#\(number)", account: "preview")
     }
+    batch.annotations["sample/trails#20"] = Annotation()
+    batch.annotations["sample/trails#20"]?.rollouts["preview"] = RolloutNote(issue: "sample/atlas#40")
+    batch.annotations["sample/trails#21"] = Annotation()
+    batch.annotations["sample/trails#21"]?.rollouts["preview"] = RolloutNote(issue: "sample/atlas#43", fromBuild: true)
+    let group = try #require(batch.batchPulls.first)
+    batch.mergeLookup = { key in
+        if key == "sample/trails#21" { throw URLError(.timedOut) }
+        return VerifiedMerge(url: "https://github.com/" + key.replacingOccurrences(of: "#", with: "/pull/"), mergedAt: .now)
+    }
+    try #require(batch.changePull(.addPull, account: "preview", batch: group.batch,
+                                 value: "https://github.com/sample/maps/pull/16"))
+    await batch.mergeCheck?.task.value
     batch.pullRequests.removeLast()
     await batch.refreshBatch { _ in throw URLError(.timedOut) }?.value
     try await captureWebBoard(batch, in: directory, rollout: true)
     try await captureMacBoard(batch, in: directory, name: "rollout", rollout: true)
+    try await checkRolloutForms(batch)
+}
+
+@MainActor private func checkRolloutForms(_ state: AppState) async throws {
+    let saved = state.annotations
+    let savedStatuses = state.mergeStatuses
+    let html = WebPages.list([], repositories: [], rollout: state.rollout, showingRollout: true)
+    try await withWebPage(html, appearance: .aqua) { web, _ in
+        state.annotations = saved
+        state.mergeStatuses = savedStatuses
+        state.mergeLookup = { key in
+            VerifiedMerge(url: "https://github.com/" + key.replacingOccurrences(of: "#", with: "/pull/"), mergedAt: .now)
+        }
+        @MainActor func submit(_ command: String, value: String = "") async throws {
+            let page = WebPages.list([], repositories: [], rollout: state.rollout, showingRollout: true)
+            let result = try await web.callAsyncJavaScript("""
+            const current = new DOMParser().parseFromString(page, 'text/html');
+            const form = current.querySelector('input[name=cmd][value=' + command + ']').form;
+            const input = form.querySelector('input:not([type=hidden])');
+            if (input) input.value = value;
+            return new URLSearchParams(new FormData(form)).toString();
+            """, arguments: ["page": page, "command": command, "value": value], in: nil, contentWorld: .page)
+            let fields = WebPages.form(try #require(result as? String))
+            let key = try #require(fields["key"])
+            let cmd = try #require(fields["cmd"])
+            try #require(state.runFromWeb(key: key, command: cmd, fields: fields) == "/?rollout=1")
+            await state.mergeCheck?.task.value
+        }
+        try await submit("saveFlags", value: "map_v2, saved_routes")
+        #expect(state.annotations["sample/atlas#140"]?.rollouts["preview"]?.manualFlags == ["map_v2", "saved_routes"])
+        try await submit("retryPull")
+        #expect(state.annotations["sample/trails#21"]?.rollouts["preview"]?.merge != nil)
+        try await submit("confirmPull")
+        try await submit("removePull")
+        try await submit("addPull", value: "https://github.com/sample/routes/pull/12")
+        let shipped = try #require(state.batchPulls.first?.shipped.map(\.id))
+        #expect(shipped.contains("sample/trails#20"))
+        #expect(!shipped.contains("sample/maps#16"))
+        #expect(shipped.contains("sample/routes#12"))
+    }
 }
 
 @MainActor private func visibleText(in view: NSView) throws -> [String] {
@@ -662,6 +745,22 @@ struct MacInterfaceTests {
     const wait = () => new Promise(resolve => setTimeout(resolve, 300));
     const repos = document.querySelector('.repos');
     const link = document.querySelector('.board a[href*="pane=chat"]');
+    const drafts = document.createElement('section');
+    drafts.className = 'rollout-pulls';
+    drafts.innerHTML = '<input name="pullURL"><input name="pullFlags" value="gate">';
+    document.body.append(drafts);
+    let fetched = false;
+    window.fetch = async () => { fetched = true; return response(''); };
+    for (const input of drafts.querySelectorAll('input')) {
+      input.focus();
+      input.value = input.name === 'pullURL' ? 'https://github.com/team/app/pull/2' : '';
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+      input.blur();
+      await refresh();
+      if (fetched) return 'polled with unsaved ' + input.name;
+      input.remove();
+    }
+    drafts.remove();
     let release;
     window.fetch = () => new Promise(resolve => release = resolve);
     const pending = refresh();
@@ -752,6 +851,7 @@ struct MacInterfaceTests {
         try #require(state.annotation(for: pr).workingElsewhere)
         try #require((state.annotation(for: pr).priority == .blocked) == blocked)
     }
+    try await MacInterfaceTests.checkRolloutDrafts(in: web)
 }
 
 @MainActor private func capturePlanReview(_ issue: WorkItem, run: AgentRun, state: AppState, in directory: URL) async throws {

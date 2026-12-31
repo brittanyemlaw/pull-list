@@ -118,6 +118,15 @@ extension AppState {
 
     /// Runs a menu command posted from the web, only if the row still offers it. Sheets that need input are handled by their own forms.
     func runFromWeb(key: String, command: String, fields: [String: String]) -> String? {
+        if let action = RolloutPullAction(rawValue: command) {
+            guard !Self.carriesText(fields), fields["revision"] == batchRevision.uuidString,
+                  let account = fields["batchAccount"], let batch = fields["batch"].flatMap(UUID.init(uuidString:)),
+                  (fields["pullURL"] != nil) == (action == .addPull),
+                  (fields["pullFlags"] != nil) == (action == .saveFlags),
+                  changePull(action, account: account, batch: batch, key: key, issue: fields["issue"] ?? "",
+                             value: fields["pullURL"] ?? fields["pullFlags"]) else { return "/?rollout=1&stale=1" }
+            return "/?rollout=1"
+        }
         if ["batchForRollout", "unbatchForRollout", "createBatch", "renameBatch", "closeBatch", "moveBatch"].contains(command) {
             let board = command == "batchForRollout" || (command == "unbatchForRollout" && fields["batch"] == nil)
             let stale = board ? "/?stale=1" : "/?rollout=1&stale=1"

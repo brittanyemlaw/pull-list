@@ -5,6 +5,48 @@ struct RolloutNote: Codable, Equatable, Sendable {
     var issue: String?
     var fromBuild: Bool?
     var flags: [String]?
+    var manualFlags: [String]?
+    var merge: VerifiedMerge?
+    var associations: [String: PullSource]?
+    var directBatches: Set<UUID>?
+
+    var effectiveFlags: [String]? { manualFlags ?? flags }
+
+    var links: [String: PullSource] {
+        var result = associations ?? [:]
+        if let issue, result[issue.lowercased()] == nil {
+            result[issue.lowercased()] = fromBuild == true ? .build : .unknown
+        }
+        return result
+    }
+
+    mutating func link(_ key: String, via source: PullSource) {
+        var all = links
+        let id = key.lowercased()
+        if let old = all[id], old.rawValue >= source.rawValue { return }
+        all[id] = source
+        associations = all
+        if issue == nil || source == .build {
+            issue = key
+            fromBuild = source == .build
+        }
+    }
+}
+
+enum PullSource: Int, Codable, Sendable {
+    case unknown, mention, confirmed, connected, build
+
+    var needsConfirmation: Bool { self == .unknown || self == .mention }
+}
+
+struct VerifiedMerge: Codable, Equatable, Sendable {
+    let url: String
+    let mergedAt: Date
+}
+
+struct IssuePull: Codable, Hashable, Sendable {
+    let key: String
+    let source: PullSource
 }
 
 struct AnnotationStore: Codable {
@@ -55,26 +97,21 @@ struct RolloutRow: Identifiable, Sendable {
     let id: String
     let title: String
     let verified: Bool
-    let reports: [Report]
+    let reports: [RolloutPull]
 
-    struct Report: Identifiable, Sendable {
-        let id: String
-        let issue: String
-        let flags: [String]?
-    }
-
-    var exceptions: [Report] { reports.filter { $0.flags?.isEmpty != false } }
+    var exceptions: [RolloutPull] { reports.filter { $0.flags?.isEmpty != false } }
 }
 
 struct RolloutSection: Identifiable, Sendable {
     let id: UUID
     let name: String
     let rows: [RolloutRow]
+    let group: BatchPulls
     var flags: [Flag]
 
     struct Flag: Identifiable, Sendable {
         let id: String
-        let reports: [RolloutRow.Report]
+        let reports: [RolloutPull]
         var shared: [String] = []
     }
 }
@@ -106,21 +143,19 @@ extension AppState {
 
     var rollout: RolloutSnapshot? {
         guard signedIn, workflow.rolloutBatching, let account = rolloutAccount else { return nil }
-        let reports = Dictionary(grouping: annotations.compactMap { key, annotation -> RolloutRow.Report? in
-            guard let note = annotation.rollouts[account], let issue = note.issue else { return nil }
-            return .init(id: key, issue: issue, flags: note.flags)
-        }, by: { $0.issue.lowercased() })
         var sections = activeBatches.map { batch in
+            let group = pulls(in: batch, account: account)
+            let shipped = group.shipped
             let rows = batch.members.sorted { $0.key < $1.key }.map { key, member in
                 RolloutRow(id: key, title: member.title, verified: verifiedBatch.contains(key),
-                           reports: (reports[key.lowercased()] ?? []).sorted { $0.id < $1.id })
+                           reports: shipped.filter { $0.issues.contains(key) })
             }
-            var grouped: [String: [RolloutRow.Report]] = [:]
-            for report in rows.flatMap(\.reports) {
+            var grouped: [String: [RolloutPull]] = [:]
+            for report in shipped {
                 for flag in Set(report.flags ?? []) { grouped[flag, default: []].append(report) }
             }
             let flags = grouped.sorted { $0.key < $1.key }.map { RolloutSection.Flag(id: $0.key, reports: $0.value) }
-            return RolloutSection(id: batch.id, name: batch.name, rows: rows, flags: flags)
+            return RolloutSection(id: batch.id, name: batch.name, rows: rows, group: group, flags: flags)
         }
         let owners = Dictionary(grouping: sections.flatMap { section in
             section.flags.map { (flag: $0.id, batch: section.id, name: section.name) }
@@ -137,6 +172,31 @@ extension AppState {
 }
 
 extension GitHubClient {
+    static func rolloutPull(_ key: String) async throws -> VerifiedMerge? {
+        guard let parts = key.wholeMatch(of: /([\w.-]+\/[\w.-]+)#([1-9][0-9]*)/),
+              RepositoryScope(repository: String(parts.1)) != nil else { throw GitHubError(message: "Invalid PR") }
+        let data = try await API.rest("GET", "repos/\(parts.1)/pulls/\(parts.2)")
+        return try rolloutPullResponse(data, key: key)
+    }
+
+    static func rolloutPullResponse(_ data: Data, key: String) throws -> VerifiedMerge? {
+        struct Response: Decodable {
+            let html_url: String
+            let number: Int
+            let merged: Bool
+            let merged_at: Date?
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let response = try decoder.decode(Response.self, from: data)
+        guard let pull = BuildPull(["url": response.html_url]), pull.key.lowercased() == key.lowercased(),
+              key.hasSuffix("#\(response.number)"), response.merged == (response.merged_at != nil) else {
+            throw GitHubError(message: "Couldn't verify \(key)")
+        }
+        guard let date = response.merged_at else { return nil }
+        return VerifiedMerge(url: pull.url, mergedAt: date)
+    }
+
     enum BatchIssue: Equatable {
         case open(String), closed
     }
@@ -212,8 +272,7 @@ extension Dictionary where Key == String, Value == Annotation {
         for pull in pulls {
             let key = pullKey(pull.key)
             var note = self[key]?.rollouts[account] ?? RolloutNote()
-            note.issue = issue
-            note.fromBuild = true
+            note.link(issue, via: .build)
             if let flags = pull.flags { note.flags = flags }
             self[key, default: Annotation(order: Int.max / 2)].rollouts[account] = note
         }
@@ -223,9 +282,8 @@ extension Dictionary where Key == String, Value == Annotation {
         for key in keys where self[key]?.rollouts[pending] != nil {
             guard let report = self[key]?.rollouts.removeValue(forKey: pending) else { continue }
             var note = self[key]?.rollouts[account] ?? RolloutNote()
-            if report.fromBuild == true {
-                note.issue = report.issue
-                note.fromBuild = true
+            for (issue, source) in report.links {
+                note.link(issue, via: source)
             }
             if let flags = report.flags { note.flags = flags }
             self[key]?.rollouts[account] = note
@@ -234,12 +292,17 @@ extension Dictionary where Key == String, Value == Annotation {
 
     mutating func linkPulls(_ items: [WorkItem], account: String) {
         let issues = [String: String](uniqueKeysWithValues: items.filter(\.isIssue).map { ($0.id, $0.key) })
+        for issue in items where issue.isIssue {
+            for pull in issue.issuePulls ?? [] {
+                let key = pullKey(pull.key)
+                self[key, default: Annotation(order: Int.max / 2)].rollouts[account, default: RolloutNote()].link(issue.key, via: pull.source)
+            }
+        }
         for pr in items where !pr.isIssue {
             guard let parent = pr.parentID, let issue = issues[parent] else { continue }
             let key = pullKey(pr.key)
             var note = self[key]?.rollouts[account] ?? RolloutNote()
-            guard note.fromBuild != true, note.issue != issue else { continue }
-            note.issue = issue
+            note.link(issue, via: .unknown)
             self[key, default: Annotation()].rollouts[account] = note
         }
     }
