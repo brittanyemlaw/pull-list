@@ -975,6 +975,15 @@ enum WebPages {
         }, 190);
       };
 
+      const submitMove = (form, to, submit) => {
+        const destination = document.createElement('input');
+        destination.type = 'hidden';
+        destination.name = 'to';
+        destination.value = to;
+        form.append(destination);
+        try { submit(); } finally { destination.remove(); }
+      };
+
       if (onList) {
         let start = null, pull = 0;
         const limit = 70;
@@ -1024,13 +1033,7 @@ enum WebPages {
           stopMove();
           if (!target) return;
           const form = row.querySelector('form');
-          const destination = document.createElement('input');
-          destination.type = 'hidden';
-          destination.name = 'to';
-          destination.value = target.dataset.position;
-          form.append(destination);
-          form.requestSubmit();
-          destination.remove();
+          submitMove(form, target.dataset.position, () => form.requestSubmit());
         });
         document.addEventListener('lostpointercapture', stopMove);
         document.addEventListener('pointercancel', stopMove);
@@ -1131,7 +1134,8 @@ enum WebPages {
           if (!onList) return location.replace(response.url);
           swap(html, restoreFocus ? button : document.activeElement);
         } catch (error) {
-          form.submit();
+          if (data.has('to')) submitMove(form, data.get('to'), () => form.submit());
+          else form.submit();
         }
       });
     })();

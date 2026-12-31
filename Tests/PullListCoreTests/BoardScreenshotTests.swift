@@ -336,13 +336,21 @@ struct MacInterfaceTests {
         let queuePage = WebPages.list([], repositories: [], queue: queue.workQueue)
         let drag = try await web.callAsyncJavaScript("""
         const posted = [];
+        const fallback = [];
         window.fetch = async (href, options) => {
-          if (href === '/queue' && options.method === 'POST') posted.push(options.body.toString());
+          if (href === '/queue' && options.method === 'POST') {
+            posted.push(options.body.toString());
+            throw new TypeError('Network error');
+          }
           return {ok: true, url: 'https://board.invalid/?queue=1', text: async () => page};
         };
         document.activeElement.blur();
         await timers[\(AppState.boardRefreshSeconds * 1000)]();
         const rows = document.querySelectorAll('.jobs [data-position]');
+        for (const row of rows) {
+          const form = row.querySelector('form');
+          form.submit = () => fallback.push(new URLSearchParams(new FormData(form)).toString());
+        }
         const grip = rows[1].querySelector('.grip');
         // Synthetic pointers aren't registered with WebKit's native capture machinery.
         grip.setPointerCapture = () => {};
@@ -358,10 +366,17 @@ struct MacInterfaceTests {
         send('pointerdown');
         send('pointermove');
         send('pointerup');
-        return posted;
+        rows[0].querySelector('button:enabled').click();
+        await Promise.resolve();
+        await timers[\(AppState.boardRefreshSeconds * 1000)]();
+        return [posted, fallback];
         """, arguments: ["page": queuePage], in: nil, contentWorld: .page)
-        let requests = try #require(drag as? [String])
-        try #require(requests.count == 1)
+        let submissions = try #require(drag as? [[String]])
+        try #require(submissions.count == 2)
+        let requests = submissions[0]
+        try #require(requests.count == 2)
+        #expect(submissions[1] == requests)
+        #expect(WebPages.form(requests[1])["to"] == "1")
         let fields = WebPages.form(requests[0])
         try #require(queue.moveTestFromWeb(fields))
         #expect(queue.workQueue.waiting.map(\.id) == queue.pullRequests.reversed().map(\.key))
