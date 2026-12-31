@@ -28,7 +28,7 @@ struct ReviewsTests {
         let inbox = ReviewInbox(defaults: nil)
         inbox.bind("viewer")
         await inbox.refresh(lanes: []) { account, manual, lanes in
-            try await GitHubClient.incomingReviews(account: account, manual: manual, lanes: lanes) { _, variables in
+            try await GitHubClient.incomingReviews(account: account, manual: manual, lanes: lanes) { @Sendable _, variables in
                 let filter = try #require(variables["q"] as? String)
                 #expect(filter.contains("is:open is:pr") && filter.contains("-author:@me"))
                 let direct = filter.contains("user-review-requested:@me")
@@ -52,7 +52,7 @@ struct ReviewsTests {
         #expect(inbox.rows.last?.pills(scheme: .classic).first?.text == "Ready for Review")
         inbox.setManual("1", enabled: true)
         await inbox.refresh(lanes: []) { account, manual, lanes in
-            try await GitHubClient.incomingReviews(account: account, manual: manual, lanes: lanes) { _, _ in
+            try await GitHubClient.incomingReviews(account: account, manual: manual, lanes: lanes) { @Sendable _, _ in
                 (Data(#"{"data":{"viewer":{"id":"viewer","login":"me"},"results":{"issueCount":1,"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#.utf8), [])
             }
         }
