@@ -155,16 +155,17 @@ struct ContentView: View {
 
     private var rollout: some View {
         let rows = state.rolloutRows ?? []
+        let group = state.batchPulls.first
         return VStack(spacing: 0) {
             HStack {
                 Text("Rollout batch").font(.headline)
                 Spacer()
-                if let row = rows.first, let progress = row.progress {
+                if let group, let progress = group.progress {
                     if let date = progress.confirmedAt {
                         Text("Full rollout confirmed \(date.formatted())")
                     } else {
                         Button("Confirm full rollout") {
-                            if !state.updateRollout(.confirm, account: row.account, batch: progress.id, revision: progress.revision) {
+                            if !state.updateRollout(.confirm, account: group.account, batch: progress.id, revision: progress.revision) {
                                 state.errorMessage = "Batch changed. Check the rollout and try again."
                             }
                         }
@@ -177,16 +178,16 @@ struct ContentView: View {
             if let error = state.errorMessage { errorBanner(state.redacted ? "sync failed" : error) }
             if state.rolloutAccount == nil {
                 ContentUnavailableView("Waiting for GitHub", systemImage: "arrow.clockwise")
-            } else if rows.isEmpty {
-                ContentUnavailableView("No issues batched", systemImage: "shippingbox",
-                                       description: Text("Choose Batch for Rollout on an issue on the board."))
             } else {
                 List {
-                    if let row = rows.first, let progress = row.progress {
+                    if let group, let progress = group.progress {
                         ForEach(progress.targets.flags.sorted(), id: \.self) { flag in
-                            RolloutEditor(state: state, account: row.account, progress: progress, flag: flag)
+                            RolloutEditor(state: state, account: group.account, progress: progress, flag: flag)
                                 .id(progress.revision.uuidString + flag)
                         }
+                    }
+                    if let group {
+                        RolloutPullControls(state: state, group: group).id(group.account)
                     }
                     ForEach(rows) { row in
                         rolloutIssue(row)

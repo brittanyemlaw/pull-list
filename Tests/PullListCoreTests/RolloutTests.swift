@@ -342,7 +342,13 @@ struct RolloutTests {
         #expect(state.annotations["team/api#2"]?.rollouts["preview"]?.flags == ["gate"])
     }
 
-    @Test func rolloutProgressIsLocalAndExplicit() throws {
+    private func verifyRolloutPulls(_ state: AppState) async {
+        await state.refreshMerges { key in
+            VerifiedMerge(url: "https://github.com/" + key.replacingOccurrences(of: "#", with: "/pull/"), mergedAt: .now)
+        }?.value
+    }
+
+    @Test func rolloutProgressIsLocalAndExplicit() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -351,7 +357,8 @@ struct RolloutTests {
         state.perform(.batchForRollout, on: item(1))
         state.agentRuns[issue] = run()
         state.finishBuild(key: issue, message: report)
-        func current() throws -> RolloutProgress { try #require(state.rolloutProgress["preview"]) }
+        await verifyRolloutPulls(state)
+        func current() throws -> RolloutProgress { try #require(state.batchPulls.first?.progress) }
         func apply(_ action: AppState.RolloutAction) throws -> Bool {
             let progress = try current()
             return state.updateRollout(action, account: "preview", batch: progress.id, revision: progress.revision)
@@ -381,7 +388,7 @@ struct RolloutTests {
         restored.annotations = state.annotations
         restored.workflow.rolloutBatching = true
         restored.refreshBatch()
-        #expect(restored.rolloutRows?.first?.progress == confirmed)
+        #expect(restored.batchPulls.first?.progress == confirmed)
         for flag in ["gate", "Gate"] {
             try #require(try apply(.record(flag: flag, percentage: "100")))
         }
@@ -395,7 +402,7 @@ struct RolloutTests {
         #expect(try current().percentages == ["gate": 100])
     }
 
-    @Test func pairedRolloutRejectsStaleEditsAndAllowsRollback() throws {
+    @Test func pairedRolloutRejectsStaleEditsAndAllowsRollback() async throws {
         let state = AppState(previewItems: [item(1), item(3)])
         state.workflow.rolloutBatching = true
         for member in state.pullRequests {
@@ -403,8 +410,9 @@ struct RolloutTests {
             state.agentRuns[member.key] = run()
             state.finishBuild(key: member.key, message: report.replacingOccurrences(of: "/pull/2", with: "/pull/\(member.number + 10)"))
         }
-        let first = try #require(state.rolloutProgress["preview"])
-        let page = WebPages.list([], repositories: [], rollout: state.rolloutRows, showingRollout: true)
+        await verifyRolloutPulls(state)
+        let first = try #require(state.batchPulls.first?.progress)
+        let page = WebPages.list([], repositories: [], rollout: state.rolloutRows, pulls: state.batchPulls.first, showingRollout: true)
         #expect(page.components(separatedBy: "name=\"flag\" value=\"gate\"").count == 2)
         #expect(page.contains("Confirm full rollout"))
         func post(_ snapshot: RolloutProgress, _ percentage: String? = nil, flag: String = "gate") -> String? {
@@ -420,25 +428,48 @@ struct RolloutTests {
         #expect(post(first, "101") == stale)
         #expect(post(first, "75") == "/?rollout=1")
         #expect(post(first) == stale)
-        let partial = try #require(state.rolloutProgress["preview"])
+        let partial = try #require(state.batchPulls.first?.progress)
         #expect(post(partial) == "/?rollout=1")
-        let confirmed = try #require(state.rolloutProgress["preview"])
+        let confirmed = try #require(state.batchPulls.first?.progress)
         #expect(confirmed.confirmedAt != nil)
         #expect(confirmed.percentages == ["gate": 75])
         state.rolloutAccount = "other"
         state.perform(.batchForRollout, on: item(1))
         #expect(post(confirmed, "0") == stale)
-        #expect(state.rolloutProgress["other"]?.percentages.isEmpty == true)
+        #expect(state.batchPulls.first?.progress?.percentages.isEmpty == true)
         state.rolloutAccount = "preview"
         #expect(post(confirmed, "10") == "/?rollout=1")
-        #expect(state.rolloutProgress["preview"]?.confirmedAt == nil)
-        #expect(state.rolloutProgress["preview"]?.percentages == ["gate": 10])
-        let previous = try #require(state.rolloutProgress["preview"])
+        #expect(state.batchPulls.first?.progress?.confirmedAt == nil)
+        #expect(state.batchPulls.first?.progress?.percentages == ["gate": 10])
+        let previous = try #require(state.batchPulls.first?.progress)
         for member in state.pullRequests { state.perform(.unbatchForRollout, on: member) }
         state.perform(.batchForRollout, on: item(1))
-        #expect(state.rolloutProgress["preview"]?.id != previous.id)
+        #expect(state.batchPulls.first?.progress?.revision != previous.revision)
         #expect(post(previous, "80") == stale)
-        #expect(state.rolloutProgress["preview"]?.percentages.isEmpty == true)
+        #expect(state.batchPulls.first?.progress?.percentages.isEmpty == true)
+    }
+
+    @Test func standaloneCorrectionsInvalidateOnlyWhenEffectiveFlagsChange() async throws {
+        let state = AppState(previewItems: [])
+        state.workflow.rolloutBatching = true
+        let group = try #require(state.batchPulls.first)
+        let url = "https://github.com/team/api/pull/7"
+        state.mergeLookup = { _ in VerifiedMerge(url: url, mergedAt: .now) }
+        try #require(state.changePull(.addPull, account: group.account, batch: group.batch, value: url))
+        await state.mergeCheck?.task.value
+        func correct(_ flags: String) throws {
+            try #require(state.changePull(.saveFlags, account: group.account, batch: group.batch, key: "team/api#7", value: flags))
+        }
+        try correct("a, b")
+        let initial = try #require(state.batchPulls.first?.progress)
+        try #require(state.updateRollout(.confirm, account: group.account, batch: group.batch, revision: initial.revision))
+        let confirmed = try #require(state.batchPulls.first?.progress)
+        #expect(confirmed.confirmedAt != nil)
+        try correct("b, a")
+        #expect(state.batchPulls.first?.progress == confirmed)
+        try correct("b")
+        #expect(state.batchPulls.first?.progress?.confirmedAt == nil)
+        #expect(state.batchPulls.first?.progress?.targets.flags == ["b"])
     }
 
     @Test func rolloutBatchIsExplicitAndScoped() async throws {
@@ -453,6 +484,9 @@ struct RolloutTests {
         state.annotations.record(AgentPrompt.buildPulls(report), issue: "Team/App#1", account: "preview")
         let other = #"{"pullRequests":[{"url":"https://github.com/team/app/pull/5","featureFlags":["gate","<other>"]}]}"#
         state.annotations.record(AgentPrompt.buildPulls(other), issue: "team/app#3", account: "preview")
+        await state.refreshMerges { key in
+            VerifiedMerge(url: "https://github.com/" + key.replacingOccurrences(of: "#", with: "/pull/"), mergedAt: .now)
+        }?.value
         let tab = try #require(state.createTab("Empty", copying: nil, includeNew: false))
         state.setRepository(first.repo, visible: false, in: tab)
         #expect(state.webRows(in: tab).isEmpty)
@@ -527,6 +561,9 @@ struct RolloutTests {
         state.pullRequests.removeLast()
         let report = #"{"pullRequests":[{"url":"https://github.com/team/app/pull/9","featureFlags":[]}]}"#
         state.annotations.record(AgentPrompt.buildPulls(report), issue: "team/app#3", account: "preview")
+        await state.refreshMerges { _ in
+            VerifiedMerge(url: "https://github.com/team/app/pull/9", mergedAt: .now)
+        }?.value
         var checked = Set<String>()
         await state.refreshBatch { key in
             checked.insert(key)
@@ -549,6 +586,147 @@ struct RolloutTests {
         await state.refreshBatch { _ in .closed }?.value
         #expect(WebPages.list([], repositories: [], rollout: state.rolloutRows, showingRollout: true).contains("No issues batched"))
         #expect(state.annotations["team/app#9"]?.rollouts["preview"]?.flags == [])
+    }
+
+    @Test func mentionsNeedConfirmationEvenWhenAnotherIssueHasVerifiedTheMerge() async throws {
+        var first = item(1)
+        first.issuePulls = [IssuePull(key: "team/api#2", source: .mention)]
+        let state = AppState(previewItems: [first, item(3)])
+        state.workflow.rolloutBatching = true
+        for issue in state.pullRequests { state.perform(.batchForRollout, on: issue) }
+        state.annotations.linkPulls([first], account: "preview")
+        state.annotations["team/api#2"]?.rollouts["preview"]?.flags = ["gate"]
+        state.annotations["team/app#4"] = Annotation()
+        state.annotations["team/app#4"]?.rollouts["preview"] = RolloutNote(issue: issue)
+        let group = try #require(state.batchPulls.first)
+        #expect(group.pulls.map(\.mentions) == [[issue], [issue]])
+        #expect(state.pendingPulls.isEmpty)
+        #expect(group.shipped.isEmpty)
+        state.annotations.record(AgentPrompt.buildPulls(report), issue: "team/app#3", account: "preview")
+        var lookedUp = Set<String>()
+        state.mergeLookup = { key in
+            lookedUp.insert(key)
+            return VerifiedMerge(url: "https://github.com/" + key.replacingOccurrences(of: "#", with: "/pull/"), mergedAt: .now)
+        }
+        await state.refreshMerges(lookup: state.mergeLookup)?.value
+        #expect(lookedUp == ["team/api#2", "team/app#2"])
+        #expect(state.batchPulls.first?.shipped.first?.issues == ["team/app#3"])
+        state.pullRequests = []
+        let fields = ["batchAccount": "preview", "batchID": group.batch.uuidString, "issue": issue]
+        #expect(state.runFromWeb(key: "team/api#2", command: "confirmPull", fields: fields) == "/?rollout=1")
+        #expect(state.runFromWeb(key: "team/api#2", command: "confirmPull", fields: fields) == "/?rollout=1&stale=1")
+        state.annotations.linkPulls([], account: "preview")
+        let data = try JSONEncoder().encode(state.annotations)
+        state.annotations = try JSONDecoder().decode([String: Annotation].self, from: data)
+        #expect(state.batchPulls.first?.shipped.first?.issues == [issue, "team/app#3"])
+        #expect(state.pendingPulls.isEmpty)
+        #expect(state.changePull(.confirmPull, account: "preview", batch: group.batch, key: "team/app#4", issue: issue))
+        await state.mergeCheck?.task.value
+        #expect(state.batchPulls.first?.shipped.count == 3)
+    }
+
+    @Test func pairedStandalonePullRetriesAndKeepsManualFlags() async throws {
+        let state = AppState(previewItems: [])
+        state.workflow.rolloutBatching = true
+        let batch = try #require(state.batchPulls.first?.batch)
+        let url = "https://github.com/Other/Repo/pull/42"
+        let key = "Other/Repo#42"
+        var attempts = 0
+        state.mergeLookup = { requested in
+            #expect(requested == key.lowercased())
+            attempts += 1
+            if attempts == 1 { throw URLError(.timedOut) }
+            if attempts == 2 { return nil }
+            return VerifiedMerge(url: url, mergedAt: .now)
+        }
+        func post(_ command: String, _ extra: [String: String] = [:]) -> String? {
+            var fields = ["batchAccount": "preview", "batchID": batch.uuidString]
+            fields.merge(extra) { _, new in new }
+            return state.runFromWeb(key: key, command: command, fields: fields)
+        }
+        let ok = "/?rollout=1", stale = "/?rollout=1&stale=1"
+        #expect(post("addPull", ["pullURL": url, "text": "agent"]) == stale)
+        #expect(post("addPull", ["pullURL": url, "batchID": UUID().uuidString]) == stale)
+        #expect(post("addPull", ["pullURL": url, "batchAccount": "other"]) == stale)
+        #expect(post("addPull", ["pullURL": "https://github.com/other/repo/issues/42"]) == stale)
+        #expect(post("addPull", ["pullURL": url]) == ok)
+        await state.mergeCheck?.task.value
+        #expect(state.batchPulls.first?.pulls.first?.status == "Couldn't verify merge")
+        #expect(state.batchPulls.first?.shipped.isEmpty == true)
+        #expect(post("retryPull") == ok)
+        await state.mergeCheck?.task.value
+        #expect(state.batchPulls.first?.pulls.first?.status == "Not merged")
+        #expect(post("saveFlags", ["pullFlags": ""]) == stale)
+        await state.refreshMerges(lookup: state.mergeLookup)?.value
+        #expect(state.batchPulls.first?.shipped.count == 1)
+        #expect(state.batchPulls.first?.shipped.first?.flags == nil)
+        #expect(post("saveFlags", ["pullFlags": " gate,gate , next "]) == ok)
+        #expect(state.batchPulls.first?.shipped.first?.flags == ["gate", "next"])
+        #expect(post("saveFlags", ["pullFlags": "gate,,next"]) == stale)
+        #expect(post("saveFlags", ["pullFlags": ""]) == ok)
+        let late = try #require(BuildPull(["url": url.lowercased(), "featureFlags": ["agent"]]))
+        state.annotations.record([late], issue: issue, account: "preview")
+        state.perform(.batchForRollout, on: item(1))
+        #expect(state.batchPulls.first?.shipped.count == 1)
+        #expect(state.batchPulls.first?.shipped.first?.flags == [])
+        #expect(post("removePull") == ok)
+        #expect(state.batchPulls.first?.shipped.first?.direct == false)
+        #expect(state.annotations[key]?.rollouts["preview"]?.flags == ["agent"])
+        #expect(state.unbatch(issue, account: "preview"))
+        #expect(state.batchPulls.first?.shipped.isEmpty == true)
+        #expect(post("addPull", ["pullURL": url.lowercased()]) == ok)
+        #expect(state.batchPulls.first?.shipped.first?.flags == [])
+        #expect(attempts == 3)
+    }
+
+    @Test(arguments: [true, false])
+    func staleMergeCannotSurviveAccountOrMembershipChange(switchAccount: Bool) async throws {
+        let state = AppState(previewItems: [])
+        state.workflow.rolloutBatching = true
+        let batch = try #require(state.batchPulls.first?.batch)
+        let url = "https://github.com/team/app/pull/2"
+        state.mergeLookup = { key in
+            if switchAccount { state.rolloutAccount = "other" }
+            else { state.changePull(.removePull, account: "preview", batch: batch, key: key) }
+            return VerifiedMerge(url: url, mergedAt: .now)
+        }
+        #expect(state.changePull(.addPull, account: "preview", batch: batch, value: url))
+        await state.mergeCheck?.task.value
+        #expect(state.annotations["team/app#2"]?.rollouts["preview"]?.merge == nil)
+        #expect(state.batchPulls.first?.pulls.isEmpty == true)
+    }
+
+    @Test func mergeRequiresMatchingPullAndPositiveEvidence() throws {
+        func decode(_ merged: Bool, date: String = "null", key: String = "team/API#2") throws -> VerifiedMerge? {
+            let data = Data("""
+            {"html_url":"https://github.com/Team/api/pull/2","number":2,"merged":\(merged),"merged_at":\(date)}
+            """.utf8)
+            return try GitHubClient.rolloutPullResponse(data, key: key)
+        }
+        let date = #""2026-12-24T10:00:00Z""#
+        #expect(try decode(true, date: date)?.url == "https://github.com/Team/api/pull/2")
+        #expect(try decode(false) == nil)
+        #expect(throws: GitHubError.self) { try decode(true) }
+        #expect(throws: GitHubError.self) { try decode(true, date: date, key: "team/app#2") }
+        #expect(throws: GitHubError.self) { try decode(true, date: date, key: "team/api#3") }
+    }
+
+    @Test func evidenceIsPerIssueAndNeverDowngrades() throws {
+        var notes = ["Team/API#2": Annotation()]
+        notes["Team/API#2"]?.rollouts["preview"] = RolloutNote(issue: issue)
+        var other = item(3)
+        other.issuePulls = [IssuePull(key: "team/api#2", source: .mention)]
+        notes.linkPulls([other], account: "preview")
+        let old = try #require(notes["Team/API#2"]?.rollouts["preview"])
+        #expect(old.links[issue] == .unknown)
+        #expect(old.links[other.key] == .mention)
+        var first = item(1)
+        first.issuePulls = [IssuePull(key: "team/api#2", source: .connected)]
+        notes.linkPulls([first], account: "preview")
+        notes.record(AgentPrompt.buildPulls(report), issue: other.key, account: "preview")
+        notes.linkPulls([other], account: "preview")
+        #expect(notes["Team/API#2"]?.rollouts["preview"]?.links == [issue: .connected, other.key: .build])
+        #expect(notes["team/api#2"] == nil)
     }
 
     @Test func onlyMatchingIssuesCanConfirmClosure() throws {

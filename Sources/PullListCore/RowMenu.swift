@@ -131,6 +131,15 @@ extension AppState {
             }
             return updateRollout(action, account: account, batch: batch, revision: revision) ? "/?rollout=1" : stale
         }
+        if let action = RolloutPullAction(rawValue: command) {
+            guard !Self.carriesText(fields), let account = fields["batchAccount"],
+                  let batch = fields["batchID"].flatMap(UUID.init(uuidString:)),
+                  (fields["pullURL"] != nil) == (action == .addPull),
+                  (fields["pullFlags"] != nil) == (action == .saveFlags),
+                  changePull(action, account: account, batch: batch, key: key, issue: fields["issue"] ?? "",
+                             value: fields["pullURL"] ?? fields["pullFlags"]) else { return "/?rollout=1&stale=1" }
+            return "/?rollout=1"
+        }
         if command == RowMenuItem.Command.unbatchForRollout.rawValue, let account = fields["batchAccount"] {
             guard !Self.carriesText(fields), unbatch(key, account: account) else { return "/?rollout=1&stale=1" }
             return "/?rollout=1"

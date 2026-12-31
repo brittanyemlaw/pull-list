@@ -346,9 +346,10 @@ struct MacInterfaceTests {
         state.workflow.rolloutBatching = true
         let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/140", "featureFlags": ["maps&routes"]]))
         state.annotations.record([report], issue: issue.key, account: "preview")
+        state.annotations[report.key]?.rollouts["preview"]?.merge = VerifiedMerge(url: report.url, mergedAt: .now)
         state.perform(.batchForRollout, on: issue)
         for value in ["75", "", "0"] {
-            let page = WebPages.list([], repositories: [], rollout: state.rolloutRows, showingRollout: true)
+            let page = WebPages.list([], repositories: [], rollout: state.rolloutRows, pulls: state.batchPulls.first, showingRollout: true)
             try await withWebPage(page, appearance: .aqua) { web, width in
                 guard width == 390 else { return }
                 let command = value.isEmpty ? "confirmRollout" : "recordRollout"
@@ -363,7 +364,7 @@ struct MacInterfaceTests {
                 let next = state.runFromWeb(key: fields["key"] ?? "", command: fields["cmd"] ?? "", fields: fields)
                 try #require(next == "/?rollout=1")
             }
-            let progress = try #require(state.rolloutProgress["preview"])
+            let progress = try #require(state.batchPulls.first?.progress)
             #expect((progress.confirmedAt != nil) == value.isEmpty)
             #expect(progress.percentages["maps&routes"] == (value == "0" ? 0 : 75))
         }
@@ -490,12 +491,21 @@ struct MacInterfaceTests {
         let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/\(number + 100)", "featureFlags": flags]))
         batch.annotations.record([report], issue: "sample/atlas#\(number)", account: "preview")
     }
+    batch.annotations["sample/trails#20"] = Annotation()
+    batch.annotations["sample/trails#20"]?.rollouts["preview"] = RolloutNote(issue: "sample/atlas#40")
+    let group = try #require(batch.batchPulls.first)
+    batch.mergeLookup = { key in
+        VerifiedMerge(url: "https://github.com/" + key.replacingOccurrences(of: "#", with: "/pull/"), mergedAt: .now)
+    }
+    try #require(batch.changePull(.addPull, account: "preview", batch: group.batch,
+                                 value: "https://github.com/sample/maps/pull/16"))
+    await batch.mergeCheck?.task.value
     batch.pullRequests.removeLast()
     await batch.refreshBatch { _ in throw URLError(.timedOut) }?.value
-    let progress = try #require(batch.rolloutProgress["preview"])
+    let progress = try #require(batch.batchPulls.first?.progress)
     try #require(batch.updateRollout(.record(flag: "saved_routes", percentage: "25"), account: "preview",
                                      batch: progress.id, revision: progress.revision))
-    let updated = try #require(batch.rolloutProgress["preview"])
+    let updated = try #require(batch.batchPulls.first?.progress)
     try #require(batch.updateRollout(.confirm, account: "preview", batch: updated.id, revision: updated.revision))
     try await captureWebBoard(batch, in: directory, rollout: true)
     try await captureMacBoard(batch, in: directory, name: "rollout", rollout: true)
@@ -817,7 +827,7 @@ struct MacInterfaceTests {
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
                                         appearance: NSAppearance.Name = .aqua) async throws {
     let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
-                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
+                             rollout: state.rolloutRows, pulls: state.batchPulls.first, showingRollout: rollout, boardTabs: state.boardTabs)
     try await withWebPage(html, appearance: appearance) { web, width in
         let rows = try await web.evaluateJavaScript("document.querySelectorAll('.\(rollout ? "rollout" : "board") > li').length")
         try #require(rows as? Int == (rollout ? 4 : state.pullRequests.count))
@@ -831,7 +841,9 @@ struct MacInterfaceTests {
             let fits = try await web.evaluateJavaScript("""
             document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2 &&
             document.querySelectorAll('.progress input[type=number]').length === 2 &&
-            document.body.innerText.includes('Last reported: 25%') && document.body.innerText.includes('Full rollout confirmed')
+            document.body.innerText.includes('Last reported: 25%') && document.body.innerText.includes('Full rollout confirmed') &&
+              !!document.querySelector('input[name=pullURL]') && document.querySelectorAll('input[name=pullFlags]').length === 4 &&
+              !!document.querySelector('input[value=confirmPull]') && !!document.querySelector('input[value=removePull]')
             """)
             try #require(fits as? Bool == true)
         } else if let blocked = state.pullRequests.first(where: { state.annotation(for: $0).priority == .blocked }) {
@@ -928,10 +940,10 @@ struct MacInterfaceTests {
 }
 
 @MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false) async throws {
-    let expected = rollout ? 6 : state.pullRequests.count
+    let expected = rollout ? 7 : state.pullRequests.count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
-            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 565 : height)
+            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 960 : height)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = try #require(NSAppearance(named: appearance))
             let host = NSHostingView(rootView: ContentView(state: state, showingRollout: rollout).background(Color(nsColor: .windowBackgroundColor)))
