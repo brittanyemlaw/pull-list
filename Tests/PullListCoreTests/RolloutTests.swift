@@ -412,6 +412,22 @@ struct RolloutTests {
         #expect(state.rollout?.sections.first?.flags.map(\.id) == ["Gate", "gate"])
     }
 
+    @Test func cachedChecklistMigratesBeforeOfflineEdits() async throws {
+        let state = AppState(previewItems: [])
+        state.rolloutAccount = nil
+        state.workflow.rolloutBatching = true
+        state.annotations[issue, default: Annotation()].rollouts["cached", default: RolloutNote()].batchTitle = "Saved"
+        state.loadCache(Data("""
+        {"fetchedAt":"2026-01-01T00:00:00Z","pullRequests":[],"account":"cached"}
+        """.utf8))
+
+        let batch = try #require(state.activeBatches.first)
+        #expect(batch.members[issue]?.title == "Saved")
+        #expect(state.assign(issue, to: nil))
+        await state.refresh { .init(account: "cached", items: [item(1)], details: [:], warnings: []) }
+        #expect(!state.isBatched(item(1)))
+    }
+
     @Test func migrationAndClosureSurviveRestart() async throws {
         let legacy = Data("""
         {"team/app#1":{"batchedForRollout":true},
