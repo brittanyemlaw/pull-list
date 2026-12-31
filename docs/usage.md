@@ -29,6 +29,8 @@ Use **Add PR by URL** or choose **Mark as Requested** from the row menu. The Mac
 
 Reviews refresh separately. Drafts, CI, conflicts, open findings and check lanes are informational. Auto never works from Reviews. An assigned PR can still appear on the board with its usual actions and filters.
 
+**Ask Copilot (read-only)** uses the verified PR commit even for branches in the same repository. It can help draft a comment, but you post it on GitHub. The conversation is separate from the board chat for that PR. A paired browser can send messages only when the chat runs in a Codespace, not on the Mac.
+
 ## Read the board
 
 Use the filter beside Sort on the Mac or **Repos** on the web to choose which repositories you see. Click **+** beside the tabs to copy your current selection into a named tab. The Mac saves tabs and shares changes with paired browsers on reload or within two minutes. Each window or browser chooses its own tab.

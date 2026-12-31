@@ -18,10 +18,18 @@ struct WebItem: Sendable {
     var notesEditable = true
     var askAutofix = true
     var ciDetails: [String] = []
+    var reviewChat = false
 }
 
 extension AppState {
     func webItem(key: String, pane: DetailSheet? = nil) -> WebItem? {
+        if pane == .chat, signedIn, !redacted, let pr = reviews.chatItem(key: key) {
+            let row = WebRow(key: key, repo: pr.repo, number: pr.number, title: pr.title, url: pr.url,
+                             emoji: "", isIssue: false, priority: "", pill: nil, needsYou: false, lanes: [])
+            return WebItem(row: row, menu: [], notes: "", run: nil, test: nil, chat: chats[key],
+                           canRunAgent: false, buildDisabled: true, pane: .chat, canChat: canChat(pr),
+                           chatText: !chatOnMac(pr), reviewChat: true)
+        }
         guard let pr = pullRequests.first(where: { $0.key == key }) else { return nil }
         var item = WebItem(
             row: webRow(pr), menu: menuItems(for: pr), notes: annotation(for: pr).autofixNotes,
@@ -41,18 +49,21 @@ extension AppState {
 
     /// Runs a button from a web results panel if it still applies, the same checks the Mac sheets make. Returns where to go next, or nil if the page was out of date.
     func panelFromWeb(key: String, fields: [String: String]) -> String? {
-        guard let pr = pullRequests.first(where: { $0.key == key }) else { return nil }
+        guard let pr = pullRequests.first(where: { $0.key == key }) ?? reviews.chatItem(key: key) else { return nil }
         let command = fields["cmd"] ?? ""
+        if pr.reviewAccount != nil {
+            guard signedIn, !redacted, ["send", "stopChat", "newChat", "doneChat"].contains(command) else { return nil }
+        }
         if Self.carriesText(fields), panelTextOnMac(pr, command: command) { return "/?refused=text" }
         let here = "/item?key=\(WebPages.query(key))&pane=agent"
         let chatHere = "/item?key=\(WebPages.query(key))&pane=chat"
-        let list = "/#\(WebPages.anchor(key))"
+        let list = pr.reviewAccount == nil ? "/#\(WebPages.anchor(key))" : "/?reviews=1"
         let notes = (fields["notes"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let answers = Dictionary(uniqueKeysWithValues: fields.filter { $0.key.hasPrefix("a_") }.map { (String($0.key.dropFirst(2)), $0.value) })
         let answered = answers.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let run = agentRuns[pr.key]
         let test = codespaceTests[pr.key]
-        let chat = chats[pr.key]
+        let chat = chats[key]
 
         if command.hasPrefix("approve:"), let id = Int(command.dropFirst("approve:".count)) {
             guard let run, run.phase == .done, let issue = run.issues?.first(where: { $0.id == id }),
@@ -195,9 +206,12 @@ extension WebPages {
             sections = item.run.map { agentSection($0, item: item) } ?? text("Nothing to show yet.")
             polling = item.run?.isActive == true
         }
+        let header = item.reviewChat
+            ? "<a class=\"back\" href=\"/?reviews=1\">‹ Reviews</a>"
+            : "<a class=\"back\" href=\"/\">‹ Pull List</a><a class=\"more\" href=\"/actions?key=\(query(row.key))\" aria-label=\"More for #\(row.number)\">⋯</a>"
         return """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="Canvas"><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>#\(row.number) · Pull List</title>\(style)</head><body>
-        <header><a class="back" href="/">‹ Pull List</a><a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></header>
+        <header>\(header)</header>
         <main class="item page"\(polling ? " data-poll" : "")><div class="top"><span class="emoji">\(escape(row.emoji))</span><h2>#\(row.number) \(escape(row.title))</h2></div>
         \(pillStyle)
         <div class="meta">\(escape(row.repo))</div>
@@ -346,7 +360,7 @@ extension WebPages {
 
     private static func chatSection(_ item: WebItem) -> String {
         let chat = item.chat
-        var html = "<h3 id=\"chat\">Ask Copilot</h3><div class=\"chat\">"
+        var html = "<h3 id=\"chat\">Ask Copilot\(item.reviewChat ? " (read-only)" : "")</h3><div class=\"chat\">"
         if chat?.messages.isEmpty ?? true {
             html += text("Ask anything about this \(item.row.isIssue ? "issue" : "pull request"). Copilot reads it and the code first, so the first answer takes a little while.")
         }

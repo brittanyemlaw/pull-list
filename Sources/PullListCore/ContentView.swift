@@ -304,6 +304,11 @@ private struct ReviewInboxRow: View {
                 Text(verbatim: Redactor.text(pr.repo, state.redacted) + Redactor.number(pr.number, state.redacted))
                     .lineLimit(1).truncationMode(.middle)
                 if row.manual { Label("Manual", systemImage: "pin.fill").fixedSize() }
+                Spacer()
+                if state.canChat(pr) {
+                    Button("Ask Copilot (read-only)") { state.present(.chat, for: pr) }
+                        .buttonStyle(.link)
+                }
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -335,6 +340,9 @@ private struct ReviewInboxRow: View {
         .padding(.vertical, 6)
         .contentShape(Rectangle())
         .contextMenu {
+            if state.canChat(pr) {
+                Button("Ask Copilot (read-only)…") { state.present(.chat, for: pr) }
+            }
             Button(row.manual ? "Remove Manual Mark" : "Mark as Requested") {
                 state.reviews.setManual(row.id, enabled: !row.manual)
             }
@@ -2543,10 +2551,10 @@ struct ChatSheet: View {
     @State private var draft = ""
     @FocusState private var focused: Bool
 
-    private var chat: ChatThread? { state.chats[pr.key] }
+    private var chat: ChatThread? { state.chats[pr.chatKey] }
 
     var body: some View {
-        SheetScaffold(kind: .chat, pr: pr, state: state, detail: AgentDispatch.model(for: .chat)) {
+        SheetScaffold(kind: .chat, pr: pr, state: state, badge: pr.readOnlyChat ? "Read-only" : nil, detail: AgentDispatch.model(for: .chat)) {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {

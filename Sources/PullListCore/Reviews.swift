@@ -79,6 +79,13 @@ final class ReviewInbox {
 
     init(defaults: UserDefaults?) { self.defaults = defaults }
 
+    func chatItem(key: String) -> WorkItem? {
+        guard let account, let snapshot else { return nil }
+        return snapshot.items.first {
+            $0.reviewAccount == account && $0.chatKey == key && (manual.contains($0.id) || snapshot.requested.contains($0.id))
+        }
+    }
+
     var rows: [ReviewRow] {
         guard let snapshot else { return [] }
         return snapshot.items.compactMap { item -> ReviewRow? in

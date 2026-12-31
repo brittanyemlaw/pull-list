@@ -355,14 +355,16 @@ final class WebServer {
             }
             if request.uri.queryParameters["reviews"] != nil {
                 let stale = request.uri.queryParameters["stale"] != nil
-                let (rows, unavailable, account, loading, error, scheme, redacted, terms, tabs, hasRollout) = await MainActor.run {
+                let (rows, unavailable, account, loading, error, scheme, redacted, terms, tabs, hasRollout, chatIDs) = await MainActor.run {
                     let state = AppState.shared
                     let inbox = state.reviews
-                    return (inbox.rows, inbox.unavailable, state.signedIn ? inbox.account : nil, inbox.loading, inbox.error,
-                            state.boardColorScheme, state.redacted, state.redactionTerms, state.boardTabs, state.rolloutRows != nil)
+                    let rows = inbox.rows
+                    let chatIDs = Set(rows.filter { state.canChat($0.item) }.map(\.id))
+                    return (rows, inbox.unavailable, state.signedIn ? inbox.account : nil, inbox.loading, inbox.error,
+                            state.boardColorScheme, state.redacted, state.redactionTerms, state.boardTabs, state.rolloutRows != nil, chatIDs)
                 }
                 return html(WebPages.reviews(rows, unavailable: unavailable, account: account, loading: loading, error: error, stale: stale,
-                                             scheme: scheme, redacted: redacted, terms: terms, boardTabs: tabs, hasRollout: hasRollout))
+                                             scheme: scheme, redacted: redacted, terms: terms, boardTabs: tabs, hasRollout: hasRollout, chatIDs: chatIDs))
             }
             let showingRollout = request.uri.queryParameters["rollout"] != nil
             let id = tabID(request)
@@ -1258,7 +1260,7 @@ enum WebPages {
 
     static func reviews(_ rows: [ReviewRow], unavailable: [String] = [], account: String?, loading: Bool = false, error: String? = nil,
                         stale: Bool = false, scheme: BoardColorScheme, redacted: Bool = false, terms: [String] = [],
-                        boardTabs: [BoardTab] = [], hasRollout: Bool = false) -> String {
+                        boardTabs: [BoardTab] = [], hasRollout: Bool = false, chatIDs: Set<String> = []) -> String {
         let tabs = navigation(boardTabs, hasRollout: hasRollout, reviews: true, redacted: redacted)
         let identity = "<input type=\"hidden\" name=\"account\" value=\"\(escape(account ?? ""))\">"
         let controls = """
@@ -1284,9 +1286,11 @@ enum WebPages {
             let title = "<span class=\"num pr\">\(Redactor.number(item.number, redacted))</span>\(escape(Redactor.title(item.title, redacted)))"
             let link = redacted ? title : "<a class=\"title\" href=\"\(escape(item.url))\" target=\"_blank\" rel=\"noopener noreferrer\">\(title)</a>"
             let pills = row.pills(scheme: scheme).map { pillHTML($0, terms: redacted ? terms : []) }.joined()
+            let chat = !redacted && chatIDs.contains(row.id)
+                ? "<a href=\"/item?key=\(query(item.chatKey))&amp;pane=chat\">Ask Copilot (read-only)</a>" : ""
             return """
             <li><section><h2>\(link)</h2><div class="meta">\(escape(Redactor.text(item.repo, redacted)))\(row.manual ? " · Manual" : "")</div>
-            <div class="pillcell">\(pills)</div></section>
+            <div class="pillcell">\(pills)</div>\(chat)</section>
             <details><summary>Actions</summary>\(manualForm(row.id, manual: row.manual))</details></li>
             """
         }.joined() + (account == nil ? [] : unavailable).map { id in

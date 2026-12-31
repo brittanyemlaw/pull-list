@@ -19,7 +19,7 @@ extension AppState {
 
     /// A conversation stays where it started; a new one goes where Ask Copilot is set to run.
     func chatOnMac(_ pr: WorkItem) -> Bool {
-        if let chat = chats[pr.key], chat.sessionID != nil { return chat.codespace == nil }
+        if let chat = chats[pr.chatKey], chat.sessionID != nil { return chat.codespace == nil }
         return agentOnMac(.chat, pr)
     }
 
