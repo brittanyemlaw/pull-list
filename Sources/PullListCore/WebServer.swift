@@ -518,6 +518,12 @@ final class WebServer {
 
 extension AppState {
     func cleanupFromWeb(_ fields: [String: String]) -> String {
+        if let action = fields["confirm"] {
+            guard !redacted, fields.count == 2, let token = fields["preview"],
+                  action == "waive" || action == "close",
+                  confirmClosure(token, waive: action == "waive") != nil else { return "/?rollout=1&stale=1" }
+            return "/?rollout=1"
+        }
         guard fields.count == 1, let token = fields["preview"], cleanUpFlags(token) != nil else {
             return "/?rollout=1&stale=1"
         }
@@ -1035,9 +1041,9 @@ enum WebPages {
       });
 
       document.addEventListener('click', e => {
-        const merge = e.target.closest('button.merge[type="button"]');
-        if (merge) {
-          merge.nextElementSibling.showModal();
+        const opener = e.target.closest('button.merge[type="button"], button.closure');
+        if (opener) {
+          opener.nextElementSibling.showModal();
           return;
         }
         const toggle = e.target.closest('button.disclosure');
@@ -1168,9 +1174,23 @@ enum WebPages {
             <button type="submit">Clean up flags</button></form>
             """
         } ?? ""
+        let closures = preview.closures.map { offer in
+            let details = offer.details.map { "<p>\(text($0))</p>" }.joined()
+            return """
+            <h3>\(text(offer.batch.name))</h3>\(offer.waived ? "<p>Cleanup waived for this batch</p>" : "")\(details)
+            <button class="closure" type="button" aria-haspopup="dialog" \(offer.busy || redacted ? "disabled" : "")>\(offer.action)</button>\
+            <dialog class="merge-confirm" aria-label="\(offer.action)">
+            <h3>\(text(offer.prompt))</h3>\(details)
+            <form method="dialog"><button autofocus>Cancel</button></form>
+            <form method="post" action="/cleanup">
+            <input type="hidden" name="preview" value="\(escape(offer.token))">
+            <input type="hidden" name="confirm" value="\(offer.needsWaiver ? "waive" : "close")">
+            <button type="submit">\(offer.action)</button></form></dialog>
+            """
+        }.joined()
         return """
         <section style="padding:14px;overflow-wrap:anywhere"><h2>Flag cleanup</h2>\(rows)
-        \(preview.notice.map { "<p>\(text($0))</p>" } ?? "")\(action)</section>
+        \(preview.notice.map { "<p>\(text($0))</p>" } ?? "")\(action)\(closures)</section>
         """
     }
 

@@ -8,6 +8,9 @@ struct CleanupBatch: Codable, Equatable, Sendable {
     let name: String
     let blocker: String?
     let verifiedPulls: [String: [String]]
+    var issues: [RolloutIssue] = []
+    // The eligibility provider rotates this on target, report or progress changes.
+    var rolloutRevision: UUID?
 }
 
 struct CleanupTarget: Codable, Hashable, Sendable {
@@ -27,6 +30,7 @@ struct CleanupDraft: Codable, Equatable, Sendable {
     var base: String?
     var number: Int?
     var failure: String?
+    var verification: CleanupStatus?
 
     var repo: String { targets[0].repo }
     var key: String? { number.map { "\(repo)#\($0)" } }
@@ -49,7 +53,8 @@ struct CleanupPreview: Sendable {
         var status: String {
             if !blockers.isEmpty { return "Waiting for " + blockers.joined(separator: ", ") }
             if let failure = draft?.failure { return failure }
-            if draft?.number != nil { return "Cleanup PR" }
+            if let verification = draft?.verification { return verification.reason ?? "Merged" }
+            if draft?.number != nil { return "Merge not verified" }
             return draft == nil ? "Eligible" : "Unfinished — check GitHub on retry"
         }
     }
@@ -57,6 +62,7 @@ struct CleanupPreview: Sendable {
     let rows: [Row]
     let token: String?
     let notice: String?
+    var closures: [ClosurePreview] = []
 
     var pending: [CleanupTarget] {
         rows.filter(\.needsCheck).map(\.target)
@@ -115,10 +121,13 @@ final class RolloutCleanup {
     private var loadError: String?
     private var running = false
     private var notices: [String: String] = [:]
+    private var checking: Set<String> = []
+    let closure: RolloutClosure
     var batches: (String) -> [CleanupBatch]? = { _ in nil }
 
     init(file: URL?) {
         self.file = file
+        closure = RolloutClosure(file: file?.appendingPathExtension("issues"))
         guard let file else { return }
         do {
             let saved = try JSONDecoder().decode([String: [CleanupDraft]].self, from: Data(contentsOf: file))
@@ -137,10 +146,38 @@ final class RolloutCleanup {
         if let loadError { return CleanupPreview(error: loadError) }
         guard let batches = batches(account) else { return nil }
         do {
-            return try CleanupPreview(account: account, batches: batches, drafts: records[account] ?? [],
-                                      running: running, notice: notices[account])
+            var result = try CleanupPreview(account: account, batches: batches, drafts: records[account] ?? [],
+                                            running: running, notice: closure.error(for: account) ?? notices[account])
+            if !running {
+                result.closures = try batches.compactMap {
+                    try closure.preview(account: account, batch: $0, rows: result.rows)
+                }
+            }
+            return result
         } catch {
             return CleanupPreview(error: error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func verifyMerges(account: String, lookup: @escaping @MainActor (String) async throws -> CleanupStatus = GitHubClient.cleanupStatus) -> Task<Void, Never>? {
+        guard !running, !checking.contains(account), let drafts = records[account] else { return nil }
+        let keys = Set(drafts.filter { $0.verification != .merged }.compactMap(\.key))
+        guard !keys.isEmpty else { return nil }
+        checking.insert(account)
+        return Task {
+            defer { checking.remove(account) }
+            for key in keys.sorted() {
+                let status: CleanupStatus
+                do { status = try await lookup(key) }
+                catch { status = .failed(error.localizedDescription) }
+                guard !Task.isCancelled else { return }
+                for var draft in records[account] ?? [] where draft.key == key && draft.verification != .merged {
+                    draft.verification = status
+                    do { try save(draft, account: account) }
+                    catch { notices[account] = "Couldn't save cleanup status: \(error.localizedDescription)" }
+                }
+            }
         }
     }
 
