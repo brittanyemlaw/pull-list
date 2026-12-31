@@ -324,8 +324,10 @@ struct MacInterfaceTests {
     ready.baseRef = "main"
     ready.mergeStateStatus = "CLEAN"
     ready.mergeOptions = [.squash]
+    var issue = item(40, "Make offline maps available on the trail", .none, .none, issue: true)
+    issue.baseRef = "main"
     let state = AppState(previewItems: [
-        item(40, "Make offline maps available on the trail", .none, .none, issue: true),
+        issue,
         item(41, "Keep downloaded regions when the cache fills up", .failure, .none, parent: "40", draft: true),
         ready,
         item(43, "Filter saved routes by difficulty", .pending, .reviewRequired),
@@ -336,7 +338,10 @@ struct MacInterfaceTests {
     for name in ["Maps", "Trail maintenance", "Route planning", "Offline downloads"] {
         _ = try #require(state.createTab(name, copying: nil, includeNew: true))
     }
-    state.focus.key = "sample/atlas#40"
+    let scope = try #require(RepositoryScope(rawValue: "*"))
+    state.focus.update(FocusRequest(state: state, scope: scope)) { _ in "sample/atlas#40" }
+    await state.focus.task?.value
+    try #require(state.focus.key == "sample/atlas#40")
     for pr in state.pullRequests where pr.number == 41 || pr.number == 44 {
         state.agentRuns[pr.key] = blockedRun(pr, kind: pr.isDraft ? .autofix : .fixhelp)
     }
@@ -366,6 +371,9 @@ struct MacInterfaceTests {
         agents.agentRuns[row.key] = run
     }
 
+    agents.focus.update(FocusRequest(state: agents, scope: scope)) { _ in "NONE" }
+    await agents.focus.task?.value
+    try #require(agents.focus.complete)
     for (board, name) in [(state, ""), (agents, "agents-")] {
         for scheme in [BoardColorScheme.interactionBased, .classic] {
             board.boardColorScheme = scheme
@@ -375,6 +383,11 @@ struct MacInterfaceTests {
             try await captureMacBoard(board, in: directory, name: prefix + "board")
         }
     }
+    state.focus.update(FocusRequest(state: state, scope: scope), retry: true) { _ in ready.key }
+    await state.focus.task?.value
+    try #require(state.focus.key == ready.key)
+    try await captureMacBoard(state, in: directory, name: "collapsed-board", collapsed: [issue.id])
+    try await captureWebBoard(state, in: directory, prefix: "collapsed-", collapseFocus: true)
     try captureCodespaceSettings(in: directory)
 
     let pool = CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: "*")),
@@ -629,13 +642,13 @@ struct MacInterfaceTests {
 }
 
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
-                                        appearance: NSAppearance.Name = .aqua) async throws {
+                                        appearance: NSAppearance.Name = .aqua, collapseFocus: Bool = false) async throws {
     // Serve the same assets from disk without starting a listener or pairing a device.
     let assets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: assets) }
     let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
-                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
+                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs, focusComplete: state.focus.complete)
         .replacingOccurrences(of: "\"/logo.svg\"", with: "\"logo.svg\"")
         .replacingOccurrences(of: "\"/app.js\"", with: "\"app.js\"")
     let page = assets.appendingPathComponent("web.html")
@@ -680,11 +693,21 @@ struct MacInterfaceTests {
             let expected = [0.55, state.boardColorScheme == .classic ? 0.55 : 1.0, 0.33]
             #expect(opacity as? [Double] == expected)
         }
+        if collapseFocus {
+            let visible = try await web.evaluateJavaScript("""
+            (() => {
+              const dot = document.querySelector('.focus-inside');
+              dot.closest('button').click();
+              return dot.offsetWidth > 0 && !document.querySelector('li.focus').offsetWidth;
+            })()
+            """)
+            try #require(visible as? Bool == true)
+        }
         let image = try await web.takeSnapshot(configuration: nil)
         let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         try png.write(to: directory.appendingPathComponent("\(prefix)\(rollout ? "rollout-" : "")web-\(width).png"))
-        if rollout { continue }
+        if rollout || collapseFocus { continue }
         let creation = try await web.evaluateJavaScript("""
         (() => {
           const plus = document.querySelector('.tabs summary');
@@ -747,14 +770,15 @@ struct MacInterfaceTests {
     }
 }
 
-@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false) async throws {
-    let expected = rollout ? 4 : state.pullRequests.count
+@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false,
+                                        collapsed: Set<String> = []) async throws {
+    let expected = rollout ? 4 : state.boardRows(collapsed: collapsed).count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
             let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 565 : height)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = try #require(NSAppearance(named: appearance))
-            let host = NSHostingView(rootView: ContentView(state: state, showingRollout: rollout).background(Color(nsColor: .windowBackgroundColor)))
+            let host = NSHostingView(rootView: ContentView(state: state, collapsed: collapsed, showingRollout: rollout).background(Color(nsColor: .windowBackgroundColor)))
             window.contentView = host
             window.setContentSize(frame.size)
 
