@@ -96,6 +96,7 @@ extension AppState {
                 note.directBatches?.remove(batch)
             case .retryPull:
                 guard pull.included, !pull.shipped else { return false }
+                cancelMergeCheck()
             case .saveFlags:
                 guard pull.shipped, let value else { return false }
                 let text = value.trimmingCharacters(in: .whitespacesAndNewlines)

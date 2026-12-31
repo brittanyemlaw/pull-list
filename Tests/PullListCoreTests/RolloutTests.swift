@@ -460,6 +460,19 @@ struct RolloutTests {
         #expect(state.annotations["team/app#9"]?.rollouts["preview"]?.flags == [])
     }
 
+    @Test func timelinePullGetsBoardOrderWhenItFirstAppears() async throws {
+        var first = item(1)
+        let pull = item(2, issue: false)
+        first.issuePulls = [IssuePull(key: pull.key, source: .connected)]
+        let state = AppState(previewItems: [])
+        await state.refresh { .init(account: "preview", items: [first], details: [:], warnings: []) }
+        await state.refresh { .init(account: "preview", items: [first, pull], details: [:], warnings: []) }
+        let added = try #require(state.annotations[pull.key])
+        let existing = try #require(state.annotations[first.key])
+        #expect(added.order < existing.order)
+        #expect(added.rollouts["preview"]?.links[issue] == .connected)
+    }
+
     @Test func mentionsNeedConfirmationEvenWhenAnotherIssueHasVerifiedTheMerge() async throws {
         var first = item(1)
         first.issuePulls = [IssuePull(key: "team/api#2", source: .mention)]
@@ -549,6 +562,32 @@ struct RolloutTests {
         #expect(post("addPull", ["pullURL": url.lowercased()]) == ok)
         #expect(state.batchPulls.first?.shipped.first?.flags == [])
         #expect(attempts == 3)
+    }
+
+    @Test func retryRechecksFailureWhileAnotherLookupIsRunning() async throws {
+        let state = AppState(previewItems: [item(1)])
+        state.workflow.rolloutBatching = true
+        state.perform(.batchForRollout, on: item(1))
+        state.annotations.record(AgentPrompt.buildPulls(report), issue: issue, account: "preview")
+        let batch = try #require(state.batchPulls.first?.batch)
+        let key = "team/app#2"
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let initial = state.refreshMerges { requested in
+            if requested == key { throw URLError(.timedOut) }
+            for await _ in gate {}
+            return nil
+        }
+        for _ in 0..<100 where state.mergeStatuses[key] == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(state.mergeStatuses[key] != nil)
+        state.mergeLookup = { _ in VerifiedMerge(url: "https://github.com/team/app/pull/2", mergedAt: .now) }
+        try #require(state.changePull(.retryPull, account: "preview", batch: batch, key: key))
+        release.finish()
+        await initial?.value
+        await state.mergeCheck?.task.value
+        #expect(state.annotations[key]?.rollouts["preview"]?.merge != nil)
     }
 
     @Test(arguments: [true, false])
