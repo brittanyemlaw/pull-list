@@ -38,7 +38,8 @@ import Testing
     draft.reservation = .dedicated
     draft.dedicated = "agent-box"
     let pools = [try draft.pool()]
-    let lanes = [LaneSpec(id: "wait", label: "Wait", match: "wait", hidden: true)]
+    let lanes = [LaneSpec(id: "wait", label: "Wait", match: "wait", hidden: true),
+                 LaneSpec(id: "deploy", label: "Deploy", match: "approval", hideOnDraft: true)]
     let data = try SettingsFile(defaults: defaults, workflow: workflow, pools: pools, lanes: lanes).encoded()
     let json = String(decoding: data, as: UTF8.self)
     for excluded in ["autoMode", WebServer.enabledKey, WebServer.portKey, "private history"] {
@@ -67,6 +68,7 @@ import Testing
                                 pools: CodespacePools(defaults: defaults).pools,
                                 lanes: try JSONDecoder().decode([LaneSpec].self, from: Data(contentsOf: url)))
     #expect(try restored.encoded() == data)
+    #expect(restored.lanes == lanes)
 }
 
 @Test @MainActor func legacySettingsResetFocusButStillRequireAllOlderAgents() throws {

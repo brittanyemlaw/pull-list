@@ -517,6 +517,11 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
         return "updated-\(Int(updatedAt.timeIntervalSince1970))"
     }
 
+    func visibleLaneResult(_ spec: LaneSpec) -> LaneResult? {
+        guard !isIssue, spec.hidden != true, !isDraft || spec.hideOnDraft != true else { return nil }
+        return lanes[spec.id]
+    }
+
     func laneLink(_ spec: LaneSpec) -> String? {
         guard !isIssue, let result = lanes[spec.id] else { return nil }
         if let url = result.url, !url.isEmpty { return url }

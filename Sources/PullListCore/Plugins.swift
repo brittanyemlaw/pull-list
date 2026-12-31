@@ -60,12 +60,15 @@ public struct LaneSpec: Codable, Hashable, Sendable, Identifiable {
     public var openHint: String?
     public var redact: [String]?
     public var hidden: Bool?
+    /// Hides the lane on drafts only. `hidden` takes precedence, and matching checks stay out of main CI.
+    public var hideOnDraft: Bool?
 
     public init(
         id: String, label: String, match: String, link: String? = nil,
         passingTint: String? = nil, passingSymbol: String? = nil,
         pendingSymbol: String? = nil, failingSymbol: String? = nil,
-        actionHint: String? = nil, openHint: String? = nil, redact: [String]? = nil, hidden: Bool? = nil
+        actionHint: String? = nil, openHint: String? = nil, redact: [String]? = nil,
+        hidden: Bool? = nil, hideOnDraft: Bool? = nil
     ) {
         self.id = id
         self.label = label
@@ -79,6 +82,7 @@ public struct LaneSpec: Codable, Hashable, Sendable, Identifiable {
         self.openHint = openHint
         self.redact = redact
         self.hidden = hidden
+        self.hideOnDraft = hideOnDraft
     }
 
     func matches(_ checkName: String) -> Bool {

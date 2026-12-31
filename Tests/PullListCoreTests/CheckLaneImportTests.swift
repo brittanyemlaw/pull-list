@@ -7,7 +7,7 @@ import Testing
     defer { try? FileManager.default.removeItem(at: file) }
     let lanes = [
         LaneSpec(id: "deploy", label: "Deploy", match: "approval", link: "https://example.com/{repo}/{number}",
-                 passingTint: "teal", passingSymbol: "lock.fill", redact: ["deploy"]),
+                 passingTint: "teal", passingSymbol: "lock.fill", redact: ["deploy"], hideOnDraft: true),
         LaneSpec(id: "gate", label: "Gate", match: "waiting", hidden: true)
     ]
     try CheckLaneImport.export(lanes, to: file)
