@@ -9,7 +9,11 @@ struct RolloutPullControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                TextField("GitHub PR URL", text: $url)
+                if state.redacted {
+                    SecureField("GitHub PR URL", text: $url)
+                } else {
+                    TextField("GitHub PR URL", text: $url)
+                }
                 Button("Add PR") {
                     invalidURL = !state.changePull(.addPull, account: group.account, batch: group.batch, value: url)
                     if !invalidURL { url = "" }
@@ -35,7 +39,6 @@ struct RolloutPullControls: View {
                         PullFlagEditor(pull: pull, redacted: state.redacted) { value in
                             state.changePull(.saveFlags, account: group.account, batch: group.batch, key: pull.id, value: value)
                         }
-                        .id(pull.flags)
                     }
                 }
                 ForEach(pull.mentions, id: \.self) { issue in
@@ -70,7 +73,10 @@ private struct PullFlagEditor: View {
             if !redacted {
                 HStack {
                     TextField("Flags, comma separated", text: Binding(get: { draft ?? names }, set: { draft = $0 }))
-                    Button("Save flags") { invalid = !save(draft ?? names) }
+                    Button("Save flags") {
+                        invalid = !save(draft ?? names)
+                        if !invalid { draft = nil }
+                    }
                 }
                 Text("Save blank for no flags.").font(.caption)
                 if invalid { Text("Check the flag names and batch.").foregroundStyle(.red) }
@@ -88,7 +94,9 @@ extension WebPages {
             \(input)<button type="submit">\(label)</button>
             """)
         }
-        let add = form(.addPull, "Add PR", input: #"<input type="url" name="pullURL" placeholder="GitHub PR URL" aria-label="GitHub PR URL" required>"#)
+        let add = form(.addPull, "Add PR", input: """
+        <input type="\(redacted ? "password" : "url")" name="pullURL" placeholder="GitHub PR URL" aria-label="GitHub PR URL" required>
+        """)
         var rows = ""
         var mentions = ""
         for pull in group.pulls {

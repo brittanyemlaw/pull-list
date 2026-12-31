@@ -113,6 +113,7 @@ extension AppState {
             }
             annotations[key]?.rollouts[account] = note
         }
+        if action != .retryPull { batchRevision = UUID() }
         save()
         if action != .saveFlags { refreshMerges(lookup: mergeLookup) }
         return true

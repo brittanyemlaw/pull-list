@@ -673,6 +673,11 @@ struct RolloutTests {
         let state = AppState(previewItems: [])
         state.workflow.rolloutBatching = true
         let batch = try #require(state.createBatch("Standalone"))
+        let group = try #require(state.batchPulls.first)
+        for redacted in [true, false] {
+            let html = WebPages.pullControls(group, revision: state.batchRevision, redacted: redacted)
+            #expect(html.contains("type=\"\(redacted ? "password" : "url")\" name=\"pullURL\""))
+        }
         let url = "https://github.com/Other/Repo/pull/42"
         let key = "Other/Repo#42"
         var attempts = 0
@@ -705,7 +710,9 @@ struct RolloutTests {
         await state.refreshMerges(lookup: state.mergeLookup)?.value
         #expect(state.batchPulls.first?.shipped.count == 1)
         #expect(state.batchPulls.first?.shipped.first?.flags == nil)
+        let oldFlags = state.batchRevision.uuidString
         #expect(post("saveFlags", ["pullFlags": " gate,gate , next "]) == ok)
+        #expect(post("saveFlags", ["pullFlags": "", "revision": oldFlags]) == stale)
         #expect(state.batchPulls.first?.shipped.first?.flags == ["gate", "next"])
         #expect(post("saveFlags", ["pullFlags": "gate,,next"]) == stale)
         #expect(post("saveFlags", ["pullFlags": ""]) == ok)
@@ -720,6 +727,10 @@ struct RolloutTests {
         #expect(state.assign(issue, to: nil))
         #expect(state.batchPulls.first?.shipped.isEmpty == true)
         #expect(post("addPull", ["pullURL": url.lowercased()]) == ok)
+        let oldRemoval = state.batchRevision.uuidString
+        #expect(post("removePull") == ok)
+        #expect(post("addPull", ["pullURL": url]) == ok)
+        #expect(post("removePull", ["revision": oldRemoval]) == stale)
         #expect(state.batchPulls.first?.shipped.first?.flags == [])
         #expect(attempts == 3)
         #expect(state.closeBatch(batch))

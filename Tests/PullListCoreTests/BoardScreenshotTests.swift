@@ -328,6 +328,34 @@ struct MacInterfaceTests {
             try #require(state.annotation(for: pr).workingElsewhere)
             try #require((state.annotation(for: pr).priority == .blocked) == blocked)
         }
+
+        let pulls = [1, 2].map { number in
+            RolloutPull(id: "team/app#\(number)", issues: [], mentions: [], direct: true,
+                        merge: VerifiedMerge(url: "https://github.com/team/app/pull/\(number)", mergedAt: .now),
+                        flags: ["gate"], status: nil)
+        }
+        let group = BatchPulls(account: "preview", batch: UUID(), pulls: pulls)
+        let keptDrafts = try await web.callAsyncJavaScript("""
+        document.body.innerHTML = before;
+        const edit = (input, value) => {
+          input.value = value;
+          input.dispatchEvent(new Event('input', {bubbles: true}));
+        };
+        const url = 'https://github.com/team/app/pull/3';
+        edit(document.querySelector('[name=pullURL]'), url);
+        const [first, second] = document.querySelectorAll('[name=pullFlags]');
+        edit(first, ' gate ');
+        edit(second, '');
+        window.fetch = async () => ({ok: true, url: location.href, text: async () => after});
+        first.form.querySelector('button').click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const [saved, blank] = document.querySelectorAll('[name=pullFlags]');
+        return !first.isConnected && saved.value === 'gate' && !saved.dataset.dirty &&
+          blank.value === '' && !!blank.dataset.dirty && document.querySelector('[name=pullURL]').value === url;
+        """, arguments: ["before": WebPages.pullControls(group, revision: UUID(), redacted: false),
+                         "after": WebPages.pullControls(group, revision: UUID(), redacted: false)],
+             in: nil, contentWorld: .page)
+        #expect(keptDrafts as? Bool == true)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))

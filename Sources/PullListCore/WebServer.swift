@@ -879,9 +879,29 @@ enum WebPages {
       };
       if (onList) { updateGroups(); showTab(); }
 
-      const swap = html => {
+      const draftKey = input => {
+        const fields = input.form.elements;
+        return JSON.stringify([fields.batchAccount.value, fields.batch.value, fields.key.value, input.name]);
+      };
+      const swap = (html, submitted, data) => {
         if (document.querySelector('.merge-confirm[open]')) return;
         const next = new DOMParser().parseFromString(html, 'text/html');
+        const drafts = new Map();
+        for (const input of document.querySelectorAll('.rollout-pulls input[data-dirty]')) {
+          if (input.form === submitted && input.value === data.get(input.name)) continue;
+          drafts.set(draftKey(input), input);
+        }
+        if (drafts.size) {
+          for (const input of next.querySelectorAll('.rollout-pulls input[name="pullURL"], .rollout-pulls input[name="pullFlags"]')) {
+            const draft = drafts.get(draftKey(input));
+            if (!draft) continue;
+            input.value = draft.value;
+            input.dataset.dirty = 'true';
+            if (input.defaultValue !== draft.defaultValue) {
+              input.form.elements.revision.value = draft.form.elements.revision.value;
+            }
+          }
+        }
         const y = scrollY;
         document.body.replaceChildren(...next.body.childNodes);
         updateGroups();
@@ -1082,7 +1102,7 @@ enum WebPages {
           const layer = form.closest('.layer');
           if (layer && url.pathname !== '/' && fill(layer, url.pathname + url.search, html)) return;
           if (!onList) return location.replace(response.url);
-          swap(html);
+          swap(html, form, data);
         } catch (error) {
           form.submit();
         }
