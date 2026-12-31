@@ -196,17 +196,18 @@ enum CLIRunner {
         "shell(gh issue comment)", "shell(gh issue edit)", "shell(gh pr edit)", "shell(gh api)",
     ]
 
-    static func requireToolFreeCLI(_ output: Data?, on host: String) throws {
+    static func requireToolFreeCLI(_ output: Data?, on host: String, agent: String = "Focus") throws {
         // Older versions treat an empty --available-tools list as all tools.
         guard let output, let line = String(decoding: output, as: UTF8.self).split(whereSeparator: \.isNewline).first,
               let version = line.wholeMatch(of: /(?:GitHub Copilot CLI )?v?([0-9]+)\.([0-9]+)\.([0-9]+)\.?/),
               let major = Int(version.1), let minor = Int(version.2), let patch = Int(version.3),
               (major, minor, patch) >= (1, 0, 115) else {
-            throw Failure(message: "Focus requires Copilot CLI 1.0.115 or newer on \(host). Check copilot --version and update the CLI.")
+            throw Failure(message: "\(agent) requires stable Copilot CLI 1.0.115 or newer on \(host). Check copilot --version and update the CLI.")
         }
     }
 
-    static func permissions(readOnly: Bool, toolFree: Bool = false) -> [String] {
+    static func permissions(readOnly: Bool, toolFree: Bool = false, watch: Bool = false) -> [String] {
+        if watch { return WatchRequest.permissions }
         if toolFree {
             return ["--no-custom-instructions", "--disable-builtin-mcps", "--available-tools=",
                     "--deny-tool=shell", "--deny-tool=write", "--deny-tool=read"]
@@ -240,16 +241,16 @@ enum CLIRunner {
         }
     }
 
-    static func start(prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false, toolFree: Bool = false) throws -> String {
+    static func start(prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false, toolFree: Bool = false, watch: Bool = false) throws -> String {
         guard let executable else { throw Failure(message: "the copilot cli isn't installed") }
-        if toolFree {
-            try requireToolFreeCLI(shell("\(quoted(executable)) --version"), on: "this Mac")
+        if toolFree || watch {
+            try requireToolFreeCLI(shell("\(quoted(executable)) --version"), on: "this Mac", agent: watch ? "Watch" : "Focus")
             try Task.checkCancellation()
         }
         let base = folder.appendingPathComponent(UUID().uuidString).path
-        let input = try PromptInput(prompt, toolFree: toolFree)
+        let input = try PromptInput(prompt, toolFree: toolFree || watch)
         var args = [executable] + input.arguments + ["--no-ask-user", "--output-format", "json"]
-        args += permissions(readOnly: readOnly, toolFree: toolFree)
+        args += permissions(readOnly: readOnly, toolFree: toolFree, watch: watch)
         if let model { args += ["--model", model] }
         if let resume { args += ["--resume", resume] }
         for dir in extraDirs { args += ["--add-dir", dir] }
@@ -271,6 +272,7 @@ enum CLIRunner {
         let exitCode: Int32
         let message: String
         let error: String
+        var successfulTools: Set<String> = []
     }
 
     static func outcome(_ base: String) -> Outcome? {
@@ -278,19 +280,30 @@ enum CLIRunner {
             .flatMap({ Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) })
         else { return nil }
         var message = ""
+        var tools: [String: String] = [:]
+        var successful: Set<String> = []
         if let log = try? String(contentsOfFile: base + ".jsonl", encoding: .utf8) {
             for line in log.split(separator: "\n") {
                 guard let data = line.data(using: .utf8),
                       let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                      event["type"] as? String == "assistant.message",
-                      let content = (event["data"] as? [String: Any])?["content"] as? String,
+                      let payload = event["data"] as? [String: Any] else { continue }
+                if let id = payload["toolCallId"] as? String {
+                    if event["type"] as? String == "tool.execution_start" {
+                        tools[id] = payload["toolName"] as? String
+                    } else if event["type"] as? String == "tool.execution_complete",
+                              payload["success"] as? Bool == true, let name = tools[id] {
+                        successful.insert(name)
+                    }
+                }
+                guard event["type"] as? String == "assistant.message",
+                      let content = payload["content"] as? String,
                       !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 else { continue }
                 message = content
             }
         }
         let error = (try? String(contentsOfFile: base + ".log", encoding: .utf8)) ?? ""
-        return Outcome(exitCode: code, message: message, error: String(error.suffix(400)))
+        return Outcome(exitCode: code, message: message, error: String(error.suffix(400)), successfulTools: successful)
     }
 
     static func latestStep(_ base: String) -> String? {

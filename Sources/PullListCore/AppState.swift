@@ -11,6 +11,7 @@ struct CodespaceSnapshot: Sendable {
 @Observable
 public final class AppState {
     let focus = Focus()
+    var watchReservations: Set<String> = []
     private var focusSettingsRevision = 0
     var pullRequests: [WorkItem] = [] {
         didSet { rememberRepositories() }

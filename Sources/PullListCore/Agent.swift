@@ -167,6 +167,7 @@ enum AgentKind: String, Codable, Sendable, CaseIterable {
     case test
     case chat
     case focus
+    case watch
 
     var label: String { rawValue }
 
@@ -617,6 +618,11 @@ enum AgentPrompt {
         case .adr: return defaultADRPrompt
         case .test: return defaultTestPrompt
         case .chat: return defaultChatPrompt
+        case .watch: return """
+        Check the rollout of the merged pull requests. Find relevant deployments, metrics and logs.
+        Look for stalls, failures and regressions. Cite the evidence and explain any gaps.
+        Distinguish unavailable evidence from genuinely absent metrics. Never change rollout state.
+        """
         case .focus: return """
         Pick the one item where my attention would make the most useful progress now. Weigh priority, dependencies, age and what would otherwise stay stuck. An unhighlighted action like planning an issue can beat a highlighted row. Prefer work I can advance over blocked work, work underway elsewhere, waiting or steps Auto will handle. Pick NONE if nothing would benefit from human input.
         """
@@ -633,6 +639,7 @@ enum AgentPrompt {
         case .test: return testKey
         case .chat: return chatKey
         case .focus: return "agentFocusPrompt"
+        case .watch: return "agentWatchPrompt"
         }
     }
 

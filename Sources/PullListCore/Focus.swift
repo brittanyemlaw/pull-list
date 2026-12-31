@@ -160,21 +160,26 @@ extension AppState {
             _ = try codespaceRouting.agent(in: pool, pinned: selected.name)
         }
         let base = try await request.start(in: focus.codespace)
+        return try await agentAnswer(base, remote: focus.codespace != nil).message
+    }
+
+    func agentAnswer(_ base: String, remote: Bool) async throws -> CLIRunner.Outcome {
         defer { commands.cleanUp(base) }
         let deadline = ContinuousClock.now + .seconds(120)
         while !Task.isCancelled && ContinuousClock.now < deadline {
-            if focus.codespace != nil { await commands.sync(base) }
+            if remote { await commands.sync(base) }
             if let result = CLIRunner.outcome(base) {
                 guard result.exitCode == 0 else {
                     let diagnostic = result.error.trimmingCharacters(in: .whitespacesAndNewlines)
                     let detail = diagnostic.isEmpty ? "Check its installation and sign-in." : diagnostic
                     throw CLIRunner.Failure(message: "Copilot CLI exited with status \(result.exitCode). \(detail)")
                 }
-                return result.message
+                return result
             }
-            try? await Task.sleep(for: .seconds(focus.codespace == nil ? 1 : 4))
+            try? await Task.sleep(for: .seconds(remote ? 4 : 1))
         }
         commands.stop(base)
+        await commands.waitForCancellations()
         try Task.checkCancellation()
         throw CLIRunner.Failure(message: "Copilot didn't respond within two minutes.")
     }

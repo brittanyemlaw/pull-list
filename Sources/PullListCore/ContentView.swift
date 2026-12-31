@@ -2838,6 +2838,7 @@ struct AgentSettingsDetail: View {
     }
 
     private var places: [AgentEnvironment] {
+        if kind == .watch { return kind.environments }
         guard kind == .focus else { return AgentEnvironment.allCases }
         guard let target = RepositoryScope(rawValue: scope),
               FocusRequest.pool(for: target, in: AppState.shared.codespaces.pools) != nil else { return [.cli] }
@@ -2925,6 +2926,7 @@ struct AgentSettingsDetail: View {
     static func promptHelp(_ kind: AgentKind) -> String {
         switch kind {
         case .focus: return "Pull List adds the board summary and asks for one item or no pick."
+        case .watch: return "Pull List adds merged PRs, flags and rollout progress. Instructions can't grant tool access."
         case .autofix: return "Sent to the agent when you start autofix on a pull request. {url}, {repo}, {number}, {head} and {base} are filled in."
         case .fixhelp: return "Used instead of autofix once a pr is ready for review. The first round only proposes: Pull List tells it not to commit, push, post, resolve or edit anything, and to report every change as a proposal. Next Round makes only what you accepted. {url}, {repo}, {number}, {head} and {base} are filled in."
         case .plan: return "Sent to the agent for each planning round. {url}, {repo}, {number} and {base} are filled in, {lastRound} gets the previous round's JSON (or \"first round\") and {humanInput} gets your comments (or \"none\"). Either is added at the end if missing. Pull List always adds the reply format (the plan JSON's fields, status meanings and question rules), so the prompt doesn't need to describe it."
