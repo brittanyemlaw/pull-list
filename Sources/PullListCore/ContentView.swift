@@ -182,21 +182,21 @@ struct ContentView: View {
                                     if let url = row.draft?.url, let key = row.draft?.key {
                                         Link(Redactor.text(key, state.redacted), destination: url)
                                     }
-                                    ForEach(cleanup.closures) { offer in
-                                        Section(Redactor.text(offer.batch.name, state.redacted)) {
-                                            if offer.waived { Text("Cleanup waived for this batch") }
-                                            ForEach(offer.details, id: \.self) { detail in
-                                                Text(verbatim: Redactor.text(detail, state.redacted))
-                                            }
-                                            Button(offer.action) { closurePreview = offer }
-                                                .disabled(offer.busy || state.redacted)
-                                        }
-                                    }
                                 }
                             }
                             if let notice = cleanup.notice { Text(verbatim: Redactor.text(notice, state.redacted)) }
                             if let token = cleanup.token {
                                 Button("Clean up flags") { state.cleanUpFlags(token) }
+                            }
+                        }
+                        ForEach(cleanup.closures) { offer in
+                            Section(Redactor.text(offer.batch.name, state.redacted)) {
+                                if offer.waived { Text("Cleanup waived for this batch") }
+                                ForEach(offer.details, id: \.self) { detail in
+                                    Text(verbatim: Redactor.text(detail, state.redacted))
+                                }
+                                Button(offer.action) { closurePreview = offer }
+                                    .disabled(offer.busy || state.redacted)
                             }
                         }
                     }
