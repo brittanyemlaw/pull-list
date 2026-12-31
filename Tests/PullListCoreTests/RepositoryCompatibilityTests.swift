@@ -35,10 +35,6 @@ func checkNewIssueSheet(state: AppState, repository: String, search: String? = n
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 400),
                           styleMask: .borderless, backing: .buffered, defer: false)
 
-    func controls<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
-        if let control = view as? T { return [control] }
-        return view.subviews.flatMap { controls(type, in: $0) }
-    }
     @MainActor func waitForLayout(_ ready: @MainActor () -> Bool) async throws {
         for _ in 0..<100 {
             parent.layoutIfNeeded()

@@ -61,6 +61,11 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     #expect(html.contains("pane=test"))
 }
 
+@MainActor func controls<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+    if let control = view as? T { return [control] }
+    return view.subviews.flatMap { controls(type, in: $0) }
+}
+
 @MainActor private func table(in view: NSView) -> NSTableView? {
     if let table = view as? NSTableView { return table }
     for child in view.subviews {
@@ -237,6 +242,53 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
 
 @Suite(.serialized) @MainActor
 struct MacInterfaceTests {
+    @Test(arguments: [true, false])
+    func queueArrowChangesDisplayedOrderAndNextJob(moveUp: Bool) async throws {
+        _ = NSApplication.shared
+        let state = queuedStack()
+        let frame = NSRect(x: 0, y: 0, width: 640, height: 400)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        // Link style exposes the SwiftUI arrows as NSButtons we can press without moving the cursor.
+        let host = NSHostingView(rootView: QueueView(state: state).buttonStyle(.link))
+        window.contentView = host
+        window.setContentSize(frame.size)
+
+        func displayedOrder() throws -> [String] {
+            let lines = try visibleText(in: host)
+            return lines.compactMap { line in state.pullRequests.first { line.contains($0.title) }?.title }
+        }
+
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            if controls(NSButton.self, in: host).count == 6 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(displayedOrder() == ["First", "Second"])
+        let buttons = controls(NSButton.self, in: host).sorted {
+            $0.convert($0.bounds, to: nil).midX < $1.convert($1.bounds, to: nil).midX
+        }
+        try #require(buttons.count == 6)
+        let column = moveUp ? buttons[2..<4] : buttons[4..<6]
+        let arrows = column.sorted {
+            $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+        }
+        try #require(arrows.map(\.isEnabled) == [!moveUp, moveUp])
+        arrows[moveUp ? 1 : 0].performClick(nil)
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(20))
+            window.layoutIfNeeded()
+            if state.workQueue.waiting.first?.id == state.pullRequests[1].key { break }
+        }
+        #expect(try displayedOrder() == ["Second", "First"])
+
+        let routing = CodespaceRouting(list: [testBox], pools: state.codespaces.pools, kept: [:], busyTests: [], busyAgents: [])
+        var launched: [String] = []
+        state.dispatchQueuedTests(using: routing, eligible: { _ in true }) { members, _, _ in
+            launched.append(contentsOf: members.map(\.key))
+        }
+        #expect(launched == [state.pullRequests[1].key])
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ||
                    ProcessInfo.processInfo.environment["PULL_LIST_HOVER"] == "1"))
     func agentDiskTooltip() async {
@@ -328,6 +380,69 @@ struct MacInterfaceTests {
             try #require(state.annotation(for: pr).workingElsewhere)
             try #require((state.annotation(for: pr).priority == .blocked) == blocked)
         }
+    }
+
+    fileprivate static func checkQueueDrag(in web: WKWebView) async throws {
+        let queue = AppState(previewItems: [item(42, "Maps", .success, .none), item(43, "Routes", .success, .none)])
+        for member in queue.pullRequests { queue.enqueueTest(member) }
+        let queuePage = WebPages.list([], repositories: [], queue: queue.workQueue)
+        let drag = try await web.callAsyncJavaScript("""
+        const posted = [];
+        const fallback = [];
+        window.fetch = async (href, options) => {
+          if (href === '/queue' && options.method === 'POST') {
+            posted.push(options.body.toString());
+            throw new TypeError('Network error');
+          }
+          return {ok: true, url: 'https://board.invalid/?queue=1', text: async () => page};
+        };
+        document.activeElement.blur();
+        await timers[\(AppState.boardRefreshSeconds * 1000)]();
+        const rows = document.querySelectorAll('.jobs [data-position]');
+        for (const row of rows) {
+          const form = row.querySelector('form');
+          form.submit = () => fallback.push(new URLSearchParams(new FormData(form)).toString());
+        }
+        const grip = rows[1].querySelector('.grip');
+        // Synthetic pointers aren't registered with WebKit's native capture machinery.
+        grip.setPointerCapture = () => {};
+        rows[0].scrollIntoView();
+        const box = rows[0].getBoundingClientRect();
+        const send = type => grip.dispatchEvent(new PointerEvent(type, {bubbles: true, pointerId: 1,
+          isPrimary: true, button: 0, clientX: box.left + 20, clientY: box.top + box.height / 2}));
+        send('pointerdown');
+        send('pointermove');
+        if (!rows[0].hasAttribute('data-target')) return [];
+        send('pointercancel');
+        send('pointerup');
+        send('pointerdown');
+        send('pointermove');
+        send('pointerup');
+        rows[0].querySelector('button:enabled').click();
+        await Promise.resolve();
+        await timers[\(AppState.boardRefreshSeconds * 1000)]();
+        return [posted, fallback];
+        """, arguments: ["page": queuePage], in: nil, contentWorld: .page)
+        let submissions = try #require(drag as? [[String]])
+        try #require(submissions.count == 2)
+        let requests = submissions[0]
+        try #require(requests.count == 2)
+        #expect(submissions[1] == requests)
+        #expect(WebPages.form(requests[1])["to"] == "1")
+        let fields = WebPages.form(requests[0])
+        try #require(queue.moveTestFromWeb(fields))
+        #expect(queue.workQueue.waiting.map(\.id) == queue.pullRequests.reversed().map(\.key))
+        #expect(!queue.moveTestFromWeb(fields))
+        let focused = try await web.callAsyncJavaScript("""
+        const button = document.querySelector('.jobs button:enabled');
+        const job = button.closest('li').id;
+        button.focus();
+        window.fetch = async () => ({ok: true, url: location.href, text: async () => reordered});
+        await timers[\(AppState.boardRefreshSeconds * 1000)]();
+        const moved = document.querySelector('[data-position="1"]');
+        return moved.id === job && document.activeElement === moved.querySelector('button:enabled');
+        """, arguments: ["reordered": WebPages.list([], repositories: [], queue: queue.workQueue)], in: nil, contentWorld: .page)
+        #expect(focused as? Bool == true)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
@@ -463,7 +578,51 @@ struct MacInterfaceTests {
     batch.pullRequests.removeLast()
     await batch.refreshBatch { _ in throw URLError(.timedOut) }?.value
     try await captureWebBoard(batch, in: directory, rollout: true)
-    try await captureMacBoard(batch, in: directory, name: "rollout", rollout: true)
+    try await captureMacBoard(batch, in: directory, name: "rollout", tab: .rollout)
+    try await captureQueue(in: directory)
+}
+
+@MainActor private func captureQueue(in directory: URL) async throws {
+    let items = [
+        item(41, "Add offline maps", .success, .none),
+        item(42, "Filter routes by distance", .success, .none, repo: "sample/routes"),
+        item(43, "Show trail conditions", .success, .none),
+        item(44, "Update map tiles", .failure, .none)
+    ]
+    let state = AppState(previewItems: items)
+    let start = Date().addingTimeInterval(-420)
+    for (i, pr) in items.prefix(2).enumerated() {
+        state.codespaceTests[pr.key] = CodespaceTest(status: .queued, startedAt: start, updatedAt: start, queueOrder: i + 1,
+                                                    progress: "waiting for a free codespace")
+    }
+    state.codespaceTests[items[2].key] = CodespaceTest(status: .running, startedAt: start, updatedAt: start,
+                                                       runningSince: start, progress: "Running tests", codespace: "atlas-tests")
+    state.queuedReruns[items[3].key] = .init(targets: [], headOid: nil, since: start)
+    try await captureMacBoard(state, in: directory, name: "queue", tab: .queue)
+    let html = WebPages.list([], repositories: [], queue: state.workQueue)
+    try await withWebPage(html, appearance: .aqua) { web, width in
+        try await capture(web, to: directory.appendingPathComponent("queue-web-\(width).png"))
+        let moves = try await web.evaluateJavaScript("""
+        (() => {
+          if (document.documentElement.scrollWidth > innerWidth ||
+              document.querySelectorAll('.jobs form').length !== 2 ||
+              document.querySelectorAll('.jobs a').length !== 3) return [];
+          const moves = [];
+          document.addEventListener('submit', e => {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            const fields = new FormData(e.target);
+            moves.push([fields.get('revision'), fields.get('from'), e.submitter?.value ?? fields.get('to')]);
+          }, true);
+          const rows = document.querySelectorAll('[data-position]');
+          rows[0].querySelector('button:enabled').click();
+          rows[1].querySelector('button:enabled').click();
+          return moves;
+        })()
+        """)
+        let revision = state.workQueue.revision
+        #expect(moves as? [[String]] == [[revision, "0", "1"], [revision, "1", "0"]])
+    }
 }
 
 @MainActor private func visibleText(in view: NSView) throws -> [String] {
@@ -713,6 +872,7 @@ struct MacInterfaceTests {
         try #require(state.annotation(for: pr).workingElsewhere)
         try #require((state.annotation(for: pr).priority == .blocked) == blocked)
     }
+    try await MacInterfaceTests.checkQueueDrag(in: web)
 }
 
 @MainActor private func capturePlanReview(_ issue: WorkItem, run: AgentRun, state: AppState, in directory: URL) async throws {
@@ -888,18 +1048,18 @@ struct MacInterfaceTests {
     }
 }
 
-@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false) async throws {
-    let expected = rollout ? 4 : state.pullRequests.count
+@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, tab: ContentView.ViewTab = .board) async throws {
+    let expected = tab == .rollout ? 4 : state.pullRequests.count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
-            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 565 : height)
+            let frame = NSRect(x: 0, y: 0, width: width, height: tab == .board ? height : 565)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = try #require(NSAppearance(named: appearance))
-            let host = NSHostingView(rootView: ContentView(state: state, showingRollout: rollout).background(Color(nsColor: .windowBackgroundColor)))
+            let host = NSHostingView(rootView: ContentView(state: state, viewTab: tab).background(Color(nsColor: .windowBackgroundColor)))
             window.contentView = host
             window.setContentSize(frame.size)
 
-            try await waitForRows(expected, in: host, window: window)
+            if tab != .queue { try await waitForRows(expected, in: host, window: window) }
             try capture(host, in: window, to: directory.appendingPathComponent("\(name)-\(size)-\(theme).png"))
         }
     }

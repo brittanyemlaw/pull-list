@@ -1135,6 +1135,8 @@ struct CodespaceTest: Codable, Hashable, Sendable {
     var startedAt: Date
     var updatedAt: Date
     var runningSince: Date?
+    var queueOrder: Int?
+    var queueID: UUID? = UUID()
     /// Every pull request tested in the same run, when this one was tested as part of an emoji stack.
     var stack: [String]?
     var headOid: String?
@@ -1256,7 +1258,11 @@ final class CodespaceTestStore {
         guard let url, let data = try? Data(contentsOf: url) else { return [:] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([String: CodespaceTest].self, from: data)) ?? [:]
+        var tests = (try? decoder.decode([String: CodespaceTest].self, from: data)) ?? [:]
+        for key in tests.keys where tests[key]?.queueID == nil {
+            tests[key]?.queueID = UUID()
+        }
+        return tests
     }
 
     func save(_ tests: [String: CodespaceTest]) {

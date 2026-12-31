@@ -211,7 +211,7 @@ extension AppState {
         let routing = codespaceRouting
         let names = Set(codespaces.pools.flatMap { routing.tests(in: $0).map(\.name) }).union(routing.busyTests)
         guard !names.isEmpty else { return nil }
-        return (names.intersection(routing.busy).count, names.count, codespaceTests.values.filter { $0.status == .queued }.count)
+        return (names.intersection(routing.busy).count, names.count, testJobs.filter { $0.test.status == .queued }.count)
     }
 
     var agentDiskUsage: (disk: AgentDisk, help: String)? {
