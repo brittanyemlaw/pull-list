@@ -561,6 +561,32 @@ struct RolloutTests {
         #expect(cleanup.preview("me")?.token == nil)
     }
 
+    @Test func reintroducedFlagNeedsFreshCleanup() async throws {
+        let cleanup = RolloutCleanup(file: nil)
+        func batch(_ source: String) -> CleanupBatch {
+            CleanupBatch(id: "one", name: "Maps", blocker: nil, verifiedPulls: [source: ["maps"]],
+                         issues: [RolloutIssue(key: "team/app#1", title: "Maps")], rolloutRevision: UUID())
+        }
+        let original = batch("team/app#2")
+        cleanup.batches = { _ in [original] }
+        let token = try #require(cleanup.preview("me")?.token)
+        await cleanup.start(account: "me", token: token, enabled: { true }, lookup: { _ in 9 },
+                            launch: { draft, _ in draft.repo }, wait: { _ in })?.value
+        await cleanup.verifyMerges(account: "me") { _ in .merged }?.value
+        #expect(cleanup.preview("me")?.closures.first?.needsWaiver == false)
+
+        let current = batch("team/app#10")
+        cleanup.batches = { _ in [current] }
+        let preview = try #require(cleanup.preview("me"))
+        #expect(preview.closures.first?.needsWaiver == true)
+        let retry = try #require(preview.token)
+        await cleanup.start(account: "me", token: retry, enabled: { true }, lookup: { draft in
+            #expect(draft.targets.first?.sources == ["team/app#10"])
+            return 11
+        }, launch: { draft, _ in draft.repo }, wait: { _ in })?.value
+        #expect(cleanup.preview("me")?.rows.first?.draft?.key == "team/app#11")
+    }
+
     @Test func cleanupRequiresVerifiedMergesAcrossRepositories() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -595,6 +621,13 @@ struct RolloutTests {
         await retry.verifyMerges(account: "me") { _ in .merged }?.value
         #expect(retry.preview("me")?.closures.map(\.needsWaiver) == [false, false])
         #expect(retry.verifyMerges(account: "me") == nil)
+
+        batches[1] = CleanupBatch(id: "two", name: "Routes", blocker: "Failed check",
+                                  verifiedPulls: batches[1].verifiedPulls, issues: batches[1].issues,
+                                  rolloutRevision: UUID())
+        let offers = try #require(retry.preview("me")?.closures)
+        #expect(offers.map(\.id) == ["one"])
+        #expect(offers.first?.needsWaiver == false)
     }
 
     @Test func cleanupRejectsInconsistentMergeEvidence() throws {

@@ -91,7 +91,7 @@ final class RolloutClosure {
               Set(remaining.map { $0.key.lowercased() }).count == remaining.count else { return nil }
         let required = rows.filter { $0.target.batches.contains(batch.id) }
         var outstanding = required.compactMap { row -> String? in
-            if row.blockers.isEmpty && row.draft?.verification == .merged { return nil }
+            if row.draft?.verification == .merged { return nil }
             let status = row.draft == nil && row.blockers.isEmpty ? "No cleanup PR" : row.status
             return "\(row.label): \(row.draft?.key ?? "") \(status)"
         }

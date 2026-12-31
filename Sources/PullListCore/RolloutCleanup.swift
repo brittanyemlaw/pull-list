@@ -33,7 +33,7 @@ struct CleanupDraft: Codable, Equatable, Sendable {
     var url: URL? { number.flatMap { URL(string: "https://github.com/\(repo)/pull/\($0)") } }
 
     func covers(_ target: CleanupTarget) -> Bool {
-        targets.contains { $0.flag == target.flag && $0.repo == target.repo }
+        targets.contains { $0.flag == target.flag && $0.repo == target.repo && $0.sources == target.sources }
     }
 }
 
