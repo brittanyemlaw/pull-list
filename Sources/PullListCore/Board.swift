@@ -5,6 +5,8 @@ struct BoardTab: Identifiable, Codable, Sendable {
     var name: String
     var includeNew: Bool
     var visible: Set<String>
+    var unreadOnly: Bool?
+    var hideRequested: Bool?
 }
 
 struct BoardRepository: Sendable {

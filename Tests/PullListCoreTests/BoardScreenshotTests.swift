@@ -8,11 +8,12 @@ import WebKit
 func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: ReviewState,
           issue: Bool = false, parent: String? = nil, draft: Bool = false,
           repo: String = "sample/atlas", head: String? = nil, queued: Bool = false,
-          updatedAt: Date = Date(timeIntervalSince1970: 1_700_000_000)) -> WorkItem {
+          updatedAt: Date = Date(timeIntervalSince1970: 1_700_000_000), lastFeedbackAt: Date? = nil,
+          mergeable: String = "MERGEABLE") -> WorkItem {
     WorkItem(id: "\(number)", kind: issue ? .issue : .pullRequest, number: number, title: title,
              repo: repo, url: "https://example.org/\(number)", isDraft: draft,
              updatedAt: updatedAt, checks: checks, review: review,
-             copilot: .absent, lastFeedbackAt: nil, mergeable: issue ? nil : "MERGEABLE", lanes: [:],
+             copilot: .absent, lastFeedbackAt: lastFeedbackAt, mergeable: issue ? nil : mergeable, lanes: [:],
              queueState: queued ? "QUEUED" : nil, queuePosition: queued ? 2 : nil, headOid: head, checksDeferred: false, headCommittedAt: nil,
              copilotReviewedAt: nil, relations: [issue ? .assigned : .authored], parentID: parent)
 }
@@ -104,7 +105,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     }
 
     func check(_ id: String, _ phase: String, expectedClip: CGFloat = 11) async throws {
-        let rows = BoardRow.rows(state.sorted, annotations: state.annotations)
+        let rows = state.boardRows()
         for sample in 0..<6 {
             try await Task.sleep(for: .milliseconds(20))
             window.layoutIfNeeded()
@@ -118,6 +119,27 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
             #expect(rows[row].id == id && abs(clipped - expectedClip) <= 1,
                     "\(phase), sample \(sample): expected \(id) clipped by \(expectedClip), got \(rows[row].id) clipped by \(clipped), row \(list.rect(ofRow: row))")
         }
+    }
+
+    if state.sortMode == .custom {
+        func reviewed(_ start: Int) -> [WorkItem] {
+            items.map { item($0.number, $0.title, .pending, .changesRequested, issue: $0.number < start) }
+        }
+        state.pullRequests = reviewed(105)
+        try await waitForRows(items.count, in: host, window: window)
+        scroll(to: 32)
+        try await check(items[32].id, "before filtering")
+        state.setUnreadOnly(true, in: nil)
+        try #require(state.boardRows().count == items.count - 5)
+        try await check(items[32].id, "unread only")
+        await state.refresh {
+            .init(account: "preview", items: reviewed(106), details: [:], warnings: [])
+        }
+        try #require(state.boardRows().count == items.count - 6)
+        try await check(items[32].id, "refresh while filtered")
+        state.setUnreadOnly(false, in: nil)
+        try await check(items[32].id, "restored full board")
+        state.pullRequests = items
     }
 
     scroll(to: 32)
@@ -281,6 +303,34 @@ struct MacInterfaceTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
+    func rowContextMenuKeepsWorkingElsewhere() async throws {
+        _ = NSApplication.shared
+        let pr = item(42, "Offline maps", .success, .none)
+        let state = AppState(previewItems: [pr])
+        let frame = NSRect(x: 100, y: 100, width: 900, height: 60)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: WorkItemRow(pr: pr, state: state, accessory: nil, listWidth: frame.width, inline: true))
+        window.contentView = host
+        window.setContentSize(frame.size)
+        defer { withExtendedLifetime(window) {} }
+
+        for (title, blocked) in [("Working Elsewhere", false), ("Blocked", true), ("Blocked", false)] {
+            try await Task.sleep(for: .milliseconds(50))
+            window.layoutIfNeeded()
+            let click = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 120, y: frame.height / 2),
+                                                       modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+                                                       clickCount: 1, pressure: 1))
+            let menu = try #require(host.menu(for: click))
+            menu.update()
+            let index = try #require(menu.items.firstIndex { $0.title == title && $0.isEnabled })
+            menu.performActionForItem(at: index)
+            try #require(state.annotation(for: pr).workingElsewhere)
+            try #require((state.annotation(for: pr).priority == .blocked) == blocked)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
     func boardScreenshots() async throws {
         try await captureBoards()
     }
@@ -353,10 +403,22 @@ struct MacInterfaceTests {
         var run = AgentRun(phase: .done, kind: row.isIssue ? .plan : .fixhelp, repo: row.repo,
                            headRef: "", baseRef: "main", prompt: "", startedAt: .now, updatedAt: .now)
         switch row.number {
-        case 47: run.planStatus = .completeWithQuestions
+        case 47:
+            run.planStatus = .completeWithQuestions
+            run.planState = #"""
+            {"summary":"Start at the last zoom level when reopening a map.",
+             "path":"build","pathReason":"The map already tracks zoom changes.",
+             "goal":"Keep the same view between visits.","assessment":"Zoom resets on launch.",
+             "questions":[{"id":"default","question":"Which zoom level should new maps use?"},
+                          {"id":"scope","question":"Save zoom per map?","answer":"Yes, per map."}],
+             "plan":["Read the saved zoom level.","Apply it when opening the map.",
+                     "Save changes when leaving the map.","Test switching between maps.",
+                     "Check the default for a new map.","Verify the saved zoom after relaunch."]}
+            """#
+            try await capturePlanReview(row, run: run, state: agents, in: directory)
         case 48:
             run.planStatus = .complete
-            agents.annotations[row.key] = Annotation(priority: .low)
+            agents.annotations[row.key] = Annotation(priority: .blocked)
         case 49: run.planStatus = .needsWork
         case 50: run.phase = .running
         default:
@@ -412,8 +474,7 @@ struct MacInterfaceTests {
     try await captureMacBoard(batch, in: directory, name: "rollout", rollout: true)
 }
 
-@MainActor private func tooltipText(in view: NSView) throws -> [String] {
-    // AppKit draws the tooltip directly rather than exposing text fields.
+@MainActor private func visibleText(in view: NSView) throws -> [String] {
     let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 3,
                                               pixelsHigh: Int(view.bounds.height) * 3, bitsPerSample: 8,
                                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -497,7 +558,7 @@ struct MacInterfaceTests {
             CGWarpMouseCursorPosition(original)
             do {
                 let panel = try #require(NSApp.windows.first { $0 !== window && $0.isVisible }?.contentView)
-                let lines = try tooltipText(in: panel)
+                let lines = try visibleText(in: panel)
                 let expected = ["alpha: 8 GiB free", "beta: 18 GiB free", "failed: Check failed", "offline: Stopped"]
                 if expected.allSatisfy(lines.contains) { exit(42) }
                 Issue.record("Unexpected disk tooltip: \(lines)")
@@ -634,16 +695,68 @@ struct MacInterfaceTests {
     return !document.querySelector('.layer') && document.activeElement === document.querySelector('.board a[href*="pane=chat"]');
     """, arguments: [:], in: nil, contentWorld: .page)
     #expect(closed as? Bool == true)
+
+    for (title, blocked) in [("Working Elsewhere", false), ("Blocked", true), ("Blocked", false)] {
+        let actions = WebPages.actions(try #require(state.webItem(key: pr.key)))
+        let submission = try await web.callAsyncJavaScript("""
+        let posted;
+        window.fetch = async (href, options) => {
+          if (href === '/menu' && options.method === 'POST') posted = options.body.toString();
+          const html = href === '/actions?key=' + key ? actions : board;
+          return {ok: true, url: location.href, text: async () => html};
+        };
+        document.querySelector('.board a.more').click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const buttons = document.querySelectorAll('.layer:modal .menu button');
+        const button = [...buttons].find(b => b.firstChild.textContent === title);
+        button.click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        return posted;
+        """, arguments: ["actions": actions, "board": board, "key": WebPages.query(pr.key), "title": title],
+             in: nil, contentWorld: .page)
+        let fields = WebPages.form(try #require(submission as? String))
+        let key = try #require(fields["key"])
+        let command = try #require(fields["cmd"])
+        try #require(state.runFromWeb(key: key, command: command, fields: fields) != nil)
+        try #require(state.annotation(for: pr).workingElsewhere)
+        try #require((state.annotation(for: pr).priority == .blocked) == blocked)
+    }
 }
 
-@MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
-                                        appearance: NSAppearance.Name = .aqua) async throws {
+@MainActor private func capturePlanReview(_ issue: WorkItem, run: AgentRun, state: AppState, in directory: URL) async throws {
+    for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+        let frame = NSRect(x: 0, y: 0, width: 820, height: 740)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.appearance = try #require(NSAppearance(named: appearance))
+        let host = NSHostingView(rootView: AgentResults(pr: issue, run: run, state: state)
+            .background(Color(nsColor: .windowBackgroundColor)))
+        window.contentView = host
+        window.setContentSize(frame.size)
+        try capture(host, in: window, to: directory.appendingPathComponent("plan-\(theme).png"))
+        let lines = try visibleText(in: host)
+        #expect(lines.contains { $0.contains("Save zoom per map") })
+    }
+
+    let item = WebItem(row: state.webRow(issue), menu: [], notes: "", run: run, test: nil, chat: nil,
+                       canRunAgent: true, buildDisabled: false, pane: .agent, canChat: false)
+    try await withWebPage(WebPages.detail(item), appearance: .aqua) { web, width in
+        try await capture(web, to: directory.appendingPathComponent("plan-web-\(width).png"))
+        let visible = try await web.evaluateJavaScript("""
+        document.querySelector('textarea[name="a_default"]').getBoundingClientRect().top < innerHeight &&
+        document.querySelector('textarea[name="a_scope"]').getBoundingClientRect().bottom <
+          document.querySelector('ol').getBoundingClientRect().top
+        """)
+        #expect(visible as? Bool == true)
+    }
+}
+
+@MainActor private func withWebPage(_ source: String, appearance: NSAppearance.Name,
+                                    check: @MainActor (WKWebView, Int) async throws -> Void) async throws {
     // Serve the same assets from disk without starting a listener or pairing a device.
     let assets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: assets) }
-    let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
-                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
+    let html = source
         .replacingOccurrences(of: "\"/logo.svg\"", with: "\"logo.svg\"")
         .replacingOccurrences(of: "\"/app.js\"", with: "\"app.js\"")
     let page = assets.appendingPathComponent("web.html")
@@ -663,6 +776,22 @@ struct MacInterfaceTests {
         try #require(!web.isLoading)
         let dark = try await web.evaluateJavaScript("matchMedia('(prefers-color-scheme: dark)').matches")
         #expect(dark as? Bool == (appearance == .darkAqua))
+        try await check(web, width)
+    }
+}
+
+@MainActor private func capture(_ web: WKWebView, to url: URL) async throws {
+    let image = try await web.takeSnapshot(configuration: nil)
+    let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+    let png = try #require(bitmap.representation(using: .png, properties: [:]))
+    try png.write(to: url)
+}
+
+@MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
+                                        appearance: NSAppearance.Name = .aqua) async throws {
+    let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
+                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
+    try await withWebPage(html, appearance: appearance) { web, width in
         let rows = try await web.evaluateJavaScript("document.querySelectorAll('.\(rollout ? "rollout" : "board") > li').length")
         try #require(rows as? Int == (rollout ? 4 : state.pullRequests.count))
         let ordered = try await web.evaluateJavaScript("""
@@ -674,13 +803,13 @@ struct MacInterfaceTests {
         if rollout {
             let fits = try await web.evaluateJavaScript("document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2")
             try #require(fits as? Bool == true)
-        } else if let low = state.pullRequests.first(where: { state.annotation(for: $0).priority == .low }) {
+        } else if let blocked = state.pullRequests.first(where: { state.annotation(for: $0).priority == .blocked }) {
             let opacity = try await web.evaluateJavaScript("""
             (() => {
                 const next = new DOMParser().parseFromString(document.documentElement.outerHTML, 'text/html');
                 document.head.querySelectorAll('style').forEach(style => style.remove());
                 document.body.replaceChildren(...next.body.childNodes);
-                const row = document.getElementById('\(WebPages.anchor(low.key))');
+                const row = document.getElementById('\(WebPages.anchor(blocked.key))');
                 const effective = el => el ? Number(getComputedStyle(el).opacity) * effective(el.parentElement) : 1;
                 return ['.main', '.pill', '.more'].map(selector => effective(row.querySelector(selector)));
             })()
@@ -688,11 +817,8 @@ struct MacInterfaceTests {
             let expected = [0.55, state.boardColorScheme == .classic ? 0.55 : 1.0, 0.33]
             #expect(opacity as? [Double] == expected)
         }
-        let image = try await web.takeSnapshot(configuration: nil)
-        let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
-        let png = try #require(bitmap.representation(using: .png, properties: [:]))
-        try png.write(to: directory.appendingPathComponent("\(prefix)\(rollout ? "rollout-" : "")web-\(width).png"))
-        if rollout { continue }
+        try await capture(web, to: directory.appendingPathComponent("\(prefix)\(rollout ? "rollout-" : "")web-\(width).png"))
+        if rollout { return }
         let creation = try await web.evaluateJavaScript("""
         (() => {
           const plus = document.querySelector('.tabs summary');
@@ -707,6 +833,21 @@ struct MacInterfaceTests {
         """)
         let fieldsForTab = WebPages.form(try #require(creation as? String))
         let preview = AppState(previewItems: state.pullRequests)
+        for field in ["unread", "hideRequested"] {
+            let submission = try await web.evaluateJavaScript("""
+            (() => {
+              const button = document.querySelector('button.\(field)[aria-pressed=false]');
+              if (!button || button.getBoundingClientRect().right > innerWidth) return null;
+              return new URLSearchParams(new FormData(button.form)).toString();
+            })()
+            """)
+            let fields = WebPages.form(try #require(submission as? String))
+            #expect(preview.filterFromWeb(fields))
+        }
+        #expect(preview.unreadOnly(in: nil))
+        #expect(preview.hideRequested(in: nil))
+        preview.setUnreadOnly(false, in: nil)
+        preview.setHideRequested(false, in: nil)
         let location = preview.editTabFromWeb(fieldsForTab, target: nil)
         let created = try #require(preview.boardTabs.first)
         #expect(location == "/?tab=\(created.id)")

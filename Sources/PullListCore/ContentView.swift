@@ -57,7 +57,7 @@ struct ContentView: View {
             if showingRollout, state.workflow.rolloutBatching, state.signedIn {
                 rollout
             } else {
-                BoardHeader(state: state, search: $search, repositoryMenu: repositoryMenu)
+                BoardHeader(state: state, search: $search, selectedTab: selectedTab, repositoryMenu: repositoryMenu)
                 Divider()
                 content
             }
@@ -205,6 +205,7 @@ struct ContentView: View {
 private struct BoardHeader<RepositoryMenu: View>: View {
     @Bindable var state: AppState
     @Binding var search: String
+    let selectedTab: UUID?
     let repositoryMenu: RepositoryMenu
     @State private var showingPlugins = false
     @State private var showingNewIssue = false
@@ -232,14 +233,41 @@ private struct BoardHeader<RepositoryMenu: View>: View {
                 }
                 .pickerStyle(.inline)
             } label: {
-                Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
-                    .labelStyle(.titleAndIcon)
+                if narrowHeader {
+                    Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
+                        .labelStyle(.iconOnly)
+                } else {
+                    Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
+                        .labelStyle(.titleAndIcon)
+                }
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Sort By")
+            .help("Sorted by \(state.sortMode.label)")
 
             repositoryMenu
+
+            Toggle(isOn: Binding(
+                get: { state.unreadOnly(in: selectedTab) },
+                set: { state.setUnreadOnly($0, in: selectedTab) }
+            )) {
+                Label("Unread only", systemImage: state.unreadOnly(in: selectedTab) ? "envelope.badge.fill" : "envelope")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .help("Unread only: show blue-highlighted rows")
+            .disabled(!state.signedIn)
+
+            Toggle(isOn: Binding(
+                get: { state.hideRequested(in: selectedTab) },
+                set: { state.setHideRequested($0, in: selectedTab) }
+            )) {
+                Label("Hide Requested", systemImage: state.hideRequested(in: selectedTab) ? "eye.slash.fill" : "eye")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .help("Hide Requested: hide PRs waiting for team feedback")
+            .disabled(!state.signedIn)
 
             TextField("Search title or number", text: $search, prompt: Text("Title or number"))
                 .textFieldStyle(.roundedBorder)
@@ -414,10 +442,17 @@ extension ContentView {
             let gutter: CGFloat = searchTerm.isEmpty && hasGroups ? 22 : 0
             let indentWidth: CGFloat = 20
             let pillWidth = ChipMetrics.total(lanes: state.visibleLanes, companion: companionColumn)
+            let accessories = Dictionary(uniqueKeysWithValues: rows.compactMap { row -> (String, AnyView)? in
+                guard case .item(let item, _) = row.content,
+                      let accessory = state.plugins.lazy.compactMap({ $0.accessory(for: item) }).first else { return nil }
+                return (row.id, accessory)
+            })
+            let rowWidth = { (row: BoardRow) in
+                listWidth - CGFloat(row.depth) * indentWidth - gutter - (accessories[row.id] == nil ? 0 : 26 + 12)
+            }
             let stacked = Set(rows.compactMap { row -> String? in
                 guard case .item = row.content else { return nil }
-                let width = listWidth - CGFloat(row.depth) * indentWidth - gutter
-                return ChipMetrics.budget(listWidth: width) < pillWidth ? row.id : nil
+                return ChipMetrics.budget(listWidth: rowWidth(row)) < pillWidth ? row.id : nil
             })
             VStack(spacing: 0) {
                 if let error = state.errorMessage {
@@ -455,7 +490,7 @@ extension ContentView {
                             let expandable = count > 0 && searchTerm.isEmpty
                             HStack(spacing: 0) {
                                 if expandable { disclosure(row.id, label: "\(count) items", containsFocus: hidden.contains(row.id)) }
-                                WorkItemRow(pr: item, state: state, listWidth: listWidth - indent - gutter,
+                                WorkItemRow(pr: item, state: state, accessory: accessories[row.id], listWidth: rowWidth(row),
                                             inline: !stacked.contains(row.id), companionColumn: companionColumn, childCount: count)
                                     .padding(.leading, expandable ? 0 : gutter)
                                     .background(BoardTableReader(viewport: viewport))
@@ -480,6 +515,22 @@ extension ContentView {
                                 Label("All repositories hidden", systemImage: "line.3.horizontal.decrease.circle")
                             } actions: {
                                 Button("Show All") { state.showAllRepositories(in: selectedTab) }
+                            }
+                        } else if (state.unreadOnly(in: selectedTab) || state.hideRequested(in: selectedTab)) &&
+                                    (searchTerm.isEmpty || state.boardRows(in: selectedTab).isEmpty) {
+                            ContentUnavailableView {
+                                if state.hideRequested(in: selectedTab) {
+                                    Label("No items match these filters", systemImage: "eye.slash")
+                                } else {
+                                    Label("No unread items in visible repositories", systemImage: "envelope")
+                                }
+                            } actions: {
+                                if state.unreadOnly(in: selectedTab) {
+                                    Button("Turn off Unread only") { state.setUnreadOnly(false, in: selectedTab) }
+                                }
+                                if state.hideRequested(in: selectedTab) {
+                                    Button("Turn off Hide Requested") { state.setHideRequested(false, in: selectedTab) }
+                                }
                             }
                         } else if !searchTerm.isEmpty {
                             ContentUnavailableView.search(text: searchTerm)
@@ -693,6 +744,7 @@ struct PluginSettings: View {
 struct WorkItemRow: View {
     let pr: WorkItem
     let state: AppState
+    let accessory: AnyView?
     var listWidth: CGFloat = .infinity
     let inline: Bool
     var companionColumn = false
@@ -787,7 +839,7 @@ struct WorkItemRow: View {
 
     private var titleText: some View {
         Text(Redactor.title(pr.title, state.redacted))
-            .font(.system(size: 14, weight: titleWeight))
+            .font(.system(size: 14))
             .foregroundStyle(Color.primary)
             .underline(hoveringTitle)
             .lineLimit(1)
@@ -835,11 +887,10 @@ struct WorkItemRow: View {
         }
     }
 
-    private var dimmed: Bool { annotation.priority == .low || parked }
-    private var contentOpacity: Double { scheme == .interactionBased && dimmed ? 0.55 : 1 }
+    private var contentOpacity: Double { scheme == .interactionBased && parked ? 0.55 : 1 }
 
     var body: some View {
-        let highlight: Color = state.focus.key == pr.key ? .orange : state.attention(for: pr) == nil ? .clear : .accentColor
+        let highlight: Color = state.focus.key == pr.key ? .orange : state.isUnread(pr) ? .accentColor : .clear
 
         return HStack(alignment: .center, spacing: 12) {
             Rectangle()
@@ -868,13 +919,12 @@ struct WorkItemRow: View {
                 }
                 Spacer(minLength: 8)
             }
-            sessionButton.opacity(contentOpacity)
-            priorityMenu.opacity(contentOpacity)
+            if let accessory { accessory.opacity(contentOpacity) }
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 4)
         .background(highlight.opacity(state.focus.key == pr.key ? 0.13 : 0.07).opacity(contentOpacity))
-        .opacity(scheme == .classic && dimmed ? 0.55 : 1)
+        .opacity(scheme == .classic && parked ? 0.55 : 1)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { state.open(pr) }
         .contextMenu {
@@ -1071,6 +1121,10 @@ struct WorkItemRow: View {
             }
             HStack(spacing: 6) {
                 Text(Redactor.text(pr.repo, state.redacted))
+                if let notice = state.ciSummary(for: pr) {
+                    Text(verbatim: state.redacted ? "Unrelated CI" : notice)
+                        .help(state.redacted ? "" : pr.ciDetails.joined(separator: "\n"))
+                }
                 if pr.isIssue { Text("issue") }
                 if childCount > 0 {
                     Text("\(childCount) \(childCount == 1 ? "item" : "items")")
@@ -1176,7 +1230,7 @@ struct WorkItemRow: View {
     }
 
     private var checksText: String {
-        pr.checks == .success && pr.optionalChecksFailing == true ? ChipMetrics.allRequiredLabel : pr.checks.label
+        pr.checks == .success && pr.optionalChecksFailing == true ? ChipMetrics.allRequiredLabel : pr.ciLabel
     }
 
     @ViewBuilder
@@ -1499,76 +1553,6 @@ struct WorkItemRow: View {
     }
 
 
-    @ViewBuilder
-    private var sessionButton: some View {
-        if let accessory = state.plugins.lazy.compactMap({ $0.accessory(for: pr) }).first {
-            accessory
-        } else {
-            manualWorkingButton
-        }
-    }
-
-    private var manualWorkingButton: some View {
-        let working = state.isWorking(on: pr)
-
-        return Button {
-            state.toggleWorking(pr)
-        } label: {
-            Image(systemName: working ? "hammer.fill" : "hammer")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(working ? Color.white : Color.secondary)
-                .frame(width: 26, height: 22)
-                .background(
-                    working ? Color.purple : Color.secondary.opacity(0.12),
-                    in: RoundedRectangle(cornerRadius: 6)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-
-    private var priorityMenu: some View {
-        Menu {
-            ForEach(Priority.allCases) { priority in
-                Button(priority.label) { state.update(pr) { $0.priority = priority } }
-            }
-        } label: {
-            Text(annotation.priority.label)
-                .font(.system(size: 12, weight: annotation.priority == .normal ? .medium : .bold))
-                .foregroundStyle(priorityForeground)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(priorityBackground, in: Capsule())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .frame(width: ChipMetrics.priority, alignment: .leading)
-    }
-
-    private var titleWeight: Font.Weight {
-        switch annotation.priority {
-        case .high: return .bold
-        case .normal, .low, .blocked: return .regular
-        }
-    }
-
-    private var priorityForeground: Color {
-        switch annotation.priority {
-        case .high: return .white
-        case .blocked: return .primary
-        case .normal, .low: return .secondary
-        }
-    }
-
-    private var priorityBackground: Color {
-        switch annotation.priority {
-        case .blocked: return Color.gray.opacity(0.25)
-        case .high: return .orange
-        case .normal, .low: return Color.secondary.opacity(0.15)
-        }
-    }
-
 }
 
 /// A pill icon: the Octicon for an SF Symbol name, or the symbol itself if there's no match.
@@ -1667,14 +1651,6 @@ enum ChipMetrics {
         fit(ReviewState.allCases.map(\.label) + ["draft", "requested 99d", "99 comments", "test in codespace", "test blocked", "test failed", "test: 99 problems", "testing 45m"], trailing: true)
     }
 
-    static var priority: CGFloat {
-        let font = NSFont.systemFont(ofSize: 12, weight: .bold)
-        let text = Priority.allCases
-            .map { ceil(($0.label as NSString).size(withAttributes: [.font: font]).width) }
-            .max() ?? 0
-        return text + 18 + 4
-    }
-
     static func lane(_ spec: LaneSpec) -> CGFloat {
         fit([LaneState.passing, .pending, .failing].map(spec.text(for:)), trailing: true)
     }
@@ -1687,7 +1663,7 @@ enum ChipMetrics {
 
     static let minTitle: CGFloat = 280
 
-    private static var chrome: CGFloat { 3 + 36 + 26 + priority + 12 * 6 + 8 + 8 + 24 }
+    private static var chrome: CGFloat { 3 + 36 + 12 * 4 + 8 + 8 + 24 }
 
     static func budget(listWidth: CGFloat) -> CGFloat {
         guard listWidth.isFinite else { return .infinity }
@@ -1827,6 +1803,11 @@ struct AgentResults: View {
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
+                        if !state.redacted {
+                            ForEach(pr.ciDetails, id: \.self) { detail in
+                                Text(verbatim: detail).textSelection(.enabled)
+                            }
+                        }
                         ForEach(sorted) { issue in
                             AgentIssueRow(
                                 issue: issue,
@@ -1881,26 +1862,9 @@ struct AgentResults: View {
                             .foregroundStyle(.purple)
                     }
                 }
-                if let reason = run.pathReason, !state.redacted, !disabled, run.pathOverride == nil {
-                    section("Why \(run.path.label)") { markdown(reason) }
-                }
                 if let doc = run.document, !state.redacted {
                     if !doc.summary.isEmpty {
                         section("Summary") { markdown(doc.summary) }
-                    }
-                    section("Goal") { markdown(doc.goal) }
-                    section("Assessment") { markdown(doc.assessment) }
-                    if !doc.plan.isEmpty {
-                        section("Plan") {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(Array(doc.plan.enumerated()), id: \.offset) { index, step in
-                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                        Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
-                                        markdown(step)
-                                    }
-                                }
-                            }
-                        }
                     }
                     if !doc.questions.isEmpty {
                         section("Questions (\(doc.openQuestions) open)") {
@@ -1940,6 +1904,23 @@ struct AgentResults: View {
                                             .lineLimit(1...5)
                                             .padding(.top, 2)
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !disabled, run.pathOverride == nil, let reason = run.pathReason {
+                        section("Why \(path.label)") { markdown(reason) }
+                    }
+                    section("Goal") { markdown(doc.goal) }
+                    section("Assessment") { markdown(doc.assessment) }
+                    if !doc.plan.isEmpty {
+                        section("Plan") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(Array(doc.plan.enumerated()), id: \.offset) { index, step in
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
+                                        markdown(step)
                                     }
                                 }
                             }

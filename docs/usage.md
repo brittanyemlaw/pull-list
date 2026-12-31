@@ -69,6 +69,10 @@ An accent bar marks rows that need you. The badge beside the PR number shows con
 
 Pull List checks branch protection and repository rules to identify required CI. If it can't identify required checks, it counts all checks except those in [check lanes](#check-lanes). `passing all required` means an optional check failed. When a repo doesn't require reviews or CI, Pull List looks for a clean merge state from GitHub before showing the PR as ready.
 
+**Base CI** means the failing job tested only the base revision. **Unrelated CI** includes failures reproduced on the base and infrastructure problems. The board shows whether the checks are required, advisory or have unknown requirements. Auto stops retrying those failures but can still address other checks and review feedback. Required or unverified checks keep a waiting step. Attribution never turns a red check green or enables merging. **Investigate CI** means the agent couldn't establish the cause and needs another look.
+
+Open the agent results for the evidence. Pull List remembers it until the base, head or individual check run changes. PRs sharing the exact same execution can reuse the diagnosis. For different jobs, agents verify each failure before the board groups matching diagnostics in the same repository, target branch and check. **Start Over** clears the PR's findings and runs a fresh investigation.
+
 ### Organize your work
 
 - **Find a row.** Press `⌘F` and enter a title, `#42`, or `owner/repo#42`. Search reveals matches inside collapsed groups. Press `Esc` to clear it.
@@ -163,6 +167,8 @@ In **Settings › Agents**, select an agent to choose its environment, model, an
 For Plan, Build, and Draft ADR outside the cloud, you can add extra repositories. A repository override replaces the owner's list, and an owner override replaces the default. Leave an override empty to include no extras. For example, put `team/api` and `team/docs` on the `team` owner so personal projects don't pick them up.
 
 **Settings › General** controls the default model, local clones folder, and instructions sent before every agent prompt. **Clear** leaves general instructions blank. **Restore Default** brings back the built-in guidance. Updates preserve saved custom prompts.
+
+Pull List appends the CI reporting rules to custom Autofix and Fixhelp prompts. Remove any custom instruction to fix every red check or mark every external CI failure as blocked. Use **Restore Default** in each agent's prompt editor only if you want to discard its customizations.
 
 ## Codespaces
 

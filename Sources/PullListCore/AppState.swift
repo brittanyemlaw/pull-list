@@ -24,6 +24,12 @@ public final class AppState {
     private var pendingAccount = "pending:\(UUID())"
     private let rolloutDefaults: UserDefaults?
     private let boardDefaults: UserDefaults?
+    private var boardUnreadOnly: Bool {
+        didSet { boardDefaults?.set(boardUnreadOnly, forKey: "boardUnreadOnly") }
+    }
+    private var boardHideRequested: Bool {
+        didSet { boardDefaults?.set(boardHideRequested, forKey: "boardHideRequested") }
+    }
     private var hiddenRepositories: Set<String> {
         didSet { boardDefaults?.set(hiddenRepositories.sorted(), forKey: "hiddenRepositories") }
     }
@@ -80,6 +86,8 @@ public final class AppState {
         didSet {
             if !signedIn {
                 showAllRepositories()
+                boardUnreadOnly = false
+                boardHideRequested = false
                 boardTabs = []
                 knownRepositories = []
             }
@@ -139,6 +147,8 @@ public final class AppState {
         rolloutDefaults = previewItems == nil ? .standard : nil
         let defaults = previewItems == nil ? UserDefaults.standard : previewDefaults
         boardDefaults = defaults
+        boardUnreadOnly = defaults?.bool(forKey: "boardUnreadOnly") ?? false
+        boardHideRequested = defaults?.bool(forKey: "boardHideRequested") ?? false
         if let defaults { boardColorScheme = .load(from: defaults) }
         let hidden = Set((defaults?.stringArray(forKey: "hiddenRepositories") ?? []).map { $0.lowercased() })
         hiddenRepositories = hidden
@@ -284,7 +294,8 @@ public final class AppState {
         guard signedIn, !name.isEmpty, source == nil || boardTab(source) != nil else { return nil }
         let visible = boardTab(source)?.visible ?? knownRepositories.subtracting(hiddenRepositories)
         let id = UUID()
-        boardTabs.append(BoardTab(id: id, name: name, includeNew: includeNew, visible: visible))
+        boardTabs.append(BoardTab(id: id, name: name, includeNew: includeNew, visible: visible,
+                                  unreadOnly: unreadOnly(in: source), hideRequested: hideRequested(in: source)))
         return id
     }
 
@@ -344,9 +355,48 @@ public final class AppState {
         return tab?.visible.contains(key) ?? !hiddenRepositories.contains(key)
     }
 
+    func unreadOnly(in id: UUID?) -> Bool {
+        guard let tab = boardTab(id) else { return boardUnreadOnly }
+        return tab.unreadOnly ?? false
+    }
+
+    @discardableResult
+    func setUnreadOnly(_ enabled: Bool, in id: UUID?) -> Bool {
+        guard signedIn else { return false }
+        if let id {
+            guard let index = boardTabs.firstIndex(where: { $0.id == id }) else { return false }
+            boardTabs[index].unreadOnly = enabled
+        } else {
+            boardUnreadOnly = enabled
+        }
+        return true
+    }
+
+    func hideRequested(in id: UUID?) -> Bool {
+        guard let tab = boardTab(id) else { return boardHideRequested }
+        return tab.hideRequested ?? false
+    }
+
+    @discardableResult
+    func setHideRequested(_ enabled: Bool, in id: UUID?) -> Bool {
+        guard signedIn else { return false }
+        if let id {
+            guard let index = boardTabs.firstIndex(where: { $0.id == id }) else { return false }
+            boardTabs[index].hideRequested = enabled
+        } else {
+            boardHideRequested = enabled
+        }
+        return true
+    }
+
     func boardRows(collapsed: Set<String> = [], search: String = "", in id: UUID? = nil) -> [BoardRow] {
         let tab = boardTab(id)
-        let visible = sorted.filter { isRepositoryVisible($0.repo, in: tab) }
+        let unread = unreadOnly(in: id)
+        let hide = hideRequested(in: id)
+        let visible = sorted.filter {
+            isRepositoryVisible($0.repo, in: tab) && (!unread || isUnread($0)) &&
+                (!hide || $0.isIssue || mainPill(for: $0)?.isRequested != true)
+        }
         return BoardRow.rows(visible, collapsed: collapsed, search: search, annotations: annotations)
     }
 
@@ -360,9 +410,9 @@ public final class AppState {
             }
         case .priority:
             return pullRequests.sorted {
-                let a = annotation(for: $0).priority.rank
-                let b = annotation(for: $1).priority.rank
-                return a == b ? $0.updatedAt > $1.updatedAt : a < b
+                let a = annotation(for: $0).priority
+                let b = annotation(for: $1).priority
+                return a == b ? $0.updatedAt > $1.updatedAt : a == .normal
             }
         case .repository:
             return pullRequests.sorted {
@@ -528,11 +578,12 @@ public final class AppState {
                 cancelBatchCheck()
                 verifiedBatch.removeAll()
             }
+            let items = rolloutAccount == account ? retainingCI(on: fetched.items) : fetched.items
             rolloutAccount = account
             if let warning = fetched.warnings.first {
                 errorMessage = "github hid some results: \(warning)"
             }
-            pullRequests = fetched.items
+            pullRequests = items
             seedOrdering(for: pullRequests)
             annotations.linkPulls(pullRequests, account: account)
             save()
@@ -541,7 +592,6 @@ public final class AppState {
                 guard session == pendingAccount else { return }
             }
             clearSettledReviewRequests(for: pullRequests)
-            clearStaleWorking(for: pullRequests)
             lastRefreshed = Date()
             hasSyncedThisLaunch = true
             saveCache()
@@ -612,31 +662,6 @@ public final class AppState {
         try? FileManager.default.removeItem(at: cacheURL)
     }
 
-    func isWorking(on pr: WorkItem) -> Bool {
-        Attention.isWorking(
-            on: pr,
-            annotation: annotation(for: pr),
-            externalWork: pluginWork(pr) || agentRuns[pr.key]?.isActive == true
-        )
-    }
-
-    private func pluginWork(_ pr: WorkItem) -> Bool {
-        plugins.contains { $0.isWorking(on: pr) }
-    }
-
-    func toggleWorking(_ pr: WorkItem) {
-        if isWorking(on: pr) {
-            update(pr) { $0.workingMarker = nil; $0.workingSince = nil }
-        } else {
-            update(pr) { $0.workingMarker = pr.progressMarker; $0.workingSince = Date() }
-        }
-    }
-
-    func workingSince(_ pr: WorkItem) -> Date? {
-        guard isWorking(on: pr) else { return nil }
-        return annotation(for: pr).workingSince
-    }
-
     func progressInput(for pr: WorkItem) -> ProgressInput {
         let note = annotation(for: pr)
         var input = ProgressInput(pr: withPendingCopilot(pr), review: reviewDisplay(for: pr), workflow: workflow)
@@ -645,7 +670,7 @@ public final class AppState {
         input.agentsAllowed = canRunAgent(pr)
         input.buildDisabled = buildDisabled.contains(pr.key)
         input.autofixCapped = (autoAutofixRuns[pr.key] ?? 0) >= Progression.autofixCap
-        input.working = pluginWork(pr) || Attention.isWorking(on: pr, annotation: note)
+        input.working = plugins.contains { $0.isWorking(on: pr) }
         input.elsewhere = note.workingElsewhere
         input.blocked = note.priority == .blocked
         input.batchedForRollout = isBatched(pr)
@@ -670,6 +695,10 @@ public final class AppState {
     func attention(for pr: WorkItem) -> String? {
         guard let step = step(for: pr), step.engage else { return nil }
         return step.reason
+    }
+
+    func isUnread(_ item: WorkItem) -> Bool {
+        focus.key != item.key && attention(for: item) != nil
     }
 
     func perform(_ action: Step.Action, on pr: WorkItem, auto: Bool = false) {
@@ -703,6 +732,7 @@ public final class AppState {
     func canAutoRun(_ step: Step, on pr: WorkItem) -> Bool {
         guard autoMode, step.auto, let action = step.action,
               action != .testCodespace || canTest(pr) else { return false }
+        if step.pill == .checks && investigatingSameCI(as: pr) { return false }
         return autoFired[pr.key] != step.autoStamp(for: pr)
     }
 
@@ -804,7 +834,9 @@ public final class AppState {
     var queuedReruns: [String: QueuedRerun] = [:]
 
     func rerunChecks(_ pr: WorkItem) async {
-        guard pr.canRerunChecks, let targets = pr.rerunTargets, !rerunningChecks.contains(pr.id) else { return }
+        guard let current = pullRequests.first(where: { $0.id == pr.id }), current.headOid == pr.headOid,
+              current.canRerunChecks, let targets = current.rerunTargets, targets == pr.rerunTargets,
+              !rerunningChecks.contains(pr.id) else { return }
         rerunningChecks.insert(pr.id)
         defer { rerunningChecks.remove(pr.id) }
         do {
@@ -823,7 +855,7 @@ public final class AppState {
     private func retryQueuedReruns() {
         for (key, queued) in queuedReruns {
             guard let pr = pullRequests.first(where: { $0.key == key }), pr.headOid == queued.headOid,
-                  Date().timeIntervalSince(queued.since) < 1800, pr.checks == .failure || pr.checks == .error
+                  Date().timeIntervalSince(queued.since) < 1800, pr.canRerunChecks, pr.rerunTargets == queued.targets
             else {
                 queuedReruns[key] = nil
                 continue
@@ -1167,8 +1199,9 @@ public final class AppState {
         let flags = rolloutAccount.flatMap { annotation(for: pr).rollouts[$0]?.flags }
         let blockers = lastRound == nil ? agentRuns[pr.key]?.issues?.filter { $0.status == .blocked } : nil
         let notes = annotation(for: pr).autofixNotes
+        let related = kind.isFix ? relatedCI(for: pr) : []
         func render(_ logs: [String: String]) -> String {
-            AgentPrompt.render(for: pr, kind: kind, lastRound: lastRound, humanInput: humanInput, notes: notes, flags: flags, blockers: blockers, failureLogs: logs)
+            AgentPrompt.render(for: pr, kind: kind, lastRound: lastRound, humanInput: humanInput, notes: notes, flags: flags, blockers: blockers, failureLogs: logs, relatedCI: related)
         }
         let prompt = render([:])
         var run = AgentRun(
@@ -1227,8 +1260,9 @@ public final class AppState {
             if run.workAtStart?.failing == true {
                 let logs = await GitHubClient.failureLogs(for: pr)
                 guard agentRuns[key]?.startedAt == run.startedAt else { return }
-                guard itemForAgent(pr).headOid == pr.headOid else {
-                    failCLI(key, "PR head changed while fetching CI logs. Start a new round.")
+                let latest = itemForAgent(pr)
+                guard latest.headOid == pr.headOid, latest.ciRevision == pr.ciRevision else {
+                    failCLI(key, "PR revisions or checks changed while fetching CI logs. Start a new round.")
                     return
                 }
                 request = render(logs)
@@ -1990,6 +2024,12 @@ public final class AppState {
 
     func clearAgentRun(_ pr: WorkItem) {
         resetAutoCount(pr)
+        if let index = pullRequests.firstIndex(where: { $0.key == pr.key }), pullRequests[index].ciFindings != nil {
+            pullRequests[index].ciFindings = nil
+            autoFired[pr.key] = nil
+            if !isPreview { UserDefaults.standard.set(autoFired, forKey: "autoFired") }
+            saveCache()
+        }
         if let path = agentRuns[pr.key]?.resultPath { LocalPlan.cleanUp(path) }
         if let path = agentRuns[pr.key]?.buildResultPath { LocalPlan.cleanUp(path) }
         for base in [agentRuns[pr.key]?.cliBase, agentRuns[pr.key]?.buildCLIBase].compactMap({ $0 }) {
@@ -2151,6 +2191,16 @@ public final class AppState {
                 }
             }
             if run.kind != .plan, let issues {
+                if current.kind?.isFix == true, let revision = current.workAtStart?.ciRevision,
+                   current.rolloutAccount == nil || current.rolloutAccount == rolloutAccount || current.rolloutAccount == pendingAccount,
+                   let index = pullRequests.firstIndex(where: { $0.key == key }) {
+                    let findings = AgentPrompt.parseCI(content)
+                    pullRequests[index].applyCI(findings, from: revision)
+                    if pullRequests[index].ciFindings != nil {
+                        queuedReruns[key] = nil
+                        saveCache()
+                    }
+                }
                 let blocked = issues.contains { $0.status == .blocked }
                 let feedback = blocked ? [] : (run.feedbackAtStart ?? [])
                 let flags = run.kind?.isFix == true ? AgentPrompt.fixFlags(content) : nil
@@ -2324,6 +2374,12 @@ public final class AppState {
 
     func filterFromWeb(_ fields: [String: String], in id: UUID? = nil) -> Bool {
         guard id == nil || boardTab(id) != nil else { return false }
+        if fields == ["unread": "1"] || fields == ["unread": "0"] {
+            return setUnreadOnly(fields["unread"] == "1", in: id)
+        }
+        if fields == ["hideRequested": "1"] || fields == ["hideRequested": "0"] {
+            return setHideRequested(fields["hideRequested"] == "1", in: id)
+        }
         if fields == ["show": "all"] {
             showAllRepositories(in: id)
             return true
@@ -2335,13 +2391,12 @@ public final class AppState {
 
     func webRow(_ pr: WorkItem) -> WebRow {
         let note = annotation(for: pr)
-        let current = step(for: pr)
         return WebRow(
             key: pr.key, repo: pr.repo, number: pr.number, title: pr.title, url: pr.url,
             emoji: note.emoji, suggestedEmoji: note.emoji.isEmpty ? emojiSuggestions.suggestion(for: pr) : nil,
             isIssue: pr.isIssue, priority: note.priority.rawValue,
-            pill: pill(for: pr), needsYou: current?.engage == true, focused: focus.key == pr.key,
-            lanes: pr.isIssue ? [] : visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } },
+            pill: pill(for: pr), needsYou: isUnread(pr), focused: focus.key == pr.key,
+            lanes: pr.isIssue ? [] : [ciSummary(for: pr)].compactMap { $0 } + visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } },
             mergeOffer: merging.contains(pr.id) ? nil : pr.mergeOffer,
             queueLabel: pr.inMergeQueue ? (pr.shipState == .none || pr.shipState == .ready ? "queued" : pr.shipState.label) : nil
         )
@@ -2393,18 +2448,6 @@ public final class AppState {
         let fetchedAt: Date
         let pullRequests: [WorkItem]
         let account: String?
-    }
-
-    private func clearStaleWorking(for prs: [WorkItem]) {
-        var changed = false
-        for pr in prs {
-            guard let marker = annotations[pr.key]?.workingMarker else { continue }
-            guard marker != pr.progressMarker else { continue }
-            annotations[pr.key]?.workingMarker = nil
-            annotations[pr.key]?.workingSince = nil
-            changed = true
-        }
-        if changed { save() }
     }
 
     private func clearSettledReviewRequests(for prs: [WorkItem]) {

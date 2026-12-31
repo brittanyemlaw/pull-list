@@ -11,13 +11,131 @@ func blockedRun(_ pr: WorkItem, kind: AgentKind) -> AgentRun {
 
 @MainActor
 struct BlockedFindingTests {
-    func pull(_ checks: CheckState = .failure, head: String = "abc") -> WorkItem {
-        WorkItem(id: "1", kind: .pullRequest, number: 1, title: "Example", repo: "sample/app",
+    func pull(_ checks: CheckState = .failure, head: String = "abc", number: Int = 1, repo: String = "sample/app") -> WorkItem {
+        WorkItem(id: "\(number)", kind: .pullRequest, number: number, title: "Example", repo: repo,
                  url: "https://example.org/1", isDraft: true, updatedAt: .now, checks: checks,
                  review: .none, copilot: .absent, lastFeedbackAt: nil, mergeable: nil, lanes: [:],
                  queueState: nil, queuePosition: nil, headOid: head, checksDeferred: false,
                  headCommittedAt: nil, copilotReviewedAt: nil, relations: [], baseRef: "main",
                  headRef: "feature", isCrossRepository: false, humanFeedback: ["first"], reviewFeedback: ["first"])
+    }
+
+    private func failingPR(_ number: Int = 1, job: String = "job1", head: String = "abc", repo: String = "sample/app") -> WorkItem {
+        var pr = pull(head: head, number: number, repo: repo)
+        pr.humanFeedback = []
+        pr.baseOid = "base1"
+        pr.failingChecks = ["compile"]
+        pr.checkIDs = ["compile": job]
+        pr.requiredChecks = []
+        pr.rerunTargets = [RerunTarget(kind: .workflowRun, id: 1)]
+        return pr
+    }
+
+    @Test(arguments: [AgentKind.autofix, .fixhelp])
+    func advisorySurvivesRefreshWithoutOverridingGitHubOrHidingFeedback(_ kind: AgentKind) async throws {
+        let pr = failingPR()
+        let state = AppState(previewItems: [pr])
+        #expect(state.step(for: pr)?.action == .rerunChecks)
+        var run = blockedRun(pr, kind: kind)
+        run.phase = .running
+        state.agentRuns[pr.key] = run
+        await state.finish(key: pr.key, run: run, content: """
+        {"issues":[],"ci":[{"check":"compile","cause":"base","evidence":"Only base1 built <bad>","signature":"compiler E14"}]}
+        """)
+        let saved = try JSONEncoder().encode(state.pullRequests)
+        let restored = AppState(previewItems: try JSONDecoder().decode([WorkItem].self, from: saved))
+        await restored.refresh { .init(account: "preview", items: [pr], details: [:], warnings: []) }
+        let advisory = try #require(restored.pullRequests.first)
+        #expect(advisory.checks == .failure && !advisory.canRerunChecks)
+        #expect(restored.step(for: .checks, of: advisory) == nil)
+        #expect(restored.step(for: advisory)?.id == "draft")
+        #expect(restored.webRow(advisory).lanes.contains("Base CI · advisory"))
+        let detail = WebPages.detail(try #require(state.webItem(key: pr.key, pane: .agent)))
+        #expect(detail.contains("Only base1 built &lt;bad&gt;"))
+        var required = pr
+        required.requiredChecks = ["compile"]
+        await restored.refresh { .init(account: "preview", items: [required], details: [:], warnings: []) }
+        var waiting = try #require(restored.pullRequests.first)
+        #expect(restored.step(for: waiting)?.id == "ci-external")
+        #expect(restored.step(for: waiting)?.auto == false)
+        #expect(waiting.ciNotice == "Base CI · required")
+        waiting.requiredChecks = nil
+        #expect(waiting.ciNotice == "Base CI · requirements unknown")
+        waiting.humanFeedback = ["new"]
+        #expect(restored.step(for: waiting)?.id == "human-threads")
+        restored.clearAgentRun(waiting)
+        #expect(restored.pullRequests.first?.canRerunChecks == true)
+    }
+
+    @Test func newEvidenceReopensOnlyTheChangedFailures() throws {
+        var pr = failingPR()
+        pr.checkIDs?["lint"] = "job2"
+        pr.failingChecks?.insert("lint")
+        let revision = try #require(pr.ciRevision)
+        let findings = AgentPrompt.parseCI("""
+        {"issues":[],"ci":[{"check":"compile","cause":"inherited","evidence":"Same E14 on both commits"},
+         {"check":"lint","cause":"regression","evidence":"New file fails"},
+         {"check":"other","cause":"external","evidence":"Outage"}]}
+        """)
+        pr.applyCI(findings, from: revision)
+        let state = AppState(previewItems: [pr])
+        #expect(pr.ciFindings?.count == 2)
+        #expect(state.step(for: pr)?.action == .autofix)
+        let prompt = AgentPrompt.render(for: pr, kind: .autofix, failureLogs: ["compile":"obsolete", "lint":"new violation"])
+        #expect(!prompt.contains("obsolete") && prompt.contains("new violation"))
+        let original = try #require(state.step(for: pr))
+        var retry = failingPR(job: "retry")
+        retry.checkIDs?["lint"] = "job2"
+        retry.failingChecks?.insert("lint")
+        let refreshed = try #require(state.retainingCI(on: [retry]).first)
+        #expect(refreshed.ciFindings?["compile"] == nil && refreshed.ciFindings?["lint"]?.cause == .regression)
+        #expect(original.autoStamp(for: refreshed) != original.autoStamp(for: pr))
+        var rebased = failingPR()
+        rebased.baseOid = "base2"
+        for changed in [rebased, failingPR(head: "new"), failingPR(job: "retry")] {
+            var late = changed
+            late.applyCI(findings, from: revision)
+            #expect(late.ciFindings == nil)
+        }
+    }
+
+    @Test func sharedFailuresRequireMatchingEvidenceNotJustMatchingNames() throws {
+        var first = failingPR()
+        let entry = CIFinding(cause: .external, evidence: "Provider confirms incident 44", signature: "incident-44")
+        first.ciFindings = ["compile": entry]
+        let state = AppState(previewItems: [first])
+        var other = failingPR(2, job: "job2", head: "def")
+        let sameJob = failingPR(3)
+        let otherRepo = failingPR(4, repo: "team/other")
+        let refreshed = state.retainingCI(on: [other, sameJob, otherRepo])
+        #expect(refreshed.map(\.onlyUnrelatedFailures) == [false, true, false])
+        #expect(state.relatedCI(for: other).count == 1 && state.relatedCI(for: otherRepo).isEmpty)
+        var run = blockedRun(first, kind: .autofix)
+        run.phase = .running
+        state.agentRuns[first.key] = run
+        #expect(state.investigatingSameCI(as: sameJob))
+        #expect(!state.investigatingSameCI(as: other))
+        other.ciFindings = ["compile": entry]
+        state.pullRequests = [first, other]
+        #expect(state.ciSummary(for: first)?.contains("2 PRs") == true)
+        #expect(state.ciSummary(for: other)?.contains("also #1") == true)
+        other.ciFindings?["compile"] = CIFinding(cause: .external, evidence: "Different incident", signature: "incident-99")
+        #expect(state.ciSummary(for: other) == other.ciNotice)
+    }
+
+    @Test func ambiguousAndUnprovenResultsCannotSilenceFailures() throws {
+        var pr = failingPR()
+        let findings = AgentPrompt.parseCI("""
+        {"issues":[],"ci":[{"check":"compile","cause":"base","evidence":" "},
+        {"check":"lint","cause":"external","evidence":"Offline"},{"check":"lint","cause":"regression","evidence":"Bug"},
+        {"check":"test","cause":"typo","evidence":"Unknown"}]}
+        """)
+        #expect(findings.isEmpty)
+        pr.applyCI(AgentPrompt.parseCI(#"{"issues":[],"ci":[{"check":"compile","cause":"unknown","evidence":"Cannot access logs"}]}"#), from: pr.ciRevision)
+        let state = AppState(previewItems: [pr])
+        let step = try #require(state.step(for: pr))
+        #expect(step.id == "ci-unknown" && step.engage && !step.auto)
+        #expect(pr.checksToInvestigate == ["compile"])
     }
 
     @Test(arguments: [AgentKind.autofix, .fixhelp])

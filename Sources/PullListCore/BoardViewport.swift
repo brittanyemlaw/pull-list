@@ -45,9 +45,17 @@ struct BoardOrder: Equatable {
         // change in document height, keeping the distance to the bottom fixed.
         pending = Task { @MainActor [weak table] in
             guard !Task.isCancelled, let table, let window = table.window,
-                  table.visibleRect.origin == origin ||
-                  (table.visibleRect.minX == origin.x && table.visibleRect.minY - origin.y == table.frame.height - height)
-            else { return }
+                  table.visibleRect.minX == origin.x else { return }
+            let shift = table.visibleRect.minY - origin.y
+            let growth = table.frame.height - height
+            if shift != 0 && shift != growth {
+                // AppKit can adjust for remeasured rows but not the inserted prefix.
+                let added = new.ids.count - old.ids.count
+                guard added > 0, target == first + added, table.numberOfRows == new.ids.count,
+                      new.ids.dropFirst(added).elementsEqual(old.ids) else { return }
+                let prefixHeight = table.rect(ofRow: added).minY - table.rect(ofRow: 0).minY
+                guard shift == growth - prefixHeight else { return }
+            }
             window.layoutIfNeeded()
             guard !Task.isCancelled, table.numberOfRows == new.ids.count else { return }
             if replacing && measuredHeight == nil {

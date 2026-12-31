@@ -4,7 +4,7 @@ import Foundation
 struct RowMenuItem: Sendable, Equatable, Identifiable {
     enum Command: String, Sendable {
         case agentResults, testResults, askCopilot, askAutofix, notes
-        case workingElsewhere
+        case workingElsewhere, blocked
         case batchForRollout, unbatchForRollout
         case startTest, retest, skipTest, clearTest, testsOn, testsOff
         case clearBuild, clearAgent, enableAgent, disableAgent
@@ -33,6 +33,7 @@ extension AppState {
             items.append(RowMenuItem(command: .askCopilot, title: count.map { "\(title) (\($0))" } ?? title, opens: .chat))
         }
         items.append(RowMenuItem(command: .workingElsewhere, title: "Working Elsewhere", checked: note.workingElsewhere))
+        items.append(RowMenuItem(command: .blocked, title: "Blocked", checked: note.priority == .blocked))
         if pr.isIssue, workflow.rolloutBatching, rolloutAccount != nil {
             items.append(isBatched(pr)
                 ? RowMenuItem(command: .unbatchForRollout, title: "Remove from Rollout Batch")
@@ -94,6 +95,7 @@ extension AppState {
         }
         switch item.command {
         case .workingElsewhere: update(pr) { $0.workingElsewhere.toggle() }
+        case .blocked: update(pr) { $0.priority = $0.priority == .blocked ? .normal : .blocked }
         case .batchForRollout: perform(.batchForRollout, on: pr)
         case .unbatchForRollout: perform(.unbatchForRollout, on: pr)
         case .startTest: startTest(pr)
@@ -129,10 +131,6 @@ extension AppState {
         if command.hasPrefix("acceptEmoji:") {
             let emoji = String(command.dropFirst("acceptEmoji:".count))
             return acceptEmoji(emoji, for: pr) ? done : nil
-        }
-        if let priority = command.split(separator: ":").last.flatMap({ Priority(rawValue: String($0)) }), command.hasPrefix("priority:") {
-            update(pr) { $0.priority = priority }
-            return done
         }
         guard let wanted = RowMenuItem.Command(rawValue: command),
               let item = menuItems(for: pr).first(where: { $0.command == wanted })
