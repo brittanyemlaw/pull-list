@@ -330,6 +330,44 @@ struct MacInterfaceTests {
         }
     }
 
+    fileprivate static func checkQueueDrag(in web: WKWebView) async throws {
+        let queue = AppState(previewItems: [item(42, "Maps", .success, .none), item(43, "Routes", .success, .none)])
+        for member in queue.pullRequests { queue.enqueueTest(member) }
+        let queuePage = WebPages.list([], repositories: [], queue: queue.workQueue)
+        let drag = try await web.callAsyncJavaScript("""
+        const posted = [];
+        window.fetch = async (href, options) => {
+          if (href === '/queue' && options.method === 'POST') posted.push(options.body.toString());
+          return {ok: true, url: 'https://board.invalid/?queue=1', text: async () => page};
+        };
+        document.activeElement.blur();
+        await timers[\(AppState.boardRefreshSeconds * 1000)]();
+        const rows = document.querySelectorAll('.jobs [data-position]');
+        const grip = rows[1].querySelector('.grip');
+        // Synthetic pointers aren't registered with WebKit's native capture machinery.
+        grip.setPointerCapture = () => {};
+        rows[0].scrollIntoView();
+        const box = rows[0].getBoundingClientRect();
+        const send = type => grip.dispatchEvent(new PointerEvent(type, {bubbles: true, pointerId: 1,
+          isPrimary: true, button: 0, clientX: box.left + 20, clientY: box.top + box.height / 2}));
+        send('pointerdown');
+        send('pointermove');
+        if (!rows[0].hasAttribute('data-target')) return [];
+        send('pointercancel');
+        send('pointerup');
+        send('pointerdown');
+        send('pointermove');
+        send('pointerup');
+        return posted;
+        """, arguments: ["page": queuePage], in: nil, contentWorld: .page)
+        let requests = try #require(drag as? [String])
+        try #require(requests.count == 1)
+        let fields = WebPages.form(requests[0])
+        try #require(queue.moveTestFromWeb(fields))
+        #expect(queue.workQueue.waiting.map(\.id) == queue.pullRequests.reversed().map(\.key))
+        #expect(!queue.moveTestFromWeb(fields))
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
     func boardScreenshots() async throws {
         try await captureBoards()
@@ -757,6 +795,7 @@ struct MacInterfaceTests {
         try #require(state.annotation(for: pr).workingElsewhere)
         try #require((state.annotation(for: pr).priority == .blocked) == blocked)
     }
+    try await MacInterfaceTests.checkQueueDrag(in: web)
 }
 
 @MainActor private func capturePlanReview(_ issue: WorkItem, run: AgentRun, state: AppState, in directory: URL) async throws {

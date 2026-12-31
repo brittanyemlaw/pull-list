@@ -361,7 +361,7 @@ final class WebServer {
                 return (showingQueue ? [] : state.webRows(in: id), state.repositories(in: id), state.boardTabs, state.unreadOnly(in: id),
                         state.hideRequested(in: id), state.redacted,
                         state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows, state.errorMessage,
-                        showingQueue ? state.workQueue : nil)
+                        showingQueue && state.signedIn ? state.workQueue : nil)
             }
             if request.uri.queryParameters["tab"] != nil && !tabs.contains(where: { $0.id == id }) {
                 return redirect("/?stale=1")
@@ -519,7 +519,7 @@ final class WebServer {
 
 extension AppState {
     func moveTestFromWeb(_ fields: [String: String]) -> Bool {
-        guard let revision = fields["revision"], let from = fields["from"].flatMap(Int.init),
+        guard signedIn, let revision = fields["revision"], let from = fields["from"].flatMap(Int.init),
               let to = fields["to"].flatMap(Int.init) else { return false }
         return moveTest(from: from, to: to, revision: revision)
     }
@@ -1025,6 +1025,7 @@ enum WebPages {
           destination.remove();
         });
         document.addEventListener('lostpointercapture', stopMove);
+        document.addEventListener('pointercancel', stopMove);
         document.addEventListener('keydown', e => { if (e.key === 'Escape') stopMove(); });
         const busy = () => moving || document.hidden || opening || start !== null ||
           document.activeElement !== document.body || document.querySelector('dialog[open], .tabs details[open], .repos[open]');
@@ -1109,6 +1110,7 @@ enum WebPages {
         const data = new FormData(form);
         if (e.submitter && e.submitter.name) data.set(e.submitter.name, e.submitter.value);
         const button = e.submitter || form.querySelector('button');
+        const restoreFocus = form.closest('.jobs') && button?.matches(':focus-visible');
         if (button) button.disabled = true;
         try {
           const response = await fetch(form.getAttribute('action'), { method: 'POST', body: new URLSearchParams(data), credentials: 'same-origin' });
@@ -1119,7 +1121,7 @@ enum WebPages {
           if (layer && url.pathname !== '/' && fill(layer, url.pathname + url.search, html)) return;
           if (!onList) return location.replace(response.url);
           swap(html);
-          if (form.closest('.jobs') && url.searchParams.has('queue')) {
+          if (restoreFocus && url.searchParams.has('queue')) {
             const row = document.querySelector(`.jobs [data-position="${Number(data.get('to'))}"]`);
             const direction = Number(data.get('to')) < Number(data.get('from')) ? 'first' : 'last';
             const control = row?.querySelector(`button:${direction}-of-type:enabled`) || row?.querySelector('button:enabled');
