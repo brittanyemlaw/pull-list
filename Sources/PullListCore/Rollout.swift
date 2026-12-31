@@ -163,7 +163,8 @@ struct RolloutLink: Identifiable, Sendable {
 
 extension AppState {
     func reconcileRollout(account: String) {
-        for group in rolloutGroups(account: account) {
+        for (index, batch) in (batches[account] ?? []).enumerated() where !batch.closed {
+            let group = pulls(in: batch, account: account)
             let targets = RolloutTargets(group)
             var progress = group.progress
             if targets.issues.isEmpty && targets.reports.isEmpty {
@@ -173,7 +174,7 @@ extension AppState {
             } else {
                 progress?.reconcile(targets)
             }
-            if progress != group.progress, let index = batches[account]?.firstIndex(where: { $0.id == group.batch }) {
+            if progress != group.progress {
                 batches[account]?[index].progress = progress
             }
         }
@@ -218,9 +219,9 @@ struct RolloutRow: Identifiable, Sendable {
 
 struct RolloutSection: Identifiable, Sendable {
     let id: UUID
-    let group: BatchPulls
     let name: String
     let rows: [RolloutRow]
+    let group: BatchPulls
     var flags: [Flag]
     var watch: WatchWindow?
 
@@ -258,23 +259,19 @@ extension AppState {
 
     var rollout: RolloutSnapshot? {
         guard signedIn, workflow.rolloutBatching, let account = rolloutAccount else { return nil }
-        var sections = zip(activeBatches, rolloutGroups(account: account)).map { batch, group in
-            var reports: [String: [RolloutPull]] = [:]
-            var grouped: [String: [RolloutPull]] = [:]
-            for pull in group.shipped {
-                for issue in pull.issues {
-                    reports[issue, default: []].append(pull)
-                }
-                for flag in pull.flags ?? [] {
-                    grouped[flag, default: []].append(pull)
-                }
-            }
+        var sections = activeBatches.map { batch in
+            let group = pulls(in: batch, account: account)
+            let shipped = group.shipped
             let rows = batch.members.sorted { $0.key < $1.key }.map { key, member in
                 RolloutRow(id: key, title: member.title, verified: verifiedBatch.contains(key),
-                           reports: reports[key] ?? [])
+                           reports: shipped.filter { $0.issues.contains(key) })
+            }
+            var grouped: [String: [RolloutPull]] = [:]
+            for report in shipped {
+                for flag in Set(report.flags ?? []) { grouped[flag, default: []].append(report) }
             }
             let flags = grouped.sorted { $0.key < $1.key }.map { RolloutSection.Flag(id: $0.key, reports: $0.value) }
-            return RolloutSection(id: batch.id, group: group, name: batch.name, rows: rows, flags: flags,
+            return RolloutSection(id: batch.id, name: batch.name, rows: rows, group: group, flags: flags,
                                   watch: watches.windows[account]?[batch.id.uuidString])
         }
         let owners = Dictionary(grouping: sections.flatMap { section in
@@ -415,7 +412,7 @@ extension Dictionary where Key == String, Value == Annotation {
         for issue in items where issue.isIssue {
             for pull in issue.issuePulls ?? [] {
                 let key = pullKey(pull.key)
-                self[key, default: Annotation()].rollouts[account, default: RolloutNote()].link(issue.key, via: pull.source)
+                self[key, default: Annotation(order: Int.max / 2)].rollouts[account, default: RolloutNote()].link(issue.key, via: pull.source)
             }
         }
         for pr in items where !pr.isIssue {

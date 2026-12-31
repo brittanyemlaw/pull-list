@@ -132,8 +132,8 @@ extension AppState {
             return updateRollout(action, account: account, batch: batch, revision: revision) ? "/?rollout=1" : stale
         }
         if let action = RolloutPullAction(rawValue: command) {
-            guard !Self.carriesText(fields), let account = fields["batchAccount"],
-                  let batch = fields["batchID"].flatMap(UUID.init(uuidString:)),
+            guard !Self.carriesText(fields), fields["revision"] == batchRevision.uuidString,
+                  let account = fields["batchAccount"], let batch = fields["batch"].flatMap(UUID.init(uuidString:)),
                   (fields["pullURL"] != nil) == (action == .addPull),
                   (fields["pullFlags"] != nil) == (action == .saveFlags),
                   changePull(action, account: account, batch: batch, key: key, issue: fields["issue"] ?? "",

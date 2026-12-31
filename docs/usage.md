@@ -108,17 +108,15 @@ Focus asks again when those details or its settings change, including local chan
 
 Turn on **Batch issues for rollout** to show **Rollout** on the Mac and paired web app. Click `merged` or choose **Batch for Rollout** from the issue menu. If there's one active batch, the issue goes straight in. Otherwise, create your first batch or pick one. A merge alone never adds an issue.
 
-Pull List checks Build PRs and explicit GitHub links for a merge. For mentions and older links with no known source, choose **Confirm link** only if the PR belongs to that issue. This confirms the link, not the merge. Use **Add PR** with a GitHub PR URL for work outside the board, including a teammate's PR without an issue. **Remove PR** removes only that direct link.
+Pull List checks Build PRs and explicit GitHub links for a merge. For mentions and older links, choose **Confirm link** only if the PR belongs to that issue. This confirms the link, not the merge. Use **Add PR** with a GitHub PR URL for work outside the board, including a teammate's PR without an issue. **Remove PR** removes only that direct link.
 
 Only verified merges count. Choose **Retry** after a failed check, or refresh to check pending PRs again. Pull List remembers verified merges even when they disappear from the board or issue timeline.
 
-Build, Autofix and Fixhelp report flags per PR. To supply or correct a list on Mac or paired web, enter comma-separated names and choose **Save flags**. Save a blank field for **No flags needed**. Until you save or an agent reports, the list is unknown. Your edits take precedence over later agent reports. There's no live flag check.
+Each batch lists each flag once, with links to the PRs and issues that need it across repositories. **Also in** names other active batches using that flag. **Flags not reported** means a report is missing. To supply or correct flags, enter comma-separated names and choose **Save flags**. Save a blank field for **No flags needed**. Your edits take precedence over later Build, Autofix and Fixhelp reports. There's no live flag check.
 
-Enter a percentage from 0 to 100 next to a flag and choose **Save**. Shared flags have one entry for the batch. Flags can move at different speeds. If you roll back, save the lower value. **Not reported** is different from 0%.
+Enter a percentage from 0 to 100 next to a flag and choose **Save**. Flags can move at different speeds. After a rollback, save the lower value. **Not reported** is different from 0%. Each batch keeps its own values, even for shared flags.
 
-Choose **Confirm full rollout** when you're done. You can confirm even if the last reported percentages are missing or below 100%. Saving 100% doesn't confirm anything. Confirmation records the time on the Mac, not a health check. Changing the batch membership, linked PRs, flag reports or percentages clears it.
-
-**Also in** lists other active batches using the same flag. Each batch keeps its own percentages and confirmation time, even after a rename.
+Choose **Confirm full rollout** when you're done. You can confirm even if the last reported percentages are missing or below 100%. Saving 100% doesn't confirm anything. Confirmation records the time on the Mac, not a health check. Changing the batch membership, linked PRs, flags or percentages clears it. Renaming the batch doesn't.
 
 Use **Rollout** to create, rename or close batches and move or remove issues. An issue can be in only one active batch. Closing a batch frees its issues for another batch and keeps the old membership on the Mac. There's no history view yet. Nothing here changes flags or closes GitHub issues.
 
