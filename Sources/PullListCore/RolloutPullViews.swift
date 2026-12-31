@@ -80,17 +80,13 @@ private struct PullFlagEditor: View {
 }
 
 extension WebPages {
-    static func pullControls(_ group: BatchPulls, redacted: Bool) -> String {
+    static func pullControls(_ group: BatchPulls, revision: UUID, redacted: Bool) -> String {
         func form(_ action: RolloutPullAction, _ label: String, key: String = "", issue: String = "", input: String = "") -> String {
-            """
-            <form method="post" action="/menu">
+            batchForm(revision, action.rawValue, key: key, batch: group.batch, controls: """
             <input type="hidden" name="batchAccount" value="\(escape(group.account))">
-            <input type="hidden" name="batchID" value="\(group.batch)">
-            <input type="hidden" name="cmd" value="\(action.rawValue)">
-            <input type="hidden" name="key" value="\(escape(key))">
             <input type="hidden" name="issue" value="\(escape(issue))">
-            \(input)<button type="submit">\(label)</button></form>
-            """
+            \(input)<button type="submit">\(label)</button>
+            """)
         }
         let add = form(.addPull, "Add PR", input: #"<input type="url" name="pullURL" placeholder="GitHub PR URL" aria-label="GitHub PR URL" required>"#)
         var rows = ""
@@ -120,6 +116,6 @@ extension WebPages {
             }
             if pull.direct { rows += form(.removePull, "Remove PR", key: pull.id) }
         }
-        return "<section class=\"rollout-pulls\"><h2>Pull requests</h2>\(add)\(rows)\(mentions)</section>"
+        return "<div class=\"rollout-pulls\"><h3>Pull requests</h3>\(add)\(rows)\(mentions)</div>"
     }
 }

@@ -642,11 +642,6 @@ enum WebPages {
     .tab-editor { display: grid; gap: 8px; }
     .tab-editor input:not([type=checkbox]) { min-width: 0; font-size: 16px; padding: 8px; }
     .tabs a[aria-current] { border-bottom: 3px solid var(--accent); font-weight: 600; }
-    .rollout-pulls { padding: 14px; overflow-wrap: anywhere; }
-    .rollout-pulls h2 { margin: 0 0 10px; font-size: 16px; }
-    .rollout-pulls form { display: flex; align-items: end; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
-    .rollout-pulls label { display: grid; gap: 4px; font-size: 14px; }
-    .rollout-pulls input { min-width: 0; max-width: 100%; }
     .rollout li { display: flex; flex-wrap: wrap; align-items: flex-start; padding: 14px; gap: 12px; }
     .rollout section { flex: 1 1 230px; min-width: 0; overflow-wrap: anywhere; }
     .rollout h2 { font-size: 16px; margin: 3px 0 8px; }
@@ -1185,30 +1180,25 @@ enum WebPages {
 
     private static func progressControls(_ group: BatchPulls, flag: String? = nil, redacted: Bool) -> String {
         guard let progress = group.progress else { return "" }
-        let fields = """
-        <input type="hidden" name="key" value="\(progress.id)">
-        <input type="hidden" name="batchAccount" value="\(escape(group.account))">
-        <input type="hidden" name="revision" value="\(progress.revision)">
-        """
+        let account = "<input type=\"hidden\" name=\"batchAccount\" value=\"\(escape(group.account))\">"
         guard let flag else {
-            return progress.confirmedAt.map { "Full rollout confirmed \(escape($0.formatted()))" } ?? """
-        <form class="act" method="post" action="/menu">\(fields)
-        <input type="hidden" name="cmd" value="confirmRollout"><button>Confirm full rollout</button></form>
-        """
+            if let date = progress.confirmedAt { return "Full rollout confirmed \(escape(date.formatted()))" }
+            return batchForm(progress.revision, "confirmRollout", key: group.batch.uuidString,
+                             controls: account + "<button>Confirm full rollout</button>")
         }
         let name = escape(Redactor.text(flag, redacted))
         let status = progress.percentages[flag].map { "Last reported: \($0)%" } ?? "Not reported"
-        return """
-        <form class="act progress" method="post" action="/menu">\(fields)
-        <input type="hidden" name="cmd" value="recordRollout">
+        let form = batchForm(progress.revision, "recordRollout", key: group.batch.uuidString, controls: """
+        \(account)
         <input type="hidden" name="flag" value="\(escape(flag))">
         <span>\(status)</span>
         <label><input name="percentage" type="number" inputmode="decimal" min="0" max="100" step="any" required aria-label="Percentage for \(name)"> %</label>
-        <button aria-label="Save percentage for \(name)">Save</button></form>
-        """
+        <button aria-label="Save percentage for \(name)">Save</button>
+        """)
+        return "<div class=\"progress\">\(form)</div>"
     }
 
-    private static func batchForm(_ revision: UUID, _ command: String, key: String = "", batch: UUID? = nil,
+    static func batchForm(_ revision: UUID, _ command: String, key: String = "", batch: UUID? = nil,
                                   controls: String) -> String {
         """
         <form class="act" method="post" action="/menu">
@@ -1265,9 +1255,9 @@ enum WebPages {
             let close = batchForm(revision, "closeBatch", batch: section.id, controls: "<button>Close Batch</button>")
             let flags = section.flags.map { flag in
                 let shared = flag.shared.isEmpty ? "" : " <strong>Also in: \(flag.shared.map(text).joined(separator: ", "))</strong>"
-                let reports = flag.reports.map { pull in
-                    let issues = pull.issues.map { link($0) }.joined(separator: ", ")
-                    return "<p>\(link(pull.id, pull: true)) \(issues)</p>"
+                let reports = flag.reports.map { report in
+                    let issues = report.issues.map { link($0) }.joined(separator: ", ")
+                    return "<p>\(link(report.id, pull: true))\(issues.isEmpty ? "" : " for " + issues)</p>"
                 }.joined()
                 let editor = progressControls(section.group, flag: flag.id, redacted: redacted)
                 return "<h3><code>\(text(flag.id))</code>\(shared)</h3>\(editor)\(reports)"
@@ -1276,7 +1266,7 @@ enum WebPages {
                 "<option value=\"\($0.id)\">\(text($0.name))</option>"
             }.joined()
             let members = section.rows.map { row in
-                let status = row.reports.isEmpty ? "<p>Flags not reported</p>" : row.exceptions.map {
+                let status = row.reports.isEmpty ? "<p>No verified merges</p>" : row.exceptions.map {
                     "<p>\(link($0.id, pull: true)): \($0.flags == nil ? "Flags not reported" : "No flags needed")</p>"
                 }.joined()
                 let move = choices.isEmpty ? "" : batchForm(revision, "moveBatch", key: row.id, batch: section.id, controls:
@@ -1293,8 +1283,8 @@ enum WebPages {
             <li><section><h2>\(text(section.name))</h2>
             <details><summary>Manage \(text(section.name))</summary>\(rename)
             <p>Closing releases the issues without closing them on GitHub.</p>\(close)</details>
-            \(progressControls(section.group, redacted: redacted))\(flags)
-            \(pullControls(section.group, redacted: redacted))
+            \(progressControls(section.group, redacted: redacted))
+            \(flags)\(pullControls(section.group, revision: revision, redacted: redacted))
             \(section.rows.isEmpty ? "<p>No issues batched</p>" : members)</section></li>
             """
         }.joined()
