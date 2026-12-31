@@ -642,6 +642,9 @@ enum WebPages {
     .rollout code { font-size: 14px; }
     .rollout strong { background: rgba(130,80,223,.16); padding: 2px 6px; border-radius: 5px; font-size: 13px; }
     .rollout p { margin: 6px 0 0; font-size: 14px; }
+    .progress { padding: 12px 14px; overflow-wrap: anywhere; }
+    .progress form.act { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 0; }
+    .progress input[type=number] { width: 6em; font-size: 16px; }
     .empty { padding: 16px; }
     ul { list-style: none; padding: 0; margin: 0; }
     li { display: grid; grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; column-gap: 10px; row-gap: 6px; padding: 10px 14px 10px 11px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; break-inside: avoid; }
@@ -1136,8 +1139,34 @@ enum WebPages {
         return "<span class=\"pool\(pool.inUse == pool.total ? " full" : "")\" aria-label=\"\(label)\">\(Octicons.svg(for: "shippingbox"))\(pool.inUse)/\(pool.total)\(queued)</span>"
     }
 
+    private static func progressControls(_ row: RolloutRow) -> String {
+        guard let progress = row.progress else { return "" }
+        let fields = """
+        <input type="hidden" name="key" value="\(progress.id)">
+        <input type="hidden" name="batchAccount" value="\(escape(row.account))">
+        <input type="hidden" name="revision" value="\(progress.revision)">
+        """
+        let confirmation = progress.confirmedAt.map { "Full rollout confirmed \(escape($0.formatted()))" } ?? """
+        <form class="act" method="post" action="/menu">\(fields)
+        <input type="hidden" name="cmd" value="confirmRollout"><button>Confirm full rollout</button></form>
+        """
+        let editors = progress.targets.flags.sorted().map { flag in
+            let name = escape(flag)
+            let status = progress.percentages[flag].map { "Last reported: \($0)%" } ?? "Not reported"
+            return """
+            <form class="act" method="post" action="/menu">\(fields)
+            <input type="hidden" name="cmd" value="recordRollout">
+            <input type="hidden" name="flag" value="\(name)">
+            <code>\(name)</code> <span>\(status)</span>
+            <label><input name="percentage" type="number" inputmode="decimal" min="0" max="100" step="any" required aria-label="Percentage for \(name)"> %</label>
+            <button aria-label="Save percentage for \(name)">Save</button></form>
+            """
+        }.joined()
+        return "<section class=\"progress\">\(confirmation)\(editors)</section>"
+    }
+
     private static func checklist(_ rows: [RolloutRow]) -> String {
-        guard !rows.isEmpty else {
+        guard let first = rows.first else {
             return "<p class=\"empty\">No issues batched. Choose Batch for Rollout on an issue on the board.</p>"
         }
         let items = rows.map { row in
@@ -1158,7 +1187,7 @@ enum WebPages {
             <button type="submit" aria-label="Remove from Batch: \(escape(row.id))">Remove from Batch</button></form></li>
             """
         }.joined()
-        return "<ul class=\"rollout\">\(items)</ul>"
+        return progressControls(first) + "<ul class=\"rollout\">\(items)</ul>"
     }
 
     private static let showAll = """

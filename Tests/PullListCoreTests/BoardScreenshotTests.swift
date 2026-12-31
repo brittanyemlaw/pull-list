@@ -339,6 +339,36 @@ struct MacInterfaceTests {
         try await checkWebBoardNavigation()
     }
 
+    @Test func webRolloutForms() async throws {
+        _ = NSApplication.shared
+        let issue = item(40, "Offline maps", .none, .none, issue: true)
+        let state = AppState(previewItems: [issue])
+        state.workflow.rolloutBatching = true
+        let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/140", "featureFlags": ["maps&routes"]]))
+        state.annotations.record([report], issue: issue.key, account: "preview")
+        state.perform(.batchForRollout, on: issue)
+        for value in ["75", "", "0"] {
+            let page = WebPages.list([], repositories: [], rollout: state.rolloutRows, showingRollout: true)
+            try await withWebPage(page, appearance: .aqua) { web, width in
+                guard width == 390 else { return }
+                let command = value.isEmpty ? "confirmRollout" : "recordRollout"
+                let body = try await web.evaluateJavaScript("""
+                (() => {
+                    const form = document.querySelector('input[value="\(command)"]').form;
+                    if (form.elements.percentage) form.elements.percentage.value = '\(value)';
+                    return form.checkValidity() && new URLSearchParams(new FormData(form)).toString();
+                })()
+                """)
+                let fields = WebPages.form(try #require(body as? String))
+                let next = state.runFromWeb(key: fields["key"] ?? "", command: fields["cmd"] ?? "", fields: fields)
+                try #require(next == "/?rollout=1")
+            }
+            let progress = try #require(state.rolloutProgress["preview"])
+            #expect((progress.confirmedAt != nil) == value.isEmpty)
+            #expect(progress.percentages["maps&routes"] == (value == "0" ? 0 : 75))
+        }
+    }
+
     @Test func newIssueSheetAllowsEditingSuggestedRepository() async throws {
         _ = NSApplication.shared
         let visible = item(1, "Visible", .none, .none)
@@ -462,6 +492,11 @@ struct MacInterfaceTests {
     }
     batch.pullRequests.removeLast()
     await batch.refreshBatch { _ in throw URLError(.timedOut) }?.value
+    let progress = try #require(batch.rolloutProgress["preview"])
+    try #require(batch.updateRollout(.record(flag: "saved_routes", percentage: "25"), account: "preview",
+                                     batch: progress.id, revision: progress.revision))
+    let updated = try #require(batch.rolloutProgress["preview"])
+    try #require(batch.updateRollout(.confirm, account: "preview", batch: updated.id, revision: updated.revision))
     try await captureWebBoard(batch, in: directory, rollout: true)
     try await captureMacBoard(batch, in: directory, name: "rollout", rollout: true)
 }
@@ -793,7 +828,11 @@ struct MacInterfaceTests {
         """)
         #expect(ordered as? Bool == true)
         if rollout {
-            let fits = try await web.evaluateJavaScript("document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2")
+            let fits = try await web.evaluateJavaScript("""
+            document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2 &&
+            document.querySelectorAll('.progress input[type=number]').length === 2 &&
+            document.body.innerText.includes('Last reported: 25%') && document.body.innerText.includes('Full rollout confirmed')
+            """)
             try #require(fits as? Bool == true)
         } else if let blocked = state.pullRequests.first(where: { state.annotation(for: $0).priority == .blocked }) {
             let opacity = try await web.evaluateJavaScript("""
@@ -889,7 +928,7 @@ struct MacInterfaceTests {
 }
 
 @MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false) async throws {
-    let expected = rollout ? 4 : state.pullRequests.count
+    let expected = rollout ? 6 : state.pullRequests.count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
             let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 565 : height)

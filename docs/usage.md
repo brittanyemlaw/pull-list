@@ -110,6 +110,10 @@ Turn on **Batch issues for rollout** to show **Board** and **Rollout** on the Ma
 
 Build reports the flags each PR needs, including existing flags. Autofix and Fixhelp update that PR's list as the code changes. Pull List combines the lists by issue, even across repositories and after merge. **Shared** means another issue in the batch needs the same flag. **No flags needed** means the PRs reported empty lists. Older work stays unknown until a Build or fix round reports flags. There's no backfill or live flag check.
 
+Enter a percentage from 0 to 100 next to a flag and choose **Save**. Shared flags have one entry for the batch. Flags can move at different speeds. If you roll back, save the lower value. **Not reported** is different from 0%.
+
+Choose **Confirm full rollout** when you're done. You can confirm even if the last reported percentages are missing or below 100%. Saving 100% doesn't confirm anything. Confirmation records the time on the Mac, not a health check. Changing the batch membership, linked PRs, flag reports or percentages clears it.
+
 The batch is local to your GitHub account. It ignores board filters and search limits. Pull List checks missing issues separately and keeps the last known details with a warning if it can't verify them. Closing an issue on GitHub or choosing **Remove from Batch** takes it off the list without deleting its flag history. Turning off the workflow hides the tab without clearing the batch. Nothing here changes flags or closes issues.
 
 ### What Auto can do

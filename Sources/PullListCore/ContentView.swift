@@ -159,6 +159,17 @@ struct ContentView: View {
             HStack {
                 Text("Rollout batch").font(.headline)
                 Spacer()
+                if let row = rows.first, let progress = row.progress {
+                    if let date = progress.confirmedAt {
+                        Text("Full rollout confirmed \(date.formatted())")
+                    } else {
+                        Button("Confirm full rollout") {
+                            if !state.updateRollout(.confirm, account: row.account, batch: progress.id, revision: progress.revision) {
+                                state.errorMessage = "Batch changed. Check the rollout and try again."
+                            }
+                        }
+                    }
+                }
                 RefreshButton(state: state)
             }
             .padding(12)
@@ -170,34 +181,82 @@ struct ContentView: View {
                 ContentUnavailableView("No issues batched", systemImage: "shippingbox",
                                        description: Text("Choose Batch for Rollout on an issue on the board."))
             } else {
-                List(rows) { row in
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(Redactor.text(row.id, state.redacted)).font(.caption).foregroundStyle(.secondary)
-                            if let url = row.url {
-                                Link(destination: url) {
-                                    Text(verbatim: Redactor.title(row.title.isEmpty ? "Open issue" : row.title, state.redacted))
-                                        .font(.headline)
-                                }
-                            }
-                            ForEach(row.flags.names, id: \.self) { name in
-                                HStack {
-                                    Text(verbatim: Redactor.text(name, state.redacted)).font(.body.monospaced())
-                                    if row.shared.contains(name) {
-                                        Text("Shared").font(.caption.bold()).foregroundStyle(.purple)
-                                    }
-                                }
-                            }
-                            if let status = row.flagStatus { Text(status).foregroundStyle(.secondary) }
-                            if !row.verified { Label("Couldn't verify issue", systemImage: "exclamationmark.triangle") }
+                List {
+                    if let row = rows.first, let progress = row.progress {
+                        ForEach(progress.targets.flags.sorted(), id: \.self) { flag in
+                            RolloutEditor(state: state, account: row.account, progress: progress, flag: flag)
+                                .id(progress.revision.uuidString + flag)
                         }
-                        Spacer()
-                        Button("Remove from Batch") { state.unbatch(row.id, account: row.account) }
-                            .accessibilityLabel("Remove \(Redactor.text(row.id, state.redacted)) from batch")
                     }
-                    .padding(.vertical, 6)
+                    ForEach(rows) { row in
+                        rolloutIssue(row)
+                    }
                 }
             }
+        }
+    }
+
+    private func rolloutIssue(_ row: RolloutRow) -> some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(Redactor.text(row.id, state.redacted)).font(.caption).foregroundStyle(.secondary)
+                if let url = row.url {
+                    Link(destination: url) {
+                        Text(verbatim: Redactor.title(row.title.isEmpty ? "Open issue" : row.title, state.redacted))
+                            .font(.headline)
+                    }
+                }
+                ForEach(row.flags.names, id: \.self) { name in
+                    HStack {
+                        Text(verbatim: Redactor.text(name, state.redacted)).font(.body.monospaced())
+                        if row.shared.contains(name) {
+                            Text("Shared").font(.caption.bold()).foregroundStyle(.purple)
+                        }
+                    }
+                }
+                if let status = row.flagStatus { Text(status).foregroundStyle(.secondary) }
+                if !row.verified { Label("Couldn't verify issue", systemImage: "exclamationmark.triangle") }
+            }
+            Spacer()
+            Button("Remove from Batch") { state.unbatch(row.id, account: row.account) }
+                .accessibilityLabel("Remove \(Redactor.text(row.id, state.redacted)) from batch")
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+private struct RolloutEditor: View {
+    let state: AppState
+    let account: String
+    let progress: RolloutProgress
+    let flag: String
+    @State private var input = ""
+
+    var body: some View {
+        let name = Redactor.text(flag, state.redacted)
+        HStack {
+            Text(verbatim: name).font(.body.monospaced())
+            Spacer()
+            Text(progress.percentages[flag].map { "Last reported: \($0)%" } ?? "Not reported")
+                .foregroundStyle(.secondary)
+            TextField("0–100", text: $input)
+                .frame(width: 70)
+                .accessibilityLabel("Percentage for \(name)")
+                .onSubmit { save() }
+            Text("%")
+            Button("Save") { save() }
+                .accessibilityLabel("Save percentage for \(name)")
+                .disabled(RolloutProgress.percentage(input) == nil)
+        }
+    }
+
+    private func save() {
+        guard RolloutProgress.percentage(input) != nil else { return }
+        if state.updateRollout(.record(flag: flag, percentage: input), account: account,
+                               batch: progress.id, revision: progress.revision) {
+            input = ""
+        } else {
+            state.errorMessage = "Batch changed. Check the rollout and try again."
         }
     }
 }
