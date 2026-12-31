@@ -140,9 +140,36 @@ extension AppState {
                              value: fields["pullURL"] ?? fields["pullFlags"]) else { return "/?rollout=1&stale=1" }
             return "/?rollout=1"
         }
-        if command == RowMenuItem.Command.unbatchForRollout.rawValue, let account = fields["batchAccount"] {
-            guard !Self.carriesText(fields), unbatch(key, account: account) else { return "/?rollout=1&stale=1" }
-            return "/?rollout=1"
+        if ["batchForRollout", "unbatchForRollout", "createBatch", "renameBatch", "closeBatch", "moveBatch"].contains(command) {
+            let board = command == "batchForRollout" || (command == "unbatchForRollout" && fields["batch"] == nil)
+            let stale = board ? "/?stale=1" : "/?rollout=1&stale=1"
+            guard signedIn, workflow.rolloutBatching, rolloutAccount != nil, !Self.carriesText(fields),
+                  fields["revision"] == batchRevision.uuidString else { return stale }
+            let batch = fields["batch"].flatMap(UUID.init(uuidString:))
+            let name = fields["name"] ?? ""
+            switch command {
+            case "batchForRollout":
+                guard let issue = pullRequests.first(where: { $0.key == key && $0.isIssue }), !isBatched(issue) else { return stale }
+                if let batch {
+                    guard assign(key, to: batch, issue: issue) else { return stale }
+                } else {
+                    guard fields["batch"] == nil, createBatch(name, adding: issue) != nil else { return stale }
+                }
+            case "createBatch":
+                guard createBatch(name) != nil else { return stale }
+            case "renameBatch":
+                guard let batch, renameBatch(batch, to: name) else { return stale }
+            case "closeBatch":
+                guard let batch, closeBatch(batch) else { return stale }
+            case "moveBatch":
+                guard let batch, membership(key)?.batch == batch,
+                      let target = fields["target"].flatMap(UUID.init(uuidString:)), assign(key, to: target) else { return stale }
+            default:
+                guard let current = membership(key),
+                      board ? pullRequests.contains(where: { $0.isIssue && $0.key == key }) : current.batch == batch,
+                      assign(key, to: nil) else { return stale }
+            }
+            return board ? "/#\(WebPages.anchor(key))" : "/?rollout=1"
         }
         let done = "/#\(WebPages.anchor(key))"
         let text = fields["text"]
