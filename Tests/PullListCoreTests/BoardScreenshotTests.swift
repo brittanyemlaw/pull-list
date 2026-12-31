@@ -8,11 +8,12 @@ import WebKit
 func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: ReviewState,
           issue: Bool = false, parent: String? = nil, draft: Bool = false,
           repo: String = "sample/atlas", head: String? = nil, queued: Bool = false,
-          updatedAt: Date = Date(timeIntervalSince1970: 1_700_000_000)) -> WorkItem {
+          updatedAt: Date = Date(timeIntervalSince1970: 1_700_000_000), lastFeedbackAt: Date? = nil,
+          mergeable: String = "MERGEABLE") -> WorkItem {
     WorkItem(id: "\(number)", kind: issue ? .issue : .pullRequest, number: number, title: title,
              repo: repo, url: "https://example.org/\(number)", isDraft: draft,
              updatedAt: updatedAt, checks: checks, review: review,
-             copilot: .absent, lastFeedbackAt: nil, mergeable: issue ? nil : "MERGEABLE", lanes: [:],
+             copilot: .absent, lastFeedbackAt: lastFeedbackAt, mergeable: issue ? nil : mergeable, lanes: [:],
              queueState: queued ? "QUEUED" : nil, queuePosition: queued ? 2 : nil, headOid: head, checksDeferred: false, headCommittedAt: nil,
              copilotReviewedAt: nil, relations: [issue ? .assigned : .authored], parentID: parent)
 }
@@ -104,7 +105,7 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     }
 
     func check(_ id: String, _ phase: String, expectedClip: CGFloat = 11) async throws {
-        let rows = BoardRow.rows(state.sorted, annotations: state.annotations)
+        let rows = state.boardRows()
         for sample in 0..<6 {
             try await Task.sleep(for: .milliseconds(20))
             window.layoutIfNeeded()
@@ -118,6 +119,27 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
             #expect(rows[row].id == id && abs(clipped - expectedClip) <= 1,
                     "\(phase), sample \(sample): expected \(id) clipped by \(expectedClip), got \(rows[row].id) clipped by \(clipped), row \(list.rect(ofRow: row))")
         }
+    }
+
+    if state.sortMode == .custom {
+        func reviewed(_ start: Int) -> [WorkItem] {
+            items.map { item($0.number, $0.title, .pending, .changesRequested, issue: $0.number < start) }
+        }
+        state.pullRequests = reviewed(105)
+        try await waitForRows(items.count, in: host, window: window)
+        scroll(to: 32)
+        try await check(items[32].id, "before filtering")
+        state.setUnreadOnly(true, in: nil)
+        try #require(state.boardRows().count == items.count - 5)
+        try await check(items[32].id, "unread only")
+        await state.refresh {
+            .init(account: "preview", items: reviewed(106), details: [:], warnings: [])
+        }
+        try #require(state.boardRows().count == items.count - 6)
+        try await check(items[32].id, "refresh while filtered")
+        state.setUnreadOnly(false, in: nil)
+        try await check(items[32].id, "restored full board")
+        state.pullRequests = items
     }
 
     scroll(to: 32)
@@ -699,6 +721,21 @@ struct MacInterfaceTests {
         """)
         let fieldsForTab = WebPages.form(try #require(creation as? String))
         let preview = AppState(previewItems: state.pullRequests)
+        for field in ["unread", "hideRequested"] {
+            let submission = try await web.evaluateJavaScript("""
+            (() => {
+              const button = document.querySelector('button.\(field)[aria-pressed=false]');
+              if (!button || button.getBoundingClientRect().right > innerWidth) return null;
+              return new URLSearchParams(new FormData(button.form)).toString();
+            })()
+            """)
+            let fields = WebPages.form(try #require(submission as? String))
+            #expect(preview.filterFromWeb(fields))
+        }
+        #expect(preview.unreadOnly(in: nil))
+        #expect(preview.hideRequested(in: nil))
+        preview.setUnreadOnly(false, in: nil)
+        preview.setHideRequested(false, in: nil)
         let location = preview.editTabFromWeb(fieldsForTab, target: nil)
         let created = try #require(preview.boardTabs.first)
         #expect(location == "/?tab=\(created.id)")

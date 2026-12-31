@@ -57,7 +57,7 @@ struct ContentView: View {
             if showingRollout, state.workflow.rolloutBatching, state.signedIn {
                 rollout
             } else {
-                BoardHeader(state: state, search: $search, repositoryMenu: repositoryMenu)
+                BoardHeader(state: state, search: $search, selectedTab: selectedTab, repositoryMenu: repositoryMenu)
                 Divider()
                 content
             }
@@ -205,6 +205,7 @@ struct ContentView: View {
 private struct BoardHeader<RepositoryMenu: View>: View {
     @Bindable var state: AppState
     @Binding var search: String
+    let selectedTab: UUID?
     let repositoryMenu: RepositoryMenu
     @State private var showingPlugins = false
     @State private var showingNewIssue = false
@@ -232,14 +233,41 @@ private struct BoardHeader<RepositoryMenu: View>: View {
                 }
                 .pickerStyle(.inline)
             } label: {
-                Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
-                    .labelStyle(.titleAndIcon)
+                if narrowHeader {
+                    Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
+                        .labelStyle(.iconOnly)
+                } else {
+                    Label("Sorted by \(state.sortMode.label)", systemImage: "arrow.up.arrow.down")
+                        .labelStyle(.titleAndIcon)
+                }
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Sort By")
+            .help("Sorted by \(state.sortMode.label)")
 
             repositoryMenu
+
+            Toggle(isOn: Binding(
+                get: { state.unreadOnly(in: selectedTab) },
+                set: { state.setUnreadOnly($0, in: selectedTab) }
+            )) {
+                Label("Unread only", systemImage: state.unreadOnly(in: selectedTab) ? "envelope.badge.fill" : "envelope")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .help("Unread only: show blue-highlighted rows")
+            .disabled(!state.signedIn)
+
+            Toggle(isOn: Binding(
+                get: { state.hideRequested(in: selectedTab) },
+                set: { state.setHideRequested($0, in: selectedTab) }
+            )) {
+                Label("Hide Requested", systemImage: state.hideRequested(in: selectedTab) ? "eye.slash.fill" : "eye")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .help("Hide Requested: hide PRs waiting for team feedback")
+            .disabled(!state.signedIn)
 
             TextField("Search title or number", text: $search, prompt: Text("Title or number"))
                 .textFieldStyle(.roundedBorder)
@@ -473,6 +501,22 @@ extension ContentView {
                                 Label("All repositories hidden", systemImage: "line.3.horizontal.decrease.circle")
                             } actions: {
                                 Button("Show All") { state.showAllRepositories(in: selectedTab) }
+                            }
+                        } else if (state.unreadOnly(in: selectedTab) || state.hideRequested(in: selectedTab)) &&
+                                    (searchTerm.isEmpty || state.boardRows(in: selectedTab).isEmpty) {
+                            ContentUnavailableView {
+                                if state.hideRequested(in: selectedTab) {
+                                    Label("No items match these filters", systemImage: "eye.slash")
+                                } else {
+                                    Label("No unread items in visible repositories", systemImage: "envelope")
+                                }
+                            } actions: {
+                                if state.unreadOnly(in: selectedTab) {
+                                    Button("Turn off Unread only") { state.setUnreadOnly(false, in: selectedTab) }
+                                }
+                                if state.hideRequested(in: selectedTab) {
+                                    Button("Turn off Hide Requested") { state.setHideRequested(false, in: selectedTab) }
+                                }
                             }
                         } else if !searchTerm.isEmpty {
                             ContentUnavailableView.search(text: searchTerm)
@@ -832,7 +876,7 @@ struct WorkItemRow: View {
     private var contentOpacity: Double { scheme == .interactionBased && dimmed ? 0.55 : 1 }
 
     var body: some View {
-        let highlight: Color = state.focus.key == pr.key ? .orange : state.attention(for: pr) == nil ? .clear : .accentColor
+        let highlight: Color = state.focus.key == pr.key ? .orange : state.isUnread(pr) ? .accentColor : .clear
 
         return HStack(alignment: .center, spacing: 12) {
             Rectangle()

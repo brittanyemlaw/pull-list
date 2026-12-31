@@ -83,6 +83,24 @@ struct FocusTests {
         #expect(state.focus.key == nil)
     }
 
+    @Test func unreadOnlyExcludesOrangeWithoutChangingFocusCandidates() throws {
+        let pull = item(1, issue: false)
+        let state = AppState(previewItems: [pull, item(2)])
+        let scope = try #require(RepositoryScope(rawValue: "*"))
+        let request = FocusRequest(state: state, scope: scope)
+        state.setUnreadOnly(true, in: nil)
+        #expect(state.boardRows().map(\.id) == [pull.id])
+        state.focus.key = pull.key
+        #expect(state.attention(for: pull) != nil)
+        #expect(!state.webRow(pull).needsYou)
+        #expect(state.webRow(pull).focused)
+        #expect(state.boardRows().isEmpty)
+        #expect(state.webRows().isEmpty)
+        #expect(FocusRequest(state: state, scope: scope) == request)
+        state.focus.key = nil
+        #expect(state.webRows().map(\.id) == [pull.id])
+    }
+
     @Test func focusFollowsRepositoryVisibility() throws {
         let parent = item(1, repo: "Team/Web")
         let child = item(2, parent: parent.id)
