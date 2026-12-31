@@ -883,15 +883,23 @@ enum WebPages {
       };
       if (onList) { updateGroups(); showTab(); }
 
-      const swap = html => {
+      const swap = (html, focus = document.activeElement) => {
         if (document.querySelector('.merge-confirm[open]')) return;
         const next = new DOMParser().parseFromString(html, 'text/html');
+        const job = focus.closest('.jobs li[id]');
+        const direction = focus.matches('button:first-of-type') ? 'first' : 'last';
         const y = scrollY;
         document.body.replaceChildren(...next.body.childNodes);
         updateGroups();
         showTab();
         if (currentTab()) history.replaceState(null, '', currentTab().href);
         scrollTo(0, y);
+        if (job) {
+          const row = document.getElementById(job.id);
+          const arrow = focus.matches('button') && (row?.querySelector(`button:${direction}-of-type:enabled`) ||
+            row?.querySelector('button:enabled'));
+          (arrow || row?.querySelector('a') || currentTab())?.focus();
+        }
       };
 
       const fill = (layer, href, html, polling = false) => {
@@ -1028,7 +1036,8 @@ enum WebPages {
         document.addEventListener('pointercancel', stopMove);
         document.addEventListener('keydown', e => { if (e.key === 'Escape') stopMove(); });
         const busy = () => moving || document.hidden || opening || start !== null ||
-          document.activeElement !== document.body || document.querySelector('dialog[open], .tabs details[open], .repos[open]');
+          (document.activeElement !== document.body && !document.activeElement.closest('.jobs li[id]')) ||
+          document.querySelector('dialog[open], .tabs details[open], .repos[open]');
         setInterval(async () => {
           if (busy()) return;
           const board = document.querySelector('main');
@@ -1120,13 +1129,7 @@ enum WebPages {
           const layer = form.closest('.layer');
           if (layer && url.pathname !== '/' && fill(layer, url.pathname + url.search, html)) return;
           if (!onList) return location.replace(response.url);
-          swap(html);
-          if (restoreFocus && url.searchParams.has('queue')) {
-            const row = document.querySelector(`.jobs [data-position="${Number(data.get('to'))}"]`);
-            const direction = Number(data.get('to')) < Number(data.get('from')) ? 'first' : 'last';
-            const control = row?.querySelector(`button:${direction}-of-type:enabled`) || row?.querySelector('button:enabled');
-            control?.focus();
-          }
+          swap(html, restoreFocus ? button : document.activeElement);
         } catch (error) {
           form.submit();
         }
@@ -1210,9 +1213,10 @@ enum WebPages {
                 let label = escape(row.title)
                 let link = row.pr.map { "<a href=\"/item?key=\(query($0.key))&amp;pane=test\">\(label)</a>" } ?? label
                 let content = "<div class=\"job\">\(link)<div class=\"meta\">\(AppState.shortAge(row.since)) · \(escape(row.detail))</div></div>"
-                guard movable else { return "<li>\(content)</li>" }
+                let identity = movable || row.pr != nil ? " id=\"test-\(escape(row.id))\"" : ""
+                guard movable else { return "<li\(identity)>\(content)</li>" }
                 return """
-                <li data-position="\(index)"><span class="grip" aria-hidden="true">☰</span>\(content)
+                <li\(identity) data-position="\(index)"><span class="grip" aria-hidden="true">☰</span>\(content)
                 <form class="act" action="/queue" method="post">
                 <input type="hidden" name="revision" value="\(escape(queue.revision))">
                 <input type="hidden" name="from" value="\(index)">

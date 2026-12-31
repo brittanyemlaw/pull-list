@@ -366,6 +366,16 @@ struct MacInterfaceTests {
         try #require(queue.moveTestFromWeb(fields))
         #expect(queue.workQueue.waiting.map(\.id) == queue.pullRequests.reversed().map(\.key))
         #expect(!queue.moveTestFromWeb(fields))
+        let focused = try await web.callAsyncJavaScript("""
+        const button = document.querySelector('.jobs button:enabled');
+        const job = button.closest('li').id;
+        button.focus();
+        window.fetch = async () => ({ok: true, url: location.href, text: async () => reordered});
+        await timers[\(AppState.boardRefreshSeconds * 1000)]();
+        const moved = document.querySelector('[data-position="1"]');
+        return moved.id === job && document.activeElement === moved.querySelector('button:enabled');
+        """, arguments: ["reordered": WebPages.list([], repositories: [], queue: queue.workQueue)], in: nil, contentWorld: .page)
+        #expect(focused as? Bool == true)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
