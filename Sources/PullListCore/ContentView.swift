@@ -153,10 +153,8 @@ struct ContentView: View {
         }
     }
 
-    var rolloutSnapshot: [RolloutRow]?
-
     private var rollout: some View {
-        let batches = RolloutGroup.group(rolloutSnapshot ?? state.rolloutRows ?? [])
+        let batches = RolloutGroup.group(state.rolloutRows ?? [])
         return VStack(spacing: 0) {
             HStack {
                 Text("Rollout batches").font(.headline)

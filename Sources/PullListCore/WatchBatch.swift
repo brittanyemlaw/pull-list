@@ -33,7 +33,7 @@ struct WatchBatch: Codable, Equatable, Sendable {
     let id: String
     let issues: [String]
     let pulls: [WatchPull]
-    let percentages: [String: Int]
+    let percentages: [String: Decimal]
     let confirmedAt: Date?
 
     func verified() async throws -> WatchBatch {

@@ -272,6 +272,7 @@ enum CLIRunner {
         let exitCode: Int32
         let message: String
         let error: String
+        var successfulTools: Set<String> = []
     }
 
     static func outcome(_ base: String) -> Outcome? {
@@ -279,19 +280,30 @@ enum CLIRunner {
             .flatMap({ Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) })
         else { return nil }
         var message = ""
+        var tools: [String: String] = [:]
+        var successful: Set<String> = []
         if let log = try? String(contentsOfFile: base + ".jsonl", encoding: .utf8) {
             for line in log.split(separator: "\n") {
                 guard let data = line.data(using: .utf8),
                       let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                      event["type"] as? String == "assistant.message",
-                      let content = (event["data"] as? [String: Any])?["content"] as? String,
+                      let payload = event["data"] as? [String: Any] else { continue }
+                if let id = payload["toolCallId"] as? String {
+                    if event["type"] as? String == "tool.execution_start" {
+                        tools[id] = payload["toolName"] as? String
+                    } else if event["type"] as? String == "tool.execution_complete",
+                              payload["success"] as? Bool == true, let name = tools[id] {
+                        successful.insert(name)
+                    }
+                }
+                guard event["type"] as? String == "assistant.message",
+                      let content = payload["content"] as? String,
                       !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 else { continue }
                 message = content
             }
         }
         let error = (try? String(contentsOfFile: base + ".log", encoding: .utf8)) ?? ""
-        return Outcome(exitCode: code, message: message, error: String(error.suffix(400)))
+        return Outcome(exitCode: code, message: message, error: String(error.suffix(400)), successfulTools: successful)
     }
 
     static func latestStep(_ base: String) -> String? {

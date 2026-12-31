@@ -43,6 +43,9 @@ import Testing
         "detail":"stable","evidence":["https://example.org/run"],"gaps":[],"verifiedSignals":["deployment","metrics","logs"]}]}
         """
         #expect(try request.report(valid).findings.first?.status == .healthy)
+        #expect(throws: CLIRunner.Failure.self) {
+            try request.report(CLIRunner.Outcome(exitCode: 0, message: valid, error: ""))
+        }
         for (from, to) in [("team/api#1", "team/api#2"), ("gate", "other"), ("https:", "javascript:"),
                            ("\"logs\"", "\"unknown\""), ("\"https://example.org/run\"", ""),
                            ("\"gaps\":[]", "\"gaps\":[\"denied\"]")] {

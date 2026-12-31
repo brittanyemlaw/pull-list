@@ -69,7 +69,7 @@ final class WatchSchedule {
     private var macBusy = false
     private var shuttingDown = false
     private let defaults: UserDefaults?
-    private static let storageKey = "rolloutWatchWindows"
+    static let storageKey = "rolloutWatchWindows"
 
     init(defaults: UserDefaults?) {
         self.defaults = defaults
