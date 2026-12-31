@@ -452,6 +452,39 @@ struct RolloutTests {
         #expect(state.annotations["team/app#9"]?.rollouts["preview"]?.flags == [])
     }
 
+    @Test func mergeRequiresMatchingPullAndPositiveEvidence() throws {
+        func decode(_ merged: Bool, date: String = "null", key: String = "team/API#2") throws -> VerifiedMerge? {
+            let data = Data("""
+            {"html_url":"https://github.com/Team/api/pull/2","number":2,"merged":\(merged),"merged_at":\(date)}
+            """.utf8)
+            return try GitHubClient.rolloutPullResponse(data, key: key)
+        }
+        let date = #""2026-12-24T10:00:00Z""#
+        #expect(try decode(true, date: date)?.url == "https://github.com/Team/api/pull/2")
+        #expect(try decode(false) == nil)
+        #expect(throws: GitHubError.self) { try decode(true) }
+        #expect(throws: GitHubError.self) { try decode(true, date: date, key: "team/app#2") }
+        #expect(throws: GitHubError.self) { try decode(true, date: date, key: "team/api#3") }
+    }
+
+    @Test func evidenceIsPerIssueAndNeverDowngrades() throws {
+        var notes = ["Team/API#2": Annotation()]
+        notes["Team/API#2"]?.rollouts["preview"] = RolloutNote(issue: issue)
+        var other = item(3)
+        other.issuePulls = [IssuePull(key: "team/api#2", source: .mention)]
+        notes.linkPulls([other], account: "preview")
+        let old = try #require(notes["Team/API#2"]?.rollouts["preview"])
+        #expect(old.links[issue] == .unknown)
+        #expect(old.links[other.key] == .mention)
+        var first = item(1)
+        first.issuePulls = [IssuePull(key: "team/api#2", source: .connected)]
+        notes.linkPulls([first], account: "preview")
+        notes.record(AgentPrompt.buildPulls(report), issue: other.key, account: "preview")
+        notes.linkPulls([other], account: "preview")
+        #expect(notes["Team/API#2"]?.rollouts["preview"]?.links == [issue: .connected, other.key: .build])
+        #expect(notes["team/api#2"] == nil)
+    }
+
     @Test func onlyMatchingIssuesCanConfirmClosure() throws {
         let data = Data(#"{"html_url":"https://github.com/team/app/issues/1","state":"closed"}"#.utf8)
         #expect(try GitHubClient.batchIssueResponse(data, key: issue) == .closed)

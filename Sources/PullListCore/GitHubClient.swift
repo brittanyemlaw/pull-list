@@ -68,8 +68,8 @@ enum GitHubClient {
       timelineItems(last: 40, itemTypes: [CONNECTED_EVENT, CROSS_REFERENCED_EVENT]) {
         nodes {
           __typename
-          ... on ConnectedEvent { subject { __typename ... on PullRequest { id state } } }
-          ... on CrossReferencedEvent { source { __typename ... on PullRequest { id state } } }
+          ... on ConnectedEvent { subject { __typename ... on PullRequest { id state url } } }
+          ... on CrossReferencedEvent { source { __typename ... on PullRequest { id state url } } }
         }
       }
     }
@@ -404,6 +404,10 @@ enum GitHubClient {
                 item.baseRef = node.repository?.defaultBranchRef?.name
                 item.parentID = node.ancestorIDs.first(where: issueIDs.contains)
                 item.hasMergedPullRequest = node.timelineItems?.nodes.contains { $0.pullRequest?.state == "MERGED" }
+                item.issuePulls = node.timelineItems?.nodes.compactMap { entry in
+                    guard let url = entry.pullRequest?.url, let pull = BuildPull(["url": url]) else { return nil }
+                    return IssuePull(key: pull.key, source: entry.subject == nil ? .mention : .connected)
+                }
                 item.hasOpenPullRequest = node.timelineItems?.nodes.contains { $0.pullRequest?.state == "OPEN" }
                 return item
             }
@@ -1162,6 +1166,7 @@ enum GitHubClient {
                     struct Target: Decodable {
                         let id: String?
                         let state: String?
+                        let url: String?
                     }
                     let subject: Target?
                     let source: Target?
