@@ -7,6 +7,7 @@ struct ContentView: View {
     @State private var listWidth: CGFloat = .infinity
     @State private var search = ""
     @State private var showingRollout: Bool
+    @State private var closurePreview: ClosurePreview?
     @State private var selectedTab: UUID?
     @State private var editingTab = false
     @State private var renaming = false
@@ -181,6 +182,16 @@ struct ContentView: View {
                                     if let url = row.draft?.url, let key = row.draft?.key {
                                         Link(Redactor.text(key, state.redacted), destination: url)
                                     }
+                                    ForEach(cleanup.closures) { offer in
+                                        Section(Redactor.text(offer.batch.name, state.redacted)) {
+                                            if offer.waived { Text("Cleanup waived for this batch") }
+                                            ForEach(offer.details, id: \.self) { detail in
+                                                Text(verbatim: Redactor.text(detail, state.redacted))
+                                            }
+                                            Button(offer.action) { closurePreview = offer }
+                                                .disabled(offer.busy || state.redacted)
+                                        }
+                                    }
                                 }
                             }
                             if let notice = cleanup.notice { Text(verbatim: Redactor.text(notice, state.redacted)) }
@@ -194,6 +205,28 @@ struct ContentView: View {
                     }
                 }
             }
+        }
+        .sheet(item: $closurePreview) { offer in
+            VStack(alignment: .leading, spacing: 12) {
+                Text(verbatim: Redactor.text(offer.prompt, state.redacted)).font(.headline)
+                ScrollView {
+                    VStack(alignment: .leading) {
+                        ForEach(offer.details, id: \.self) { detail in
+                            Text(verbatim: Redactor.text(detail, state.redacted))
+                        }
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { closurePreview = nil }.keyboardShortcut(.cancelAction)
+                    Button(offer.action, role: .destructive) {
+                        closurePreview = nil
+                        if state.confirmClosure(offer.token, waive: offer.needsWaiver) == nil {
+                            state.errorMessage = "Rollout changed. Review the preview again."
+                        }
+                    }.disabled(state.redacted)
+                }
+            }.padding().frame(width: 440, height: 300)
         }
     }
 

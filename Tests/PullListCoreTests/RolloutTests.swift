@@ -561,6 +561,124 @@ struct RolloutTests {
         #expect(cleanup.preview("me")?.token == nil)
     }
 
+    @Test func cleanupRequiresVerifiedMergesAcrossRepositories() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var batches = cleanupBatches()
+        for index in batches.indices {
+            batches[index].rolloutRevision = UUID()
+            batches[index].issues = [RolloutIssue(key: "team/app#\(index + 1)", title: "Maps")]
+        }
+        let cleanup = RolloutCleanup(file: file)
+        cleanup.batches = { _ in batches }
+        let initial = try #require(cleanup.preview("me"))
+        #expect(initial.closures.first?.outstanding.count == 4)
+        let token = try #require(initial.token)
+        await cleanup.start(account: "me", token: token, enabled: { true }, lookup: { _ in 9 },
+                            launch: { draft, _ in draft.repo }, wait: { _ in })?.value
+        var lookups: [String] = []
+        await cleanup.verifyMerges(account: "me") { key in
+            lookups.append(key)
+            return key == "team/app#9" ? .merged : .closedUnmerged
+        }?.value
+        #expect(lookups.sorted() == ["team/api#9", "team/app#9"])
+        let retry = RolloutCleanup(file: file)
+        retry.batches = { _ in batches }
+        let partial = try #require(retry.preview("me"))
+        #expect(partial.closures.map(\.outstanding.count) == [1, 1])
+        #expect(partial.closures.first?.outstanding.first?.contains("closed without merging") == true)
+        await retry.verifyMerges(account: "me") { key in
+            #expect(key == "team/api#9")
+            throw URLError(.timedOut)
+        }?.value
+        #expect(retry.preview("me")?.closures.first?.outstanding.first?.contains("couldn't verify") == true)
+        await retry.verifyMerges(account: "me") { _ in .merged }?.value
+        #expect(retry.preview("me")?.closures.map(\.needsWaiver) == [false, false])
+        #expect(retry.verifyMerges(account: "me") == nil)
+    }
+
+    @Test func cleanupRejectsInconsistentMergeEvidence() throws {
+        let data = Data(#"{"html_url":"https://github.com/team/app/pull/9","number":9,"state":"open","merged":false,"merged_at":null}"#.utf8)
+        #expect(try GitHubClient.cleanupStatusResponse(data, key: "team/app#9") == .open)
+        #expect(throws: GitHubError.self) { try GitHubClient.cleanupStatusResponse(data, key: "team/api#9") }
+        let invalid = Data(#"{"html_url":"https://github.com/team/app/pull/9","number":9,"state":"closed","merged":true,"merged_at":null}"#.utf8)
+        #expect(throws: GitHubError.self) { try GitHubClient.cleanupStatusResponse(invalid, key: "team/app#9") }
+    }
+
+    @Test func pairedWaiverIsBatchScopedAndCannotOverrideHealth() throws {
+        let state = AppState(previewItems: [])
+        state.workflow.rolloutBatching = true
+        var batches = cleanupBatches(blocker: "Failed check")
+        for index in batches.indices {
+            batches[index].issues = [RolloutIssue(key: "team/app#\(index + 1)", title: "<Off board>")]
+            batches[index].rolloutRevision = UUID()
+        }
+        state.cleanup.batches = { _ in batches }
+        let preview = try #require(state.cleanupPreview)
+        #expect(preview.closures.map(\.id) == ["one"])
+        let offer = try #require(preview.closures.first)
+        #expect(offer.outstanding.contains { $0.contains("Failed check") })
+        #expect(state.cleanupFromWeb(["preview": offer.token, "confirm": "close"]).contains("stale"))
+        state.rolloutAccount = "other"
+        #expect(state.cleanupFromWeb(["preview": offer.token, "confirm": "waive"]).contains("stale"))
+        state.rolloutAccount = "preview"
+        #expect(state.cleanupFromWeb(["preview": offer.token, "confirm": "waive"]) == "/?rollout=1")
+        #expect(state.cleanupFromWeb(["preview": offer.token, "confirm": "waive"]).contains("stale"))
+        let waived = try #require(state.cleanupPreview)
+        #expect(waived.pending == preview.pending)
+        #expect(waived.closures.first?.waived == true)
+        let html = WebPages.list([], repositories: [], rollout: [], cleanup: waived, showingRollout: true)
+        #expect(html.contains("team/app#1 &lt;Off board&gt;"))
+        #expect(html.contains("Close issues"))
+        let stale = try #require(waived.closures.first?.token)
+        batches[1] = CleanupBatch(id: "two", name: "Routes", blocker: nil, verifiedPulls: batches[1].verifiedPulls,
+                                  issues: batches[1].issues, rolloutRevision: UUID())
+        #expect(state.cleanupPreview?.closures.map(\.waived) == [true, false])
+        batches[0].rolloutRevision = UUID()
+        #expect(state.cleanupPreview?.closures.first?.needsWaiver == true)
+        #expect(state.cleanupFromWeb(["preview": stale, "confirm": "close"]).contains("stale"))
+        batches[0].issues = []
+        #expect(state.cleanupPreview?.closures.map(\.id) == ["two"])
+    }
+
+    @Test func retryOnlyUnresolvedIssuesAfterRestart() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file.appendingPathExtension("issues")) }
+        let targets = [RolloutIssue(key: issue, title: "Maps"), RolloutIssue(key: "team/api#4", title: "Routes")]
+        let batch = CleanupBatch(id: "maps", name: "Maps", blocker: nil, verifiedPulls: ["team/app#2": []],
+                                 issues: targets, rolloutRevision: UUID())
+        let cleanup = RolloutCleanup(file: file)
+        cleanup.batches = { _ in [batch] }
+        var writes: [String] = []
+        var fail = true
+        let client: RolloutClosure.Writer = (lookup: { key in .open(key == issue ? "Maps" : "Routes") },
+                                            close: { key in
+            writes.append(key)
+            if fail && key == issue { throw GitHubError(message: "Denied") }
+        })
+        @MainActor func submit(_ store: RolloutCleanup, token: String, waive: Bool) -> Task<Void, Never>? {
+            store.closure.submit(account: "me", token: token, waive: waive, current: { store.preview("me") },
+                                 writer: { _ in client })
+        }
+        let initial = try #require(cleanup.preview("me")?.closures.first)
+        #expect(initial.needsWaiver)
+        await submit(cleanup, token: initial.token, waive: true)?.value
+        let token = try #require(cleanup.preview("me")?.closures.first?.token)
+        let task = try #require(submit(cleanup, token: token, waive: false))
+        #expect(submit(cleanup, token: token, waive: false) == nil)
+        await task.value
+        let restart = RolloutCleanup(file: file)
+        restart.batches = { _ in [batch] }
+        let retry = try #require(restart.preview("me")?.closures.first)
+        #expect(retry.issues == [targets[0]])
+        #expect(retry.failures[issue] == "Denied")
+        #expect(submit(restart, token: token, waive: false) == nil)
+        fail = false
+        await submit(restart, token: retry.token, waive: false)?.value
+        #expect(writes == ["team/api#4", issue, issue])
+        #expect(restart.preview("me")?.closures.isEmpty == true)
+    }
+
     @Test func issueClosureReconcilesLostRepliesAndSkipsClosedIssues() async throws {
         let target = RolloutIssue(key: issue, title: "Offline maps")
         var writes = 0

@@ -455,12 +455,20 @@ struct MacInterfaceTests {
         item(45, "Add a keyboard shortcut to recenter the map", .none, .none, issue: true),
     ])
     batch.workflow.rolloutBatching = true
+    let revision = UUID()
     batch.cleanup.batches = { _ in
         [CleanupBatch(id: "a", name: "Maps", blocker: nil,
-                      verifiedPulls: ["sample/atlas#140": ["offline_maps", "saved_routes"]]),
+                      verifiedPulls: ["sample/atlas#140": ["offline_maps", "saved_routes"]],
+                      issues: [RolloutIssue(key: "sample/atlas#40", title: "Make offline maps available on the trail")],
+                      rolloutRevision: revision),
          CleanupBatch(id: "b", name: "Routes", blocker: "Waiting for health check",
-                      verifiedPulls: ["sample/atlas#143": ["saved_routes"]])]
+                      verifiedPulls: ["sample/atlas#143": ["saved_routes"]]),
+         CleanupBatch(id: "c", name: "Distances", blocker: nil, verifiedPulls: ["sample/atlas#144": []],
+                      issues: [RolloutIssue(key: "sample/atlas#44", title: "Use metric distances in route summaries")],
+                      rolloutRevision: revision)]
     }
+    let distances = try #require(batch.cleanupPreview?.closures.first { $0.id == "c" })
+    try #require(batch.cleanupFromWeb(["preview": distances.token, "confirm": "waive"]) == "/?rollout=1")
     for issue in batch.pullRequests { batch.perform(.batchForRollout, on: issue) }
     for (number, flags) in [(40, ["offline_maps", "saved_routes"]), (43, ["saved_routes"]), (44, [])] {
         let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/\(number + 100)", "featureFlags": flags]))
@@ -806,6 +814,10 @@ struct MacInterfaceTests {
             """)
             let fields = WebPages.form(try #require(cleanup as? String))
             #expect(fields["preview"] == state.cleanupPreview?.token)
+            let actions = try await web.evaluateJavaScript("""
+            Array.from(document.querySelectorAll('button.closure'), b => b.textContent)
+            """)
+            #expect(actions as? [String] == ["Waive cleanup", "Close issues"])
         } else if let blocked = state.pullRequests.first(where: { state.annotation(for: $0).priority == .blocked }) {
             let opacity = try await web.evaluateJavaScript("""
             (() => {
@@ -900,11 +912,13 @@ struct MacInterfaceTests {
 }
 
 @MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false) async throws {
-    // Four issues, the cleanup heading, two flags and the action.
-    let expected = rollout ? 8 : state.pullRequests.count
+    let closureRows = state.cleanupPreview?.closures.reduce(0) {
+        $0 + 2 + $1.details.count + ($1.waived ? 1 : 0)
+    } ?? 0
+    let expected = rollout ? 8 + closureRows : state.pullRequests.count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
-            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 805 : height)
+            let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 1120 : height)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = try #require(NSAppearance(named: appearance))
             let host = NSHostingView(rootView: ContentView(state: state, showingRollout: rollout).background(Color(nsColor: .windowBackgroundColor)))
