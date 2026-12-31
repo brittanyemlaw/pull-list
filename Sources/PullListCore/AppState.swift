@@ -16,9 +16,21 @@ public final class AppState {
         didSet { rememberRepositories() }
     }
     var annotations: [String: Annotation] = [:]
-    var rolloutAccount: String?
+    var rolloutAccount: String? {
+        didSet {
+            if oldValue != rolloutAccount {
+                cancelBatchCheck()
+                verifiedBatch.removeAll()
+                batchRevision = UUID()
+                batchEditor = nil
+            }
+        }
+    }
+    var batches: [String: [RolloutBatch]] = [:]
+    var batchRevision = UUID()
+    var batchEditor: BatchEditor?
     private(set) var verifiedBatch: Set<String> = []
-    private var batchCheck: (account: String, keys: Set<String>, task: Task<Void, Never>)?
+    private var batchCheck: (account: String, members: [String: UUID], task: Task<Void, Never>)?
     // Keep unverified reports across relaunches, but never carry them into another sign-in.
     private var pendingAccount = "pending:\(UUID())"
     private let rolloutDefaults: UserDefaults?
@@ -58,6 +70,8 @@ public final class AppState {
         didSet {
             if !isPreview { workflow.save(to: .standard) }
             if !workflow.rolloutBatching {
+                batchEditor = nil
+                batchRevision = UUID()
                 cancelBatchCheck()
                 verifiedBatch.removeAll()
             }
@@ -466,15 +480,91 @@ public final class AppState {
         save()
     }
 
-    @discardableResult
-    func unbatch(_ key: String, account: String) -> Bool {
-        guard signedIn, workflow.rolloutBatching, rolloutAccount == account,
-              annotations[key]?.rollouts[account]?.batchTitle != nil else { return false }
-        annotations[key]?.batchedForRollout = false
-        annotations[key]?.rollouts[account]?.batchTitle = nil
-        verifiedBatch.remove(key)
+    private func saveBatches() {
+        batchRevision = UUID()
+        batchEditor = nil
         save()
+    }
+
+    @discardableResult
+    func createBatch(_ name: String, adding issue: WorkItem? = nil) -> UUID? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard signedIn, workflow.rolloutBatching, let account = rolloutAccount, !name.isEmpty else { return nil }
+        var batch = RolloutBatch(name: name)
+        if let issue {
+            guard issue.isIssue, !isBatched(issue) else { return nil }
+            batch.members[issue.key] = .init(title: issue.title)
+            markAssigned(issue)
+        }
+        batches[account, default: []].append(batch)
+        saveBatches()
+        return batch.id
+    }
+
+    private func markAssigned(_ issue: WorkItem) {
+        annotations[issue.key]?.batchedForRollout = false
+        if !isShowingCache, errorMessage == nil { verifiedBatch.insert(issue.key) }
+    }
+
+    @discardableResult
+    func renameBatch(_ id: UUID, to name: String) -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard signedIn, workflow.rolloutBatching, let account = rolloutAccount, !name.isEmpty,
+              let index = batches[account]?.firstIndex(where: { !$0.closed && $0.id == id }) else { return false }
+        batches[account]?[index].name = name
+        saveBatches()
         return true
+    }
+
+    @discardableResult
+    func closeBatch(_ id: UUID) -> Bool {
+        guard signedIn, workflow.rolloutBatching, let account = rolloutAccount,
+              let index = batches[account]?.firstIndex(where: { !$0.closed && $0.id == id }) else { return false }
+        verifiedBatch.subtract(batches[account, default: []][index].members.keys)
+        batches[account]?[index].closed = true
+        saveBatches()
+        return true
+    }
+
+    @discardableResult
+    func assign(_ key: String, to destination: UUID?, issue: WorkItem? = nil) -> Bool {
+        guard signedIn, workflow.rolloutBatching, let account = rolloutAccount else { return false }
+        let target = batches[account]?.firstIndex { !$0.closed && $0.id == destination }
+        guard destination == nil || target != nil else { return false }
+        if let current = membership(key) {
+            guard issue == nil, current.batch != destination,
+                  let source = batches[account]?.firstIndex(where: { $0.id == current.batch }) else { return false }
+            batches[account]?[source].members[current.key] = nil
+            if let target {
+                batches[account]?[target].members[current.key] = .init(title: current.member.title)
+            } else {
+                verifiedBatch.remove(current.key)
+            }
+        } else {
+            guard let target, let issue, issue.isIssue, issue.key == key else { return false }
+            batches[account]?[target].members[key] = .init(title: issue.title)
+            markAssigned(issue)
+        }
+        saveBatches()
+        return true
+    }
+
+    private func migrateBatches(account: String) {
+        var batch = RolloutBatch(name: "Default")
+        var claimed = Set<String>()
+        for key in annotations.keys {
+            let saved = annotations[key]?.rollouts[account]?.batchTitle
+            guard saved != nil || annotations[key]?.batchedForRollout == true else { continue }
+            annotations[key]?.batchedForRollout = false
+            annotations[key]?.rollouts[account]?.batchTitle = nil
+            if membership(key) == nil, claimed.insert(key.lowercased()).inserted {
+                batch.members[key] = .init(title: saved ?? "")
+            }
+        }
+        if !batch.members.isEmpty {
+            batches[account, default: []].append(batch)
+            saveBatches()
+        }
     }
 
     private func cancelBatchCheck() {
@@ -485,21 +575,22 @@ public final class AppState {
     @discardableResult
     func refreshBatch(lookup: @escaping @MainActor (String) async throws -> GitHubClient.BatchIssue = GitHubClient.batchIssue) -> Task<Void, Never>? {
         guard signedIn, let account = rolloutAccount else { return nil }
-        let open = Dictionary(uniqueKeysWithValues: pullRequests.filter(\.isIssue).map { ($0.key, $0.title) })
-        // Older batch markers don't carry an account or an issue title.
-        for key in annotations.keys where annotations[key]?.batchedForRollout == true {
-            annotations[key]?.batchedForRollout = false
-            annotations[key]?.rollouts[account, default: RolloutNote()].batchTitle = open[key] ?? ""
-        }
+        let open = Dictionary(pullRequests.filter(\.isIssue).map { ($0.key.lowercased(), $0.title) },
+                              uniquingKeysWith: { first, _ in first })
+        migrateBatches(account: account)
         guard workflow.rolloutBatching else { return nil }
-        let keys = Set(annotations.keys.filter { annotations[$0]?.rollouts[account]?.batchTitle != nil })
-        let missing = keys.subtracting(open.keys)
-        verifiedBatch.formIntersection(keys)
-        for key in keys.subtracting(missing) {
-            annotations[key]?.rollouts[account]?.batchTitle = open[key]
-            verifiedBatch.insert(key)
+        var missing: [String: UUID] = [:]
+        for batch in activeBatches {
+            for (key, member) in batch.members {
+                if let title = open[key.lowercased()] {
+                    if title != member.title { updateBatchTitle(key, account: account, batch: batch.id, title: title) }
+                    verifiedBatch.insert(key)
+                } else {
+                    missing[key] = member.id
+                }
+            }
         }
-        if let batchCheck, batchCheck.account == account, batchCheck.keys == missing {
+        if let batchCheck, batchCheck.account == account, batchCheck.members == missing {
             return batchCheck.task
         }
         cancelBatchCheck()
@@ -510,9 +601,9 @@ public final class AppState {
             for start in stride(from: 0, to: pending.count, by: maxConcurrent) {
                 guard !Task.isCancelled else { return }
                 await withTaskGroup(of: Void.self) { group in
-                    for key in pending[start..<min(start + maxConcurrent, pending.count)] {
+                    for (key, member) in pending[start..<min(start + maxConcurrent, pending.count)] {
                         group.addTask {
-                            await self.verifyBatchIssue(key, account: account, lookup: lookup)
+                            await self.verifyBatchIssue(key, member: member, account: account, lookup: lookup)
                         }
                     }
                 }
@@ -523,26 +614,34 @@ public final class AppState {
         return task
     }
 
-    private func verifyBatchIssue(_ key: String, account: String,
+    private func updateBatchTitle(_ key: String, account: String, batch: UUID, title: String) {
+        if let index = batches[account]?.firstIndex(where: { $0.id == batch }) {
+            batches[account]?[index].members[key]?.title = title
+        }
+    }
+
+    private func verifyBatchIssue(_ key: String, member: UUID, account: String,
                                   lookup: @MainActor (String) async throws -> GitHubClient.BatchIssue) async {
-        guard !Task.isCancelled else { return }
+        func current() -> Bool {
+            !Task.isCancelled && rolloutAccount == account && membership(key)?.member.id == member &&
+                !pullRequests.contains(where: { $0.isIssue && $0.key.lowercased() == key.lowercased() })
+        }
+        guard current() else { return }
         do {
             let issue = try await lookup(key)
-            guard !Task.isCancelled, rolloutAccount == account,
-                  !pullRequests.contains(where: { $0.isIssue && $0.key.lowercased() == key.lowercased() }),
-                  annotations[key]?.rollouts[account]?.batchTitle != nil else { return }
+            guard current(), let batch = membership(key)?.batch else { return }
             switch issue {
             case .open(let title):
-                annotations[key]?.rollouts[account]?.batchTitle = title
+                updateBatchTitle(key, account: account, batch: batch, title: title)
                 verifiedBatch.insert(key)
                 save()
             case .closed:
-                unbatch(key, account: account)
+                assign(key, to: nil)
             }
         } catch is SignedOut {
-            if !Task.isCancelled, rolloutAccount == account { signOut() }
+            if current() { signOut() }
         } catch {
-            if !Task.isCancelled, rolloutAccount == account { verifiedBatch.remove(key) }
+            if current() { verifiedBatch.remove(key) }
         }
     }
 
@@ -573,10 +672,6 @@ public final class AppState {
                 annotations.claimRollouts(from: pendingAccount, for: account)
                 bindRolloutRuns(from: pendingAccount, to: account)
             }
-            if rolloutAccount != account {
-                cancelBatchCheck()
-                verifiedBatch.removeAll()
-            }
             let items = rolloutAccount == account ? retainingCI(on: fetched.items) : fetched.items
             rolloutAccount = account
             if let warning = fetched.warnings.first {
@@ -585,6 +680,7 @@ public final class AppState {
             pullRequests = items
             seedOrdering(for: pullRequests)
             annotations.linkPulls(pullRequests, account: account)
+            migrateBatches(account: account)
             save()
             for plugin in plugins {
                 await plugin.refreshed(pullRequests, details: fetched.details)
@@ -708,15 +804,16 @@ public final class AppState {
         case .openPR: open(pr)
         case .markReviewRequested: toggleReviewRequested(pr)
         case .batchForRollout, .unbatchForRollout:
-            guard !auto, signedIn, pr.isIssue, workflow.rolloutBatching, let account = rolloutAccount else { return }
+            guard !auto, signedIn, pr.isIssue, workflow.rolloutBatching, rolloutAccount != nil else { return }
             if action == .batchForRollout {
-                update(pr) {
-                    $0.batchedForRollout = false
-                    $0.rollouts[account, default: RolloutNote()].batchTitle = pr.title
+                guard !isBatched(pr) else { return }
+                if activeBatches.count == 1, let batch = activeBatches.first {
+                    assign(pr.key, to: batch.id, issue: pr)
+                } else {
+                    batchEditor = BatchEditor(revision: batchRevision, issue: pr)
                 }
-                if !isShowingCache, errorMessage == nil { verifiedBatch.insert(pr.key) }
             } else {
-                unbatch(pr.key, account: account)
+                assign(pr.key, to: nil)
             }
         case .plan: startAgent(pr, auto: auto)
         case .build: startBuild(pr)
@@ -2365,13 +2462,16 @@ public final class AppState {
             pill: pill(for: pr), needsYou: isUnread(pr), focused: focus.key == pr.key,
             lanes: pr.isIssue ? [] : [ciSummary(for: pr)].compactMap { $0 } + visibleLanes.compactMap { spec in pr.lanes[spec.id].map { spec.text(for: $0.state) } },
             mergeOffer: merging.contains(pr.id) ? nil : pr.mergeOffer,
-            queueLabel: pr.inMergeQueue ? (pr.shipState == .none || pr.shipState == .ready ? "queued" : pr.shipState.label) : nil
+            queueLabel: pr.inMergeQueue ? (pr.shipState == .none || pr.shipState == .ready ? "queued" : pr.shipState.label) : nil,
+            batchOptions: pr.isIssue && workflow.rolloutBatching && rolloutAccount != nil
+                ? WebBatchOptions(revision: batchRevision, choices: activeBatches.map { ($0.id, Redactor.text($0.name, redacted)) },
+                                  redacted: redacted) : nil
         )
     }
 
     func performFromWeb(key: String, action: String) -> Bool {
         guard let pr = pullRequests.first(where: { $0.key == key }),
-              let wanted = pill(for: pr)?.webAction(action)
+              let wanted = pill(for: pr)?.webAction(action), wanted != .batchForRollout, wanted != .unbatchForRollout
         else { return false }
         if agentRuns[pr.key]?.isActive == true, [.autofix, .plan, .fixTest].contains(wanted) { return false }
         perform(wanted, on: pr)
@@ -2456,16 +2556,13 @@ public final class AppState {
     private func load() {
         guard let data = try? Data(contentsOf: storeURL), !data.isEmpty else { return }
 
-        let rawKeys = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?.count ?? 0
-        guard let decoded = try? JSONDecoder().decode([String: Annotation].self, from: data) else {
+        guard let decoded = try? AnnotationStore.decode(data) else {
             quarantine(data, reason: "could not be parsed")
             return
         }
 
-        if rawKeys > 0 && decoded.count < rawKeys {
-            quarantine(data, reason: "only \(decoded.count) of \(rawKeys) rows survived parsing")
-        }
-        annotations = decoded
+        annotations = decoded.annotations
+        batches = decoded.batches
     }
 
     func exportSettings() throws -> Data {
@@ -2512,10 +2609,14 @@ public final class AppState {
     }
 
     private func save() {
+        guard !isPreview else { return }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(annotations) else { return }
-        try? data.write(to: storeURL, options: .atomic)
+        do {
+            try encoder.encode(AnnotationStore(annotations: annotations, batches: batches)).write(to: storeURL, options: .atomic)
+        } catch {
+            errorMessage = "Couldn't save annotations and rollout batches: \(error.localizedDescription)"
+        }
     }
 }
 
