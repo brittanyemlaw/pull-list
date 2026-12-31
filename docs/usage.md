@@ -122,6 +122,10 @@ Use **Rollout** to create, rename or close batches and move or remove issues. An
 
 Batches are local to your GitHub account. Your previous checklist becomes **Default**. Board tabs, filters and search limits don't affect batches. Pull List checks missing issues separately and keeps the last known details with a warning if it can't verify them. A confirmed GitHub closure removes the issue from its active batch. Removing an issue doesn't delete PR reports. Turning off the workflow hides Rollout without clearing it.
 
+**Start Watch** on Mac or paired web checks a batch now and every ten minutes for two hours. **Extend** adds two hours. **Restart** starts a fresh window. Stop only affects that batch. Pull List must be running and the Mac awake. Missed checks aren’t replayed.
+
+Choose the runner, model and instructions under **Agents > Watch** on the Mac. A Codespace may start and incur charges. If the merged PRs don’t share an agent group, Watch uses the Mac. Both runners allow only specific read tools. Watch verifies linked PRs, reports what it checked and links to evidence. A failed check or missing evidence isn’t a production failure. Watch never confirms a rollout or approves cleanup.
+
 ### What Auto can do
 
 **Auto can make changes on GitHub.** Turn it on from the header or Workflow settings to run eligible steps without clicking each one. It can rerun checks, request Copilot reviews if enabled, run configured Codespace tests, and start agents that can push fixes or post replies.

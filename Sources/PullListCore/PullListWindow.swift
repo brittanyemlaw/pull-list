@@ -10,9 +10,14 @@ public final class PullListAppDelegate: NSObject, NSApplicationDelegate {
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let commands = AppState.shared.commands
-        guard commands.hasPendingCancellations else { return .terminateNow }
+        let state = AppState.shared
+        let commands = state.commands
+        let checks = Array(state.watches.tasks.values)
+        guard !checks.isEmpty || commands.hasPendingCancellations else { return .terminateNow }
+        state.watches.cancel(shuttingDown: true)
+        state.saveWatches()
         Task {
+            for check in checks { await check.value }
             await commands.waitForCancellations()
             sender.reply(toApplicationShouldTerminate: true)
         }

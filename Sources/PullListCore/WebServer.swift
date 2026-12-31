@@ -454,6 +454,15 @@ final class WebServer {
             WebServer.log("menu \(command) on \(key): \(next.map { $0.hasPrefix("/?refused") ? "refused" : "done" } ?? "stale")")
             return redirect(next ?? "/?stale=1", from: request)
         }
+        router.post("/watch") { request, _ -> Response in
+            if let refusal = await refuse(request) { return refusal }
+            if let query = request.uri.query, query != tabID(request).map({ "tab=\($0)" }) {
+                return Response(status: .badRequest)
+            }
+            let body = try await request.body.collect(upTo: 4096)
+            let applied = await AppState.shared.watchFromWeb(String(buffer: body))
+            return redirect(applied ? "/?rollout=1" : "/?rollout=1&stale=1", from: request)
+        }
         router.post("/tabs") { request, _ -> Response in
             if let refusal = await refuse(request) { return refusal }
             let body = try await request.body.collect(upTo: 4096)
@@ -516,6 +525,14 @@ final class WebServer {
 }
 
 extension AppState {
+    func watchFromWeb(_ body: String) -> Bool {
+        let fields = WebPages.form(body)
+        guard body.split(separator: "&", omittingEmptySubsequences: false).count == 3,
+              let account = fields["batchAccount"], account == rolloutAccount,
+              let id = fields["batchID"], let action = fields["action"].flatMap(WatchAction.init(rawValue:)) else { return false }
+        return controlWatch(action, account: account, batchID: id)
+    }
+
     func editTabFromWeb(_ fields: [String: String], target: String?) -> String {
         let id = target.flatMap(UUID.init(uuidString:))
         let stale = "/?stale=1"
@@ -553,7 +570,7 @@ enum WebPages {
     static func inTab(_ html: String, _ id: UUID?) -> String {
         guard let id else { return html }
         return html
-            .replacingOccurrences(of: #"action="(/(?:auto|menu|panel|act|repositories|tabs))""#,
+            .replacingOccurrences(of: #"action="(/(?:auto|menu|panel|act|repositories|tabs|watch))""#,
                                   with: "action=\"$1?tab=\(id)\"", options: .regularExpression)
             .replacingOccurrences(of: #"href="(/(?:item|actions))\?"#, with: "href=\"$1?tab=\(id)&amp;", options: .regularExpression)
             .replacingOccurrences(of: "href=\"/\"", with: "href=\"/?tab=\(id)\"")
@@ -643,6 +660,15 @@ enum WebPages {
     .tab-editor input:not([type=checkbox]) { min-width: 0; font-size: 16px; padding: 8px; }
     .tabs a[aria-current] { border-bottom: 3px solid var(--accent); font-weight: 600; }
     .rollout li { display: flex; flex-wrap: wrap; align-items: flex-start; padding: 14px; gap: 12px; }
+    .watch { padding: 14px; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+    .watch.attention { background: rgba(224,130,61,.1); border-left: 3px solid #e0823d; }
+    .watch form.act { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .watch form h3 { flex: 1 1 100px; font-size: 16px; margin: 0; }
+    .watch p { margin: 6px 0 0; font-size: 14px; }
+    .watch article { margin-top: 10px; }
+    .watch .quiet { opacity: .75; }
+    .watch .gap { border-left: 3px solid #e0823d; padding-left: 8px; }
+    .watch .problem { border-left: 3px solid #cf4444; padding-left: 8px; }
     .rollout section { flex: 1 1 230px; min-width: 0; overflow-wrap: anywhere; }
     .rollout h2 { font-size: 16px; margin: 3px 0 8px; }
     .batch-controls form.act, .rollout form.act, .batch-picker form.act { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
@@ -1100,6 +1126,13 @@ enum WebPages {
             url.searchParams.has('rollout') && !url.searchParams.has('stale');
           swap(html, recorded ? data : null);
         } catch (error) {
+          if (form.closest('.watch') && data.has('action')) {
+            const action = document.createElement('input');
+            action.type = 'hidden';
+            action.name = 'action';
+            action.value = data.get('action');
+            form.append(action);
+          }
           form.submit();
         }
       });
@@ -1237,6 +1270,40 @@ enum WebPages {
         """
     }
 
+    private static func watchHeader(_ batch: RolloutSection, redacted: Bool) -> String {
+        guard !batch.watchControls.isEmpty else { return "" }
+        let controls = batch.watchControls.map { action in
+            "<button type=\"submit\" name=\"action\" value=\"\(action.rawValue)\">\(action.buttonTitle)</button>"
+        }.joined()
+        let attention = batch.watch?.needsAttention == true ? " attention" : ""
+        var html = """
+        <section class="watch\(attention)"><form class="act" method="post" action="/watch">
+        <h3>Watch</h3>
+        <input type="hidden" name="batchAccount" value="\(escape(batch.group.account))">
+        <input type="hidden" name="batchID" value="\(batch.id)">\(controls)</form>
+        """
+        if let watch = batch.watch {
+            html += "<p>\(escape(watch.coverage))</p>"
+            if let failure = watch.failure {
+                html += "<p class=\"gap\">Watch check failed: \(escape(Redactor.text(failure, redacted)))</p>"
+            }
+            for result in watch.report?.findings ?? [] {
+                let style = result.quiet ? "quiet" : result.productionProblem ? "problem" : "gap"
+                html += "<article class=\"\(style)\"><b>\(result.watchLabel) · \(escape(Redactor.text(result.affected, redacted)))</b>"
+                if !redacted {
+                    html += "<p>Checked: \(escape(result.checked))</p><p>\(escape(result.detail))</p>"
+                    for gap in result.gaps { html += "<p>Gap: \(escape(gap))</p>" }
+                    for url in result.evidenceURLs {
+                        let link = escape(url.absoluteString)
+                        html += "<p><a href=\"\(link)\" target=\"_blank\" rel=\"noopener noreferrer\">\(link)</a></p>"
+                    }
+                }
+                html += "</article>"
+            }
+        }
+        return html + "</section>"
+    }
+
     private static func checklist(_ snapshot: RolloutSnapshot, redacted: Bool) -> String {
         func text(_ value: String) -> String { escape(Redactor.text(value, redacted)) }
         func link(_ key: String, pull: Bool = false) -> String {
@@ -1281,6 +1348,7 @@ enum WebPages {
             }.joined()
             return """
             <li><section><h2>\(text(section.name))</h2>
+            \(watchHeader(section, redacted: redacted))
             <details><summary>Manage \(text(section.name))</summary>\(rename)
             <p>Closing releases the issues without closing them on GitHub.</p>\(close)</details>
             \(progressControls(section.group, redacted: redacted))

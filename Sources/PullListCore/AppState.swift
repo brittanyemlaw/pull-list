@@ -12,6 +12,7 @@ struct CodespaceSnapshot: Sendable {
 public final class AppState {
     let focus = Focus()
     var watchReservations: Set<String> = []
+    let watches: WatchSchedule
     private var focusSettingsRevision = 0
     var pullRequests: [WorkItem] = [] {
         didSet { rememberRepositories() }
@@ -20,6 +21,7 @@ public final class AppState {
     var rolloutAccount: String? {
         didSet {
             if oldValue != rolloutAccount {
+                watches.cancel()
                 cancelMergeCheck()
                 cancelBatchCheck()
                 verifiedBatch.removeAll()
@@ -75,6 +77,7 @@ public final class AppState {
         didSet {
             if !isPreview { workflow.save(to: .standard) }
             if !workflow.rolloutBatching {
+                watches.cancel()
                 cancelMergeCheck()
                 batchEditor = nil
                 batchRevision = UUID()
@@ -156,6 +159,7 @@ public final class AppState {
         let base = previewItems == nil ? Storage.directory
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         isPreview = previewItems != nil
+        watches = WatchSchedule(defaults: previewItems == nil ? .standard : previewDefaults)
         commands = CLIRunner.Commands(ssh: ssh)
         chatStore = ChatStore(directory: base)
         testStore = CodespaceTestStore(directory: previewItems == nil ? base : nil)
@@ -231,6 +235,19 @@ public final class AppState {
             chats[key]?.messages.append(.init(role: .error, text: CLIRunner.interrupted, date: Date()))
         }
         observeFocus()
+        do { try watches.restore() }
+        catch { errorMessage = "Couldn't restore Watch coverage: \(error.localizedDescription)" }
+        Task { [weak self] in
+            while self != nil && !Task.isCancelled {
+                self?.updateWatches()
+                try await Task.sleep(for: .seconds(10))
+            }
+        }
+    }
+
+    func updateWatches() {
+        guard !isPreview else { return }
+        watches.tick(state: self, synced: hasSyncedThisLaunch) { try await self.runWatch($0) }
     }
 
     public func install(_ plugins: [any PullListPlugin]) {
@@ -530,6 +547,8 @@ public final class AppState {
               let index = batches[account]?.firstIndex(where: { !$0.closed && $0.id == id }) else { return false }
         verifiedBatch.subtract(batches[account, default: []][index].members.keys)
         batches[account]?[index].closed = true
+        watches.close(account: account, id: id.uuidString)
+        saveWatches()
         saveBatches()
         return true
     }
@@ -702,6 +721,7 @@ public final class AppState {
             saveCache()
             retryQueuedReruns()
             refreshBatch()
+            updateWatches()
             if !isPreview { refreshMerges(lookup: mergeLookup) }
             save()
             runAuto()

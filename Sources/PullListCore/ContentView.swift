@@ -288,6 +288,9 @@ private struct BatchView: View {
                         Button("Close Batch", role: .destructive) { state.closeBatch(section.id) }
                     } message: { Text("This releases the issues without closing them on GitHub.") }
             }
+            if !section.watchControls.isEmpty {
+                WatchView(state: state, batch: section)
+            }
             if let progress = section.group.progress {
                 if let date = progress.confirmedAt {
                     Text("Full rollout confirmed \(date.formatted())")

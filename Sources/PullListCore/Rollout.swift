@@ -178,6 +178,7 @@ extension AppState {
                 batches[account]?[index].progress = progress
             }
         }
+        updateWatches()
     }
 
     enum RolloutAction {
@@ -202,6 +203,7 @@ extension AppState {
             batches[account]?[index].progress = group.progress
             return false
         }
+        updateWatches()
         return true
     }
 }
@@ -221,6 +223,7 @@ struct RolloutSection: Identifiable, Sendable {
     let rows: [RolloutRow]
     let group: BatchPulls
     var flags: [Flag]
+    var watch: WatchWindow?
 
     struct Flag: Identifiable, Sendable {
         let id: String
@@ -268,7 +271,8 @@ extension AppState {
                 for flag in Set(report.flags ?? []) { grouped[flag, default: []].append(report) }
             }
             let flags = grouped.sorted { $0.key < $1.key }.map { RolloutSection.Flag(id: $0.key, reports: $0.value) }
-            return RolloutSection(id: batch.id, name: batch.name, rows: rows, group: group, flags: flags)
+            return RolloutSection(id: batch.id, name: batch.name, rows: rows, group: group, flags: flags,
+                                  watch: watches.windows[account]?[batch.id.uuidString])
         }
         let owners = Dictionary(grouping: sections.flatMap { section in
             section.flags.map { (flag: $0.id, batch: section.id, name: section.name) }

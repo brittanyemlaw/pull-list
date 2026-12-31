@@ -392,6 +392,18 @@ struct MacInterfaceTests {
         return 'ok';
         """, arguments: ["page": page], in: nil, contentWorld: .page)
         #expect(drafts as? String == "ok")
+        let fallback = try await web.callAsyncJavaScript("""
+        const button = document.querySelector('.watch button[value="start"]');
+        let body;
+        button.form.submit = () => { body = new URLSearchParams(new FormData(button.form)).toString(); };
+        window.fetch = async () => { throw new Error('Offline'); };
+        button.click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        return body;
+        """, arguments: [:], in: nil, contentWorld: .page)
+        let body = try #require(fallback as? String)
+        try #require(state.watchFromWeb(body))
+        #expect(state.rollout?.sections.first?.watch?.active == true)
     }
 
     @Test func mergedPickerPostsTheSelectedBatch() async throws {
@@ -536,12 +548,15 @@ struct MacInterfaceTests {
     }, disk: { _ in 8 * 1024 * 1024 })
     try await captureMacBoard(state, in: directory, name: "board-low")
 
+    let watchSuite = UUID().uuidString
+    let watchDefaults = try #require(UserDefaults(suiteName: watchSuite))
+    defer { watchDefaults.removePersistentDomain(forName: watchSuite) }
     let batch = AppState(previewItems: [
         item(40, "Make offline maps available on the trail", .none, .none, issue: true),
         item(43, "Filter saved routes by difficulty", .none, .none, issue: true),
         item(44, "Use metric distances in route summaries", .none, .none, issue: true),
         item(45, "Add a keyboard shortcut to recenter the map", .none, .none, issue: true),
-    ])
+    ], previewDefaults: watchDefaults)
     batch.workflow.rolloutBatching = true
     batch.createBatch("Offline maps")
     for issue in batch.pullRequests { batch.perform(.batchForRollout, on: issue) }
@@ -568,6 +583,27 @@ struct MacInterfaceTests {
     await batch.mergeCheck?.task.value
     batch.pullRequests.removeLast()
     await batch.refreshBatch { _ in throw URLError(.timedOut) }?.value
+    var watch = WatchWindow(start: Date.now.addingTimeInterval(-2400))
+    watch.lastSuccess = Date.now.addingTimeInterval(-720)
+    watch.missed = 1
+    watch.failure = "Runner disconnected. Showing the last successful check."
+    watch.report = WatchReport(findings: [
+        WatchFinding(key: "sample/atlas#140", flags: ["offline_maps", "saved_routes"], status: .regression,
+                     checked: "Map downloads after deployment", detail: "Timeouts rose from 1% to 6%.",
+                     evidence: ["https://example.org/charts/downloads"], gaps: ["No logs for the west region."]),
+        WatchFinding(key: "sample/maps#16", flags: [], status: .incomplete,
+                     checked: "Flag report", detail: "No flag report.", evidence: [], gaps: ["Missing flags"])
+    ])
+    var quiet = WatchWindow(start: Date.now.addingTimeInterval(-720))
+    quiet.lastSuccess = Date.now.addingTimeInterval(-90)
+    quiet.report = WatchReport(findings: [
+        WatchFinding(key: "sample/atlas#143", flags: ["saved_routes"], status: .healthy,
+                     checked: "Route search latency", detail: "No change.", evidence: ["https://example.org/charts/routes"], gaps: [],
+                     verifiedSignals: ["deployment", "metrics", "logs"])
+    ])
+    watchDefaults.set(try JSONEncoder().encode(["preview": [group.batch.uuidString: watch, routes.uuidString: quiet]]),
+                      forKey: WatchSchedule.storageKey)
+    try batch.watches.restore()
     let progress = try #require(batch.batchPulls.first?.progress)
     try #require(batch.updateRollout(.record(flag: "saved_routes", percentage: "25"), account: "preview",
                                      batch: progress.id, revision: progress.revision))
@@ -966,6 +1002,9 @@ struct MacInterfaceTests {
             let fits = try await web.evaluateJavaScript("""
             document.documentElement.scrollWidth <= innerWidth &&
               document.querySelectorAll('.progress input[type=number]').length === 3 &&
+              document.querySelectorAll('.watch form').length === 3 &&
+              document.querySelectorAll('.watch .problem a').length === 1 &&
+              document.querySelectorAll('.watch .quiet').length === 1 &&
               document.body.innerText.includes('Last reported: 25%') && document.body.innerText.includes('Full rollout confirmed') &&
               !!document.querySelector('input[name=pullURL]') && document.querySelectorAll('input[name=pullFlags]').length === 4 &&
               !!document.querySelector('input[value=confirmPull]') && !!document.querySelector('input[value=removePull]') &&
@@ -976,6 +1015,20 @@ struct MacInterfaceTests {
               document.querySelector('.rollout li:last-child').innerText.includes("Couldn't verify issue")
             """)
             try #require(fits as? Bool == true)
+            try await capture(web, to: directory.appendingPathComponent("\(prefix)rollout-web-\(width).png"))
+            let posted = try await web.evaluateJavaScript("""
+            (() => {
+              let body;
+              window.fetch = (_, options) => { body = options.body.toString(); return new Promise(() => {}); };
+              document.querySelector('.watch button[value="extend"]').click();
+              return body;
+            })()
+            """)
+            let oldEnd = try #require(state.rollout?.sections.first?.watch?.end)
+            let body = try #require(posted as? String)
+            try #require(state.watchFromWeb(body))
+            #expect(state.rollout?.sections.first?.watch?.end == oldEnd.addingTimeInterval(7200))
+            return
         } else if let blocked = state.pullRequests.first(where: { state.annotation(for: $0).priority == .blocked }) {
             let opacity = try await web.evaluateJavaScript("""
             (() => {
@@ -990,8 +1043,7 @@ struct MacInterfaceTests {
             let expected = [0.55, state.boardColorScheme == .classic ? 0.55 : 1.0, 0.33]
             #expect(opacity as? [Double] == expected)
         }
-        try await capture(web, to: directory.appendingPathComponent("\(prefix)\(rollout ? "rollout-" : "")web-\(width).png"))
-        if rollout { return }
+        try await capture(web, to: directory.appendingPathComponent("\(prefix)web-\(width).png"))
         let creation = try await web.evaluateJavaScript("""
         (() => {
           const plus = document.querySelector('.tabs summary');
