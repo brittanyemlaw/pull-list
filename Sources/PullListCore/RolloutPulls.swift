@@ -3,7 +3,9 @@ import Foundation
 struct BatchPulls: Sendable {
     let account: String
     let batch: UUID
+    let issues: [String]
     let pulls: [RolloutPull]
+    let progress: RolloutProgress?
 
     var shipped: [RolloutPull] { pulls.filter(\.shipped) }
 }
@@ -60,9 +62,11 @@ extension AppState {
     }
 
     func pulls(in batch: RolloutBatch, account: String) -> BatchPulls {
-        BatchPulls(account: account, batch: batch.id,
-                   pulls: annotations.rolloutPulls(account: account, batch: batch.id,
-                                                   issues: Array(batch.members.keys), statuses: mergeStatuses))
+        let issues = Array(batch.members.keys)
+        return BatchPulls(account: account, batch: batch.id, issues: issues,
+                          pulls: annotations.rolloutPulls(account: account, batch: batch.id,
+                                                          issues: issues, statuses: mergeStatuses),
+                          progress: batch.progress)
     }
 
     var pendingPulls: [String: Set<PullMembership>] {
@@ -113,6 +117,7 @@ extension AppState {
             }
             annotations[key]?.rollouts[account] = note
         }
+        reconcileRollout(account: account)
         save()
         if action != .saveFlags { refreshMerges(lookup: mergeLookup) }
         return true
@@ -160,6 +165,7 @@ extension AppState {
             guard current() else { return }
             if let merge {
                 annotations[annotations.pullKey(key)]?.rollouts[account]?.merge = merge
+                reconcileRollout(account: account)
                 save()
             } else {
                 mergeStatuses[key] = "Not merged"

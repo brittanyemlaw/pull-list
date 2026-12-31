@@ -114,6 +114,10 @@ Only verified merges count. Choose **Retry** after a failed check, or refresh to
 
 Each batch lists each flag once, with links to the PRs and issues that need it across repositories. **Also in** names other active batches using that flag. **Flags not reported** means a report is missing. To supply or correct flags, enter comma-separated names and choose **Save flags**. Save a blank field for **No flags needed**. Your edits take precedence over later Build, Autofix and Fixhelp reports. There's no live flag check.
 
+Enter a percentage from 0 to 100 next to a flag and choose **Save**. Flags can move at different speeds. After a rollback, save the lower value. **Not reported** is different from 0%. Each batch keeps its own values, even for shared flags.
+
+Choose **Confirm full rollout** when you're done. You can confirm even if the last reported percentages are missing or below 100%. Saving 100% doesn't confirm anything. Confirmation records the time on the Mac, not a health check. Changing the batch membership, linked PRs, flags or percentages clears it. Renaming the batch doesn't.
+
 Use **Rollout** to create, rename or close batches and move or remove issues. An issue can be in only one active batch. Closing a batch frees its issues for another batch and keeps the old membership on the Mac. There's no history view yet. Nothing here changes flags or closes GitHub issues.
 
 Batches are local to your GitHub account. Your previous checklist becomes **Default**. Board tabs, filters and search limits don't affect batches. Pull List checks missing issues separately and keeps the last known details with a warning if it can't verify them. A confirmed GitHub closure removes the issue from its active batch. Removing an issue doesn't delete PR reports. Turning off the workflow hides Rollout without clearing it.

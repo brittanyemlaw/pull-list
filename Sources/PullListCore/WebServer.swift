@@ -657,6 +657,7 @@ enum WebPages {
     .rollout code { font-size: 14px; }
     .rollout strong { background: rgba(130,80,223,.16); padding: 2px 6px; border-radius: 5px; font-size: 13px; }
     .rollout p { margin: 6px 0 0; font-size: 14px; }
+    .progress input[type=number] { width: 6em; font-size: 16px; }
     .empty { padding: 16px; }
     ul { list-style: none; padding: 0; margin: 0; }
     li { display: grid; grid-template-columns: 34px minmax(0, 1fr) 36px; grid-template-areas: "emoji main more" ". pill pill"; column-gap: 10px; row-gap: 6px; padding: 10px 14px 10px 11px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; break-inside: avoid; }
@@ -879,9 +880,22 @@ enum WebPages {
       };
       if (onList) { updateGroups(); showTab(); }
 
-      const swap = html => {
+      const rolloutKey = data => JSON.stringify(['batchAccount', 'key', 'flag'].map(name => data.get(name)));
+      const swap = (html, saved = null) => {
         if (document.querySelector('.merge-confirm[open]')) return;
         const next = new DOMParser().parseFromString(html, 'text/html');
+        const drafts = new Map();
+        const percentages = '.progress input[name="percentage"]';
+        for (const input of document.querySelectorAll(percentages)) {
+          if (input.value) drafts.set(rolloutKey(new FormData(input.form)), input.value);
+        }
+        if (saved && drafts.get(rolloutKey(saved)) === saved.get('percentage')) {
+          drafts.delete(rolloutKey(saved));
+        }
+        for (const input of next.querySelectorAll(percentages)) {
+          const draft = drafts.get(rolloutKey(new FormData(input.form)));
+          if (draft) input.value = draft;
+        }
         const y = scrollY;
         document.body.replaceChildren(...next.body.childNodes);
         updateGroups();
@@ -1082,7 +1096,9 @@ enum WebPages {
           const layer = form.closest('.layer');
           if (layer && url.pathname !== '/' && fill(layer, url.pathname + url.search, html)) return;
           if (!onList) return location.replace(response.url);
-          swap(html);
+          const recorded = data.get('cmd') === 'recordRollout' && response.ok &&
+            url.searchParams.has('rollout') && !url.searchParams.has('stale');
+          swap(html, recorded ? data : null);
         } catch (error) {
           form.submit();
         }
@@ -1162,6 +1178,26 @@ enum WebPages {
         return "<span class=\"pool\(pool.inUse == pool.total ? " full" : "")\" aria-label=\"\(label)\">\(Octicons.svg(for: "shippingbox"))\(pool.inUse)/\(pool.total)\(queued)</span>"
     }
 
+    private static func progressControls(_ group: BatchPulls, flag: String? = nil, redacted: Bool) -> String {
+        guard let progress = group.progress else { return "" }
+        let account = "<input type=\"hidden\" name=\"batchAccount\" value=\"\(escape(group.account))\">"
+        guard let flag else {
+            if let date = progress.confirmedAt { return "Full rollout confirmed \(escape(date.formatted()))" }
+            return batchForm(progress.revision, "confirmRollout", key: group.batch.uuidString,
+                             controls: account + "<button>Confirm full rollout</button>")
+        }
+        let name = escape(Redactor.text(flag, redacted))
+        let status = progress.percentages[flag].map { "Last reported: \($0)%" } ?? "Not reported"
+        let form = batchForm(progress.revision, "recordRollout", key: group.batch.uuidString, controls: """
+        \(account)
+        <input type="hidden" name="flag" value="\(escape(flag))">
+        <span>\(status)</span>
+        <label><input name="percentage" type="number" inputmode="decimal" min="0" max="100" step="any" required aria-label="Percentage for \(name)"> %</label>
+        <button aria-label="Save percentage for \(name)">Save</button>
+        """)
+        return "<div class=\"progress\">\(form)</div>"
+    }
+
     static func batchForm(_ revision: UUID, _ command: String, key: String = "", batch: UUID? = nil,
                                   controls: String) -> String {
         """
@@ -1223,7 +1259,8 @@ enum WebPages {
                     let issues = report.issues.map { link($0) }.joined(separator: ", ")
                     return "<p>\(link(report.id, pull: true))\(issues.isEmpty ? "" : " for " + issues)</p>"
                 }.joined()
-                return "<h3><code>\(text(flag.id))</code>\(shared)</h3>\(reports)"
+                let editor = progressControls(section.group, flag: flag.id, redacted: redacted)
+                return "<h3><code>\(text(flag.id))</code>\(shared)</h3>\(editor)\(reports)"
             }.joined()
             let choices = snapshot.sections.filter { $0.id != section.id }.map {
                 "<option value=\"\($0.id)\">\(text($0.name))</option>"
@@ -1246,6 +1283,7 @@ enum WebPages {
             <li><section><h2>\(text(section.name))</h2>
             <details><summary>Manage \(text(section.name))</summary>\(rename)
             <p>Closing releases the issues without closing them on GitHub.</p>\(close)</details>
+            \(progressControls(section.group, redacted: redacted))
             \(flags)\(pullControls(section.group, revision: revision, redacted: redacted))
             \(section.rows.isEmpty ? "<p>No issues batched</p>" : members)</section></li>
             """

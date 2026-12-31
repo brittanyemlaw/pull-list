@@ -49,6 +49,73 @@ struct IssuePull: Codable, Hashable, Sendable {
     let source: PullSource
 }
 
+struct RolloutTargets: Codable, Equatable, Sendable {
+    struct Report: Codable, Equatable, Sendable {
+        let shipped: Bool
+        let flags: Set<String>?
+    }
+
+    let issues: Set<String>
+    let reports: [String: Report]
+
+    init(_ group: BatchPulls) {
+        issues = Set(group.issues.map { $0.lowercased() })
+        var targets: [String: Report] = [:]
+        for pull in group.pulls where pull.included {
+            targets[pull.id.lowercased()] = Report(shipped: pull.shipped, flags: pull.shipped ? pull.flags.map(Set.init) : nil)
+        }
+        reports = targets
+    }
+
+    var flags: Set<String> { Set(reports.values.flatMap { $0.flags ?? [] }) }
+}
+
+struct RolloutProgress: Codable, Equatable, Sendable {
+    let id: UUID
+    private(set) var revision = UUID()
+    private(set) var targets: RolloutTargets
+    private(set) var percentages: [String: Decimal] = [:]
+    private(set) var confirmedAt: Date?
+
+    init(id: UUID, targets: RolloutTargets) {
+        self.id = id
+        self.targets = targets
+    }
+
+    mutating func reconcile(_ updated: RolloutTargets) {
+        guard targets != updated else { return }
+        targets = updated
+        let flags = updated.flags
+        percentages = percentages.filter { flags.contains($0.key) }
+        confirmedAt = nil
+        revision = UUID()
+    }
+
+    static func percentage(_ text: String) -> Decimal? {
+        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard input.wholeMatch(of: /(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)/) != nil,
+              let value = Decimal(string: input, locale: Locale(identifier: "en_US_POSIX")),
+              (0...100).contains(value) else { return nil }
+        return value
+    }
+
+    mutating func record(_ text: String, for flag: String) -> Bool {
+        guard targets.flags.contains(flag), let value = Self.percentage(text) else { return false }
+        if percentages[flag] != value {
+            percentages[flag] = value
+            confirmedAt = nil
+            revision = UUID()
+        }
+        return true
+    }
+
+    mutating func confirm() {
+        guard confirmedAt == nil else { return }
+        confirmedAt = .now
+        revision = UUID()
+    }
+}
+
 struct AnnotationStore: Codable {
     var annotations: [String: Annotation]
     var batches: [String: [RolloutBatch]]
@@ -72,6 +139,7 @@ struct RolloutBatch: Codable, Identifiable, Sendable {
     var name: String
     var members: [String: Member] = [:]
     var closed = false
+    var progress: RolloutProgress?
 }
 
 struct BatchEditor: Identifiable {
@@ -90,6 +158,51 @@ struct RolloutLink: Identifiable, Sendable {
         guard let parts = id.wholeMatch(of: /([\w.-]+\/[\w.-]+)#([1-9][0-9]*)/),
               RepositoryScope(repository: String(parts.1)) != nil else { return nil }
         return URL(string: "https://github.com/\(parts.1)/\(pull ? "pull" : "issues")/\(parts.2)")
+    }
+}
+
+extension AppState {
+    func reconcileRollout(account: String) {
+        for (index, batch) in (batches[account] ?? []).enumerated() where !batch.closed {
+            let group = pulls(in: batch, account: account)
+            let targets = RolloutTargets(group)
+            var progress = group.progress
+            if targets.issues.isEmpty && targets.reports.isEmpty {
+                progress = nil
+            } else if progress == nil {
+                progress = RolloutProgress(id: group.batch, targets: targets)
+            } else {
+                progress?.reconcile(targets)
+            }
+            if progress != group.progress {
+                batches[account]?[index].progress = progress
+            }
+        }
+    }
+
+    enum RolloutAction {
+        case record(flag: String, percentage: String)
+        case confirm
+    }
+
+    func updateRollout(_ action: RolloutAction, account: String, batch: UUID, revision: UUID) -> Bool {
+        guard signedIn, workflow.rolloutBatching, rolloutAccount == account,
+              let group = batchPulls.first(where: { $0.batch == batch }),
+              var progress = group.progress, progress.revision == revision,
+              progress.targets == RolloutTargets(group) else { return false }
+        switch action {
+        case .record(let flag, let text):
+            guard progress.record(text, for: flag) else { return false }
+        case .confirm:
+            progress.confirm()
+        }
+        guard let index = batches[account]?.firstIndex(where: { $0.id == batch }) else { return false }
+        batches[account]?[index].progress = progress
+        guard save() else {
+            batches[account]?[index].progress = group.progress
+            return false
+        }
+        return true
     }
 }
 

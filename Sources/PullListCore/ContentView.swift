@@ -224,6 +224,40 @@ private struct BatchEditorView: View {
     }
 }
 
+private struct RolloutEditor: View {
+    let state: AppState
+    let account: String
+    let progress: RolloutProgress
+    let flag: String
+    @State private var input = ""
+
+    var body: some View {
+        let name = Redactor.text(flag, state.redacted)
+        HStack {
+            Text(verbatim: progress.percentages[flag].map { "Last reported: \($0)%" } ?? "Not reported")
+                .foregroundStyle(.secondary)
+            TextField("0–100", text: $input)
+                .frame(width: 70)
+                .accessibilityLabel("Percentage for \(name)")
+                .onSubmit { save() }
+            Text("%")
+            Button("Save") { save() }
+                .accessibilityLabel("Save percentage for \(name)")
+                .disabled(RolloutProgress.percentage(input) == nil)
+        }
+    }
+
+    private func save() {
+        guard RolloutProgress.percentage(input) != nil else { return }
+        if state.updateRollout(.record(flag: flag, percentage: input), account: account,
+                               batch: progress.id, revision: progress.revision) {
+            input = ""
+        } else if state.errorMessage == nil {
+            state.errorMessage = "Batch changed. Check the rollout and try again."
+        }
+    }
+}
+
 private struct BatchView: View {
     let state: AppState
     let section: RolloutSection
@@ -254,8 +288,24 @@ private struct BatchView: View {
                         Button("Close Batch", role: .destructive) { state.closeBatch(section.id) }
                     } message: { Text("This releases the issues without closing them on GitHub.") }
             }
+            if let progress = section.group.progress {
+                if let date = progress.confirmedAt {
+                    Text("Full rollout confirmed \(date.formatted())")
+                } else {
+                    Button("Confirm full rollout") {
+                        if !state.updateRollout(.confirm, account: section.group.account, batch: section.id, revision: progress.revision),
+                           state.errorMessage == nil {
+                            state.errorMessage = "Batch changed. Check the rollout and try again."
+                        }
+                    }
+                }
+            }
             ForEach(section.flags) { flag in
                 Text(verbatim: label(flag.id)).font(.body.monospaced().bold())
+                if let progress = section.group.progress {
+                    RolloutEditor(state: state, account: section.group.account, progress: progress, flag: flag.id)
+                        .id([section.group.account, section.id.uuidString, flag.id])
+                }
                 if !flag.shared.isEmpty {
                     Text("Also in: \(flag.shared.map(label).joined(separator: ", "))").foregroundStyle(.secondary)
                 }

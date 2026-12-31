@@ -488,6 +488,7 @@ public final class AppState {
     private func saveBatches() {
         batchRevision = UUID()
         batchEditor = nil
+        if let account = rolloutAccount { reconcileRollout(account: account) }
         if !isPreview { refreshMerges(lookup: mergeLookup) }
         save()
     }
@@ -584,6 +585,7 @@ public final class AppState {
         let open = Dictionary(pullRequests.filter(\.isIssue).map { ($0.key.lowercased(), $0.title) },
                               uniquingKeysWith: { first, _ in first })
         migrateBatches(account: account)
+        reconcileRollout(account: account)
         guard workflow.rolloutBatching else { return nil }
         var missing: [String: UUID] = [:]
         for batch in activeBatches {
@@ -687,6 +689,7 @@ public final class AppState {
             seedOrdering(for: pullRequests)
             annotations.linkPulls(pullRequests, account: account)
             migrateBatches(account: account)
+            reconcileRollout(account: account)
             save()
             for plugin in plugins {
                 await plugin.refreshed(pullRequests, details: fetched.details)
@@ -2049,7 +2052,9 @@ public final class AppState {
         let pulls = run.path == .build && failure == nil ? AgentPrompt.buildPulls(message) : []
         let link = pulls.first?.url ?? message.firstMatch(of: /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/).map { String($0.0) }
         if !pulls.isEmpty {
-            annotations.record(pulls, issue: key, account: run.rolloutAccount ?? rolloutAccount ?? pendingAccount)
+            let account = run.rolloutAccount ?? rolloutAccount ?? pendingAccount
+            annotations.record(pulls, issue: key, account: account)
+            reconcileRollout(account: account)
             if !isPreview { refreshMerges(lookup: mergeLookup) }
             save()
         }
@@ -2313,6 +2318,7 @@ public final class AppState {
                 if let flags {
                     let account = current.rolloutAccount ?? rolloutAccount ?? pendingAccount
                     annotations[key, default: Annotation()].rollouts[account, default: RolloutNote()].flags = flags
+                    reconcileRollout(account: account)
                 }
                 if !feedback.isEmpty || flags != nil { save() }
                 // The waiting step now prevents retries. Don't let the old stamp mask new work on this head.
@@ -2507,7 +2513,10 @@ public final class AppState {
         pullRequests = snapshot.pullRequests
         if signedIn {
             rolloutAccount = snapshot.account
-            if let rolloutAccount { migrateBatches(account: rolloutAccount) }
+            if let rolloutAccount {
+                migrateBatches(account: rolloutAccount)
+                reconcileRollout(account: rolloutAccount)
+            }
         }
         lastRefreshed = snapshot.fetchedAt
     }
@@ -2618,14 +2627,17 @@ public final class AppState {
         errorMessage = "your tags \(reason). a copy is saved at annotations.recovered.json"
     }
 
-    func save() {
-        guard !isPreview else { return }
+    @discardableResult
+    func save() -> Bool {
+        guard !isPreview else { return true }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {
             try encoder.encode(AnnotationStore(annotations: annotations, batches: batches)).write(to: storeURL, options: .atomic)
+            return true
         } catch {
             errorMessage = "Couldn't save annotations and rollout batches: \(error.localizedDescription)"
+            return false
         }
     }
 }
