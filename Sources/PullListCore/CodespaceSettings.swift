@@ -179,7 +179,7 @@ struct PoolDraft: Identifiable, Equatable {
     }
 }
 
-private struct PoolEditor: View {
+struct PoolEditor: View {
     @State var draft: PoolDraft
     let pools: [CodespacePool]
     let save: (CodespacePool) -> Void
