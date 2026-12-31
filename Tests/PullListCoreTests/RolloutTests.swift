@@ -452,6 +452,115 @@ struct RolloutTests {
         #expect(state.annotations["team/app#9"]?.rollouts["preview"]?.flags == [])
     }
 
+    private func cleanupBatches(blocker: String? = nil) -> [CleanupBatch] {
+        [CleanupBatch(id: "one", name: "Maps", blocker: nil,
+                      verifiedPulls: ["Team/App#2": ["shared", "local", "other"]]),
+         CleanupBatch(id: "two", name: "Routes & trails", blocker: blocker,
+                      verifiedPulls: ["team/api#5": ["shared"]])]
+    }
+
+    @Test func pairedCleanupRequiresCurrentExplicitPreview() async throws {
+        let state = AppState(previewItems: [])
+        state.workflow.rolloutBatching = true
+        #expect(state.cleanupPreview == nil)
+        let held = cleanupBatches(blocker: "Stale health check")
+        state.cleanup.batches = { _ in held }
+        let preview = try #require(state.cleanupPreview)
+        #expect(preview.pending.map(\.flag) == ["local", "other"])
+        let page = WebPages.list([], repositories: [], rollout: state.rolloutRows, cleanup: preview, showingRollout: true)
+        #expect(page.contains("Routes &amp; trails: Stale health check"))
+        #expect(page.contains("Clean up flags"))
+        let token = try #require(preview.token)
+        #expect(page.contains("name=\"preview\" value=\"\(token)\""))
+        #expect(state.cleanup.records.isEmpty)
+        #expect(state.cleanupFromWeb(["preview": token, "instructions": "more"]) == "/?rollout=1&stale=1")
+        let eligible = cleanupBatches()
+        state.cleanup.batches = { _ in eligible }
+        #expect(state.cleanupFromWeb(["preview": token]) == "/?rollout=1&stale=1")
+        let updated = try #require(state.cleanupPreview)
+        let shared = updated.pending.filter { $0.flag == "shared" }
+        #expect(shared.map(\.repo) == ["team/api", "team/app"])
+        #expect(shared.map(\.batches) == [["one", "two"], ["one", "two"]])
+        let fields = ["preview": try #require(updated.token)]
+        #expect(state.cleanupFromWeb(fields) == "/?rollout=1")
+        #expect(state.cleanupFromWeb(fields) == "/?rollout=1&stale=1")
+        state.workflow.rolloutBatching = false
+        await Task.yield()
+        #expect(state.cleanup.records.isEmpty)
+    }
+
+    @Test func cleanupRetriesOnlyMissingRepositoriesAfterRestart() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let batches = cleanupBatches()
+        let cleanup = RolloutCleanup(file: file)
+        cleanup.batches = { _ in batches }
+        let token = try #require(cleanup.preview("me")?.token)
+        var launched: [String] = []
+        let launch: RolloutCleanup.Launch = { draft, current in
+            #expect(current())
+            let saved = RolloutCleanup(file: file)
+            #expect(saved.records["me"]?.last?.branch == draft.branch)
+            launched.append(draft.repo)
+            return draft.repo
+        }
+        let first = cleanup.start(account: "me", token: token, enabled: { true },
+                                  lookup: { $0.repo == "team/api" ? 8 : nil }, launch: launch,
+                                  wait: { _ in throw GitHubError(message: "Agent exited") })
+        #expect(cleanup.start(account: "me", token: token, enabled: { true }, lookup: { _ in nil },
+                              launch: launch, wait: { _ in }) == nil)
+        await first?.value
+        #expect(launched == ["team/api", "team/app"])
+        let retry = RolloutCleanup(file: file)
+        retry.batches = { _ in batches }
+        let preview = try #require(retry.preview("me"))
+        #expect(preview.rows.compactMap(\.draft?.key) == ["team/api#8"])
+        #expect(preview.pending.map(\.flag) == ["local", "other", "shared"])
+        #expect(retry.preview("someone-else")?.pending.count == 4)
+        let retryToken = try #require(preview.token)
+        let oldBranch = try #require(retry.records["me"]?.last?.branch)
+        await retry.start(account: "me", token: retryToken, enabled: { true },
+                          lookup: { _ in throw GitHubError(message: "Offline") }, launch: launch, wait: { _ in })?.value
+        #expect(retry.preview("me")?.notice?.contains("Offline") == true)
+        #expect(launched.count == 2)
+        await retry.start(account: "me", token: retryToken, enabled: { true },
+                          lookup: { $0.branch == oldBranch ? nil : 10 }, launch: launch, wait: { _ in })?.value
+        #expect(launched == ["team/api", "team/app", "team/app"])
+        #expect(retry.preview("me")?.token == nil)
+        let grouped = try #require(retry.records["me"]?.last)
+        #expect(grouped.targets.map(\.flag) == ["local", "other", "shared"])
+        #expect(grouped.targets.last?.batches == ["one", "two"])
+        #expect(grouped.key == "team/app#10")
+    }
+
+    @Test func interruptedCleanupRecoversDraftByBranchWithoutLaunching() async throws {
+        let cleanup = RolloutCleanup(file: nil)
+        let batches = cleanupBatches(blocker: "Missing report")
+        cleanup.batches = { _ in batches }
+        let token = try #require(cleanup.preview("me")?.token)
+        var launches = 0
+        let launch: RolloutCleanup.Launch = { draft, _ in
+            launches += 1
+            let prompt = try AgentPrompt.cleanup(draft)
+            #expect(!prompt.contains("shared"))
+            #expect(prompt.contains("gh pr create --draft"))
+            return "base"
+        }
+        await cleanup.start(account: "me", token: token, enabled: { true },
+                            lookup: { _ in throw URLError(.timedOut) }, launch: launch, wait: { _ in })?.value
+        let retry = try #require(cleanup.preview("me")?.token)
+        let draft = try #require(cleanup.records["me"]?.first)
+        let response = Data("""
+        [{"number":7,"head":{"repo":{"full_name":"Team/App"},"ref":"\(draft.branch)"}}]
+        """.utf8)
+        await cleanup.start(account: "me", token: retry, enabled: { true },
+                            lookup: { try GitHubClient.cleanupPullResponse(response, draft: $0) },
+                            launch: launch, wait: { _ in })?.value
+        #expect(launches == 1)
+        #expect(cleanup.records["me"]?.first?.key == "team/app#7")
+        #expect(cleanup.preview("me")?.token == nil)
+    }
+
     @Test func onlyMatchingIssuesCanConfirmClosure() throws {
         let data = Data(#"{"html_url":"https://github.com/team/app/issues/1","state":"closed"}"#.utf8)
         #expect(try GitHubClient.batchIssueResponse(data, key: issue) == .closed)

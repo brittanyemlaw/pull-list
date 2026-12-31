@@ -355,11 +355,12 @@ final class WebServer {
             }
             let showingRollout = request.uri.queryParameters["rollout"] != nil
             let id = tabID(request)
-            let (rows, repositories, tabs, unread, hideRequested, redacted, auto, pool, autoOnAllowed, rollout, error) = await MainActor.run {
+            let (rows, repositories, tabs, unread, hideRequested, redacted, auto, pool, autoOnAllowed, rollout, cleanup, error) = await MainActor.run {
                 let state = AppState.shared
                 return (state.webRows(in: id), state.repositories(in: id), state.boardTabs, state.unreadOnly(in: id),
                         state.hideRequested(in: id), state.redacted,
-                        state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows, state.errorMessage)
+                        state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows,
+                        showingRollout ? state.cleanupPreview : nil, state.errorMessage)
             }
             if request.uri.queryParameters["tab"] != nil && !tabs.contains(where: { $0.id == id }) {
                 return redirect("/?stale=1")
@@ -369,7 +370,7 @@ final class WebServer {
                 : refused != nil ? AppState.macTextRefusal
                 : request.uri.queryParameters["stale"] != nil ? "That had already changed, so nothing was done. Here's the current list." : error
             return html(WebPages.list(rows, repositories: repositories, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice,
-                                      rollout: rollout, showingRollout: showingRollout, boardTabs: tabs, tabID: id,
+                                      rollout: rollout, cleanup: cleanup, showingRollout: showingRollout, boardTabs: tabs, tabID: id,
                                       unreadOnly: unread, hideRequested: hideRequested, redacted: redacted))
         }
         router.get("/pair") { _, _ -> Response in
@@ -437,6 +438,13 @@ final class WebServer {
             let next = await MainActor.run { AppState.shared.panelFromWeb(key: key, fields: fields) }
             WebServer.log("panel \(fields["cmd"] ?? "") on \(key): \(next.map { $0.hasPrefix("/?refused") ? "refused" : "done" } ?? "stale")")
             return redirect(next ?? "/?stale=1", from: request)
+        }
+        router.post("/cleanup") { request, _ -> Response in
+            if let refusal = await refuse(request) { return refusal }
+            let body = try await request.body.collect(upTo: 4096)
+            let fields = WebPages.form(String(buffer: body))
+            let next = await AppState.shared.cleanupFromWeb(fields)
+            return redirect(next, from: request)
         }
         router.post("/menu") { request, _ -> Response in
             if let refusal = await refuse(request) { return refusal }
@@ -509,6 +517,13 @@ final class WebServer {
 }
 
 extension AppState {
+    func cleanupFromWeb(_ fields: [String: String]) -> String {
+        guard fields.count == 1, let token = fields["preview"], cleanUpFlags(token) != nil else {
+            return "/?rollout=1&stale=1"
+        }
+        return "/?rollout=1"
+    }
+
     func editTabFromWeb(_ fields: [String: String], target: String?) -> String {
         let id = target.flatMap(UUID.init(uuidString:))
         let stale = "/?stale=1"
@@ -546,7 +561,7 @@ enum WebPages {
     static func inTab(_ html: String, _ id: UUID?) -> String {
         guard let id else { return html }
         return html
-            .replacingOccurrences(of: #"action="(/(?:auto|menu|panel|act|repositories|tabs))""#,
+            .replacingOccurrences(of: #"action="(/(?:auto|menu|panel|act|cleanup|repositories|tabs))""#,
                                   with: "action=\"$1?tab=\(id)\"", options: .regularExpression)
             .replacingOccurrences(of: #"href="(/(?:item|actions))\?"#, with: "href=\"$1?tab=\(id)&amp;", options: .regularExpression)
             .replacingOccurrences(of: "href=\"/\"", with: "href=\"/?tab=\(id)\"")
@@ -1136,6 +1151,29 @@ enum WebPages {
         return "<span class=\"pool\(pool.inUse == pool.total ? " full" : "")\" aria-label=\"\(label)\">\(Octicons.svg(for: "shippingbox"))\(pool.inUse)/\(pool.total)\(queued)</span>"
     }
 
+    private static func cleanupPanel(_ preview: CleanupPreview?, redacted: Bool) -> String {
+        guard let preview else { return "" }
+        func text(_ value: String) -> String { escape(Redactor.text(value, redacted)) }
+        let rows = preview.rows.map { row in
+            var link = ""
+            if let url = row.draft?.url, let key = row.draft?.key {
+                link = " <a href=\"\(escape(url.absoluteString))\">\(text(key))</a>"
+            }
+            return "<p>\(text(row.label))<br>\(text(row.status))\(link)</p>"
+        }.joined()
+        let action = preview.token.map {
+            """
+            <form class="act" method="post" action="/cleanup">
+            <input type="hidden" name="preview" value="\(escape($0))">
+            <button type="submit">Clean up flags</button></form>
+            """
+        } ?? ""
+        return """
+        <section style="padding:14px;overflow-wrap:anywhere"><h2>Flag cleanup</h2>\(rows)
+        \(preview.notice.map { "<p>\(text($0))</p>" } ?? "")\(action)</section>
+        """
+    }
+
     private static func checklist(_ rows: [RolloutRow]) -> String {
         guard !rows.isEmpty else {
             return "<p class=\"empty\">No issues batched. Choose Batch for Rollout on an issue on the board.</p>"
@@ -1193,7 +1231,7 @@ enum WebPages {
     }
 
     static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil,
-                     rollout: [RolloutRow]? = nil, showingRollout: Bool = false, boardTabs: [BoardTab] = [],
+                     rollout: [RolloutRow]? = nil, cleanup: CleanupPreview? = nil, showingRollout: Bool = false, boardTabs: [BoardTab] = [],
                      tabID: UUID? = nil, unreadOnly: Bool = false, hideRequested: Bool = false, redacted: Bool = false) -> String {
         let selected = showingRollout && rollout != nil
         let current = " aria-current=\"page\""
@@ -1285,7 +1323,7 @@ enum WebPages {
         <header class="board-header"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(inTab(controls, active?.id))</header>\(tabs)
         <div id="ptr" aria-live="polite"></div>
         \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main>
-        \(selected ? inTab(checklist(rollout ?? []), active?.id) : inTab(board, active?.id))</main><script src="/app.js"></script></body></html>
+        \(selected ? inTab(cleanupPanel(cleanup, redacted: redacted) + checklist(rollout ?? []), active?.id) : inTab(board, active?.id))</main><script src="/app.js"></script></body></html>
         """
     }
 }

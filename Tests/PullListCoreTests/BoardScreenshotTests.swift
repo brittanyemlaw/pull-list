@@ -455,6 +455,12 @@ struct MacInterfaceTests {
         item(45, "Add a keyboard shortcut to recenter the map", .none, .none, issue: true),
     ])
     batch.workflow.rolloutBatching = true
+    batch.cleanup.batches = { _ in
+        [CleanupBatch(id: "a", name: "Maps", blocker: nil,
+                      verifiedPulls: ["sample/atlas#140": ["offline_maps", "saved_routes"]]),
+         CleanupBatch(id: "b", name: "Routes", blocker: "Waiting for health check",
+                      verifiedPulls: ["sample/atlas#143": ["saved_routes"]])]
+    }
     for issue in batch.pullRequests { batch.perform(.batchForRollout, on: issue) }
     for (number, flags) in [(40, ["offline_maps", "saved_routes"]), (43, ["saved_routes"]), (44, [])] {
         let report = try #require(BuildPull(["url": "https://github.com/sample/atlas/pull/\(number + 100)", "featureFlags": flags]))
@@ -782,7 +788,7 @@ struct MacInterfaceTests {
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
                                         appearance: NSAppearance.Name = .aqua) async throws {
     let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
-                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
+                             rollout: state.rolloutRows, cleanup: state.cleanupPreview, showingRollout: rollout, boardTabs: state.boardTabs)
     try await withWebPage(html, appearance: appearance) { web, width in
         let rows = try await web.evaluateJavaScript("document.querySelectorAll('.\(rollout ? "rollout" : "board") > li').length")
         try #require(rows as? Int == (rollout ? 4 : state.pullRequests.count))
@@ -795,6 +801,11 @@ struct MacInterfaceTests {
         if rollout {
             let fits = try await web.evaluateJavaScript("document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2")
             try #require(fits as? Bool == true)
+            let cleanup = try await web.evaluateJavaScript("""
+            new URLSearchParams(new FormData(document.querySelector('form[action="/cleanup"]'))).toString()
+            """)
+            let fields = WebPages.form(try #require(cleanup as? String))
+            #expect(fields["preview"] == state.cleanupPreview?.token)
         } else if let blocked = state.pullRequests.first(where: { state.annotation(for: $0).priority == .blocked }) {
             let opacity = try await web.evaluateJavaScript("""
             (() => {
