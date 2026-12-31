@@ -14,3 +14,9 @@ You probably don't want to just use Pull List as it is. Part of the beauty is th
 </figure>
 
 [Usage guide](docs/usage.md) · [Testing from a Codespace](docs/usage.md#testing-from-a-codespace)
+
+## Web access
+
+After [pairing a device](docs/usage.md#web-access), open **Settings › Codespaces** on the Mac and edit the agent group for your repository. **Never fall back to this Mac** is off by default. Turn it on to type instructions for agents set to run in that Codespace. If the Codespace can read the primary repository but can't push to it, write jobs fail and name the repository instead of running on the Mac.
+
+**Ask Autofix** needs Autofix in the Codespace. **Next Round** checks the agent that will receive your reply. **Autofix Notes** needs both Autofix and Fixhelp there because either can use the notes. If you allow Mac fallback later, saved notes can run on the Mac.

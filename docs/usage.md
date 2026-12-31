@@ -233,6 +233,10 @@ The certificate is self-signed. Compare its SHA-256 fingerprint with the one in 
 
 Paired devices can merge PRs and add them to merge queues using your Mac's GitHub account, with the same confirmation as on the Mac. They can also approve proposals and retry jobs. The web view blocks free-text instructions to agents that run on the Mac or could fall back to it. You can turn Auto off from a paired device, but you need the Mac to turn it on.
 
+To type instructions for Codespace agents, edit the repository's agent group in **Settings › Codespaces** on the Mac and turn on **Never fall back to this Mac**. It's off by default. With it on, write jobs fail instead of running locally if the Codespace can't push to the primary repository.
+
+**Ask Autofix** checks where Autofix runs. **Next Round** checks who will get your reply, which can change when a PR leaves draft. **Autofix Notes** checks both Autofix and Fixhelp. Allowing fallback again hides the affected fields and rejects text from old forms. Saved notes stay on the PR and can reach a local agent later.
+
 ## Local data and privacy
 
 Pull List keeps the board cache, annotations, imported `lanes.json`, chats, agent results, logs, and worktrees under `~/Library/Application Support/PullList/`. These files can contain private repository details. To share check lanes, send only the JSON file, not the whole folder.
