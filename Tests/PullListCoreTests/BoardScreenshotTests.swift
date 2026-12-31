@@ -392,6 +392,18 @@ struct MacInterfaceTests {
         return 'ok';
         """, arguments: ["page": page], in: nil, contentWorld: .page)
         #expect(drafts as? String == "ok")
+        let fallback = try await web.callAsyncJavaScript("""
+        const button = document.querySelector('.watch button[value="start"]');
+        let body;
+        button.form.submit = () => { body = new URLSearchParams(new FormData(button.form)).toString(); };
+        window.fetch = async () => { throw new Error('Offline'); };
+        button.click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        return body;
+        """, arguments: [:], in: nil, contentWorld: .page)
+        let body = try #require(fallback as? String)
+        try #require(state.watchFromWeb(body))
+        #expect(state.rollout?.sections.first?.watch?.active == true)
     }
 
     @Test func mergedPickerPostsTheSelectedBatch() async throws {

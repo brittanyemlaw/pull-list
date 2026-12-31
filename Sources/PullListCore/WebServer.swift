@@ -1126,6 +1126,13 @@ enum WebPages {
             url.searchParams.has('rollout') && !url.searchParams.has('stale');
           swap(html, recorded ? data : null);
         } catch (error) {
+          if (form.closest('.watch') && data.has('action')) {
+            const action = document.createElement('input');
+            action.type = 'hidden';
+            action.name = 'action';
+            action.value = data.get('action');
+            form.append(action);
+          }
           form.submit();
         }
       });
