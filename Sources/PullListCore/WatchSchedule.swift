@@ -39,18 +39,23 @@ struct WatchWindow: Codable, Equatable, Sendable {
         failure = "Check interrupted."
     }
 
-    mutating func due(at now: Date) -> Bool {
-        guard !stopped else { return false }
+    mutating func recordMissedChecks(at now: Date) {
+        guard !stopped else { return }
         // Allow for timer jitter, but never replay a backlog after sleep.
         while next < end && (now >= end || now.timeIntervalSince(next) > 30) {
             missed += 1
             next.addTimeInterval(Self.interval)
         }
-        return started == nil && next <= now && now < end
+    }
+
+    mutating func due(at now: Date) -> Bool {
+        recordMissedChecks(at: now)
+        return !stopped && started == nil && next <= now && now < end
     }
 
     mutating func reconcile(_ batch: WatchBatch, at now: Date) {
         guard targets != batch else { return }
+        recordMissedChecks(at: now)
         interrupt()
         targets = batch
         lastSuccess = nil
@@ -122,18 +127,19 @@ final class WatchSchedule {
         return true
     }
 
-    func tick(state: AppState, now: Date = .now,
+    func tick(state: AppState, synced: Bool = true, now: Date = .now,
               run: @escaping @MainActor (WatchRequest) async throws -> WatchReport) {
         guard !shuttingDown, let account = state.rolloutAccount, state.signedIn, state.workflow.rolloutBatching,
               let groups = windows[account], !groups.isEmpty else { return }
-        let batches = state.watchBatches
-        for id in groups.keys where !batches.contains(where: { $0.id == id }) {
-            close(account: account, id: id)
-        }
-        for batch in batches {
-            let id = batch.id
-            guard var window = groups[id] else { continue }
-            if window.targets != batch {
+        let batches = synced ? state.watchBatches : nil
+        for (id, saved) in groups {
+            var window = saved
+            let batch = batches?.first { $0.id == id }
+            if synced && batch == nil {
+                close(account: account, id: id)
+                continue
+            }
+            if let batch, window.targets != batch {
                 tasks[id]?.cancel()
                 window.reconcile(batch, at: now)
             }
@@ -143,7 +149,7 @@ final class WatchSchedule {
                 window.interrupt()
             }
             let due = window.due(at: now)
-            if due && tasks[id] == nil {
+            if let batch, due && tasks[id] == nil {
                 window.started = now
                 window.next.addTimeInterval(WatchWindow.interval)
                 tasks[id] = Task {
@@ -188,7 +194,7 @@ final class WatchSchedule {
                     state.saveWatches()
                 }
             }
-            if window != groups[id] { windows[account]?[id] = window }
+            if window != saved { windows[account]?[id] = window }
         }
         if windows[account] != groups { state.saveWatches() }
     }

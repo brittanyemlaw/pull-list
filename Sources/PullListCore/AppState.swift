@@ -246,8 +246,8 @@ public final class AppState {
     }
 
     func updateWatches() {
-        guard hasSyncedThisLaunch, !isPreview else { return }
-        watches.tick(state: self) { try await self.runWatch($0) }
+        guard !isPreview else { return }
+        watches.tick(state: self, synced: hasSyncedThisLaunch) { try await self.runWatch($0) }
     }
 
     public func install(_ plugins: [any PullListPlugin]) {

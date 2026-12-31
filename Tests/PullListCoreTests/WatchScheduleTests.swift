@@ -29,6 +29,50 @@ import Testing
         #expect(watch.missed == 12)
     }
 
+    @Test func restoredWindowsTrackGapsWhileWaitingForSync() throws {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let state = try preview(defaults: defaults)
+        let batch = try #require(state.watchBatches.first)
+        let now = Date.now
+        #expect(state.watches.control(.start, batch: batch, at: now))
+        try state.watches.save()
+        try state.watches.restore()
+
+        for (offset, missed) in [(0.0, 0), (1500, 3), (1500, 3), (7200, 12)] {
+            state.watches.tick(state: state, synced: false, now: now.addingTimeInterval(offset)) { _ in
+                Issue.record("Ran before sync")
+                return WatchReport(findings: [])
+            }
+            #expect(state.watches.tasks.isEmpty)
+            let saved = WatchSchedule(defaults: defaults)
+            try saved.restore()
+            let window = try #require(saved.windows[batch.account]?[batch.id])
+            #expect(window.missed == missed)
+            #expect(window.expired == (offset == 7200))
+        }
+    }
+
+    @Test func changedWorkKeepsMissesFromThePreviousSchedule() async throws {
+        let state = try preview()
+        let batch = try #require(state.watchBatches.first)
+        let key = try #require(batch.pulls.first?.key)
+        let start = Date.now
+        #expect(state.watches.control(.start, batch: batch, at: start))
+        state.watches.tick(state: state, now: start) { _ in WatchReport(findings: []) }
+        let first = try #require(state.watches.tasks[batch.id])
+        await first.value
+
+        state.annotations[key]?.rollouts["preview"]?.flags = ["different"]
+        let refresh = start.addingTimeInterval(1500)
+        state.watches.tick(state: state, now: refresh) { _ in WatchReport(findings: []) }
+        let changed = try #require(state.watches.tasks[batch.id])
+        await changed.value
+        let window = try #require(state.watches.windows[batch.account]?[batch.id])
+        #expect(window.missed == 2)
+        #expect(window.lastCheckStarted == refresh)
+        #expect(window.next == refresh.addingTimeInterval(600))
+    }
+
     @Test func relaunchResumesOnlyUnexpiredWindows() async throws {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let state = try preview(defaults: defaults)
