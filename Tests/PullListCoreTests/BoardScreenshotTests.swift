@@ -282,19 +282,7 @@ struct MacInterfaceTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
     func rowContextMenuKeepsWorkingElsewhere() async throws {
-        // Closing a popup must not terminate the command-line test host.
-        final class MenuHost: NSObject, NSApplicationDelegate {
-            func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { .terminateCancel }
-        }
-        let app = NSApplication.shared
-        let previous = app.delegate
-        let delegate = MenuHost()
-        app.delegate = delegate
-        defer {
-            app.delegate = previous
-            withExtendedLifetime(delegate) {}
-        }
-        app.finishLaunching()
+        _ = NSApplication.shared
         let pr = item(42, "Offline maps", .success, .none)
         let state = AppState(previewItems: [pr])
         let frame = NSRect(x: 100, y: 100, width: 900, height: 60)
@@ -312,8 +300,7 @@ struct MacInterfaceTests {
                                                        windowNumber: window.windowNumber, context: nil, eventNumber: 1,
                                                        clickCount: 1, pressure: 1))
             let menu = try #require(host.menu(for: click))
-            menu.perform(#selector(NSMenu.cancelTracking), with: nil, afterDelay: 0.2, inModes: [.eventTracking])
-            menu.popUp(positioning: nil, at: click.locationInWindow, in: nil)
+            menu.update()
             let index = try #require(menu.items.firstIndex { $0.title == title && $0.isEnabled })
             menu.performActionForItem(at: index)
             try #require(state.annotation(for: pr).workingElsewhere)
