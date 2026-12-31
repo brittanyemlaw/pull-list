@@ -54,4 +54,40 @@ struct WebReviewsTests {
         #expect(state.reviews.rows.first?.manual == false)
         #expect(state.webItem(key: pr.key) == nil)
     }
+
+    @Test func reviewChatNeverResumesTheBoardSessionOrAcceptsBoardCommands() async throws {
+        let state = AppState(previewItems: [pr])
+        var review = pr
+        review.reviewAccount = "preview"
+        await state.reviews.refresh(lanes: []) { _, _, _ in
+            ReviewSnapshot(account: "preview", items: [review], requested: [pr.id], direct: [], closed: [])
+        }
+        let key = review.chatKey
+        state.chats[pr.key] = ChatThread(sessionID: "owner", codespace: "remote")
+        state.chats[key] = ChatThread(sessionID: "review")
+        #expect(!state.chatOnMac(pr) && state.chatOnMac(review))
+        #expect(state.panelFromWeb(key: key, fields: ["cmd": "send", "text": "Review this"]) == "/?refused=text")
+        #expect(state.chats[key]?.messages.isEmpty == true)
+        state.chats[key]?.codespace = "remote-review"
+        state.present(.chat, for: review)
+        #expect(state.sheet?.key == key)
+        #expect(!state.canPresent(.askAutofix, for: review))
+        let html = WebPages.reviews(state.reviews.rows, account: "preview", scheme: .classic, chatIDs: [pr.id])
+        #expect(html.contains("/item?key=\(WebPages.query(key))&amp;pane=chat"))
+        let panel = try #require(state.webItem(key: key, pane: .chat))
+        #expect(panel.chatText && panel.chat?.sessionID == "review")
+        let page = WebPages.detail(panel)
+        #expect(page.contains("Ask Copilot (read-only)") && !page.contains("href=\"/actions"))
+        #expect(state.webItem(key: key, pane: .agent) == nil)
+        #expect(state.webItem(key: key) == nil)
+        for command in ["fixTest", "skipTest", "retest", "clearAgent", "nextRound", "approveAll"] {
+            #expect(state.panelFromWeb(key: key, fields: ["cmd": command]) == nil)
+        }
+        #expect(state.runFromWeb(key: key, command: "askAutofix", fields: [:]) == nil)
+        #expect(state.panelFromWeb(key: key, fields: ["cmd": "newChat"]) != nil)
+        #expect(state.chats[key] == nil && state.chats[pr.key]?.sessionID == "owner")
+        state.reviews.bind("another")
+        #expect(state.webItem(key: key, pane: .chat) == nil)
+        #expect(state.panelFromWeb(key: key, fields: ["cmd": "send", "text": "stale"]) == nil)
+    }
 }

@@ -160,10 +160,12 @@ struct SheetRequest: Identifiable, Equatable, Sendable {
 
 extension AppState {
     func present(_ kind: DetailSheet, for pr: WorkItem) {
-        sheet = SheetRequest(kind: kind, key: pr.key)
+        guard pr.reviewAccount == nil || kind == .chat else { return }
+        sheet = SheetRequest(kind: kind, key: kind == .chat ? pr.chatKey : pr.key)
     }
 
     func canPresent(_ kind: DetailSheet, for pr: WorkItem) -> Bool {
+        if pr.reviewAccount != nil { return kind == .chat && canChat(pr) }
         switch kind {
         case .agent: return agentRuns[pr.key] != nil
         case .test: return codespaceTests[pr.key] != nil
@@ -221,7 +223,8 @@ struct DetailSheetHost: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        if let pr = state.pullRequests.first(where: { $0.key == request.key }), state.canPresent(request.kind, for: pr) {
+        if let pr = state.pullRequests.first(where: { $0.key == request.key }) ?? state.reviews.chatItem(key: request.key),
+           state.canPresent(request.kind, for: pr) {
             switch request.kind {
             case .agent:
                 if let run = state.agentRuns[pr.key] { AgentResults(pr: pr, run: run, state: state) }

@@ -647,6 +647,9 @@ enum AgentPrompt {
     static func render(for pr: WorkItem, kind: AgentKind, lastRound: String? = nil, humanInput: String? = nil, plan: String? = nil, notes: String? = nil, flags: [String]? = nil, blockers: [AgentIssue]? = nil, failureLogs: [String: String] = [:], relatedCI: [String] = [], defaults: UserDefaults = .standard) -> String {
         let general = defaults.string(forKey: generalKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? defaultGeneralPrompt
         var template = current(kind, defaults: defaults)
+        if kind == .chat, pr.reviewAccount != nil {
+            template += "\n\nThis review is read-only. Suggest comments here, but never edit files or post to GitHub."
+        }
         if kind == .plan {
             if !template.contains("{lastRound}") { template += "\n\nHere's the last round:\n{lastRound}" }
             if !template.contains("{humanInput}") { template += "\n\nNew human input:\n{humanInput}" }

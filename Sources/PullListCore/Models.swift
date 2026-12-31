@@ -491,11 +491,16 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
 
     /// Only a confirmed same-repository head can be used as a branch on origin.
     var originHead: String? {
-        guard !isIssue, isCrossRepository == false, let headRef, !headRef.isEmpty, headRef != baseRef else { return nil }
+        guard reviewAccount == nil, !isIssue, isCrossRepository == false, let headRef, !headRef.isEmpty, headRef != baseRef else { return nil }
         return headRef
     }
 
     var readOnlyChat: Bool { !isIssue && originHead == nil }
+
+    var chatKey: String {
+        guard let reviewAccount else { return key }
+        return "review:\(reviewAccount):\(id)"
+    }
 
     var canRerunChecks: Bool {
         (checks == .failure || checks == .error) && !(rerunTargets ?? []).isEmpty

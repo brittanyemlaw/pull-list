@@ -441,6 +441,27 @@ func pullSearchRejectsAnIncompleteBoardWhenPaginationStalls(cursors: [String?]) 
     #expect(throws: CLIRunner.Failure.self) { try CodespaceRunner.chatSpec(pull(fork: true), scope: "test") }
 }
 
+@Test func sameRepositoryReviewUsesVerifiedPullInsteadOfWritableBranch() throws {
+    let oid = String(repeating: "b", count: 40)
+    let assigned = pull(oid: oid)
+    var review = assigned
+    review.reviewAccount = "viewer"
+    #expect(assigned.originHead == "topic" && !assigned.readOnlyChat)
+    #expect(review.readOnlyChat && review.originHead == nil)
+    let permissions = CLIRunner.permissions(readOnly: review.readOnlyChat)
+    #expect(permissions.contains("--deny-tool=shell") && permissions.contains("--deny-tool=write"))
+    #expect(!permissions.contains("--allow-all-tools"))
+    let spec = try CodespaceRunner.chatSpec(review, scope: "review")
+    guard case .pull(let head) = spec.mode else {
+        Issue.record("Review chat must use the PR ref even on the same repository")
+        return
+    }
+    #expect(!spec.needsWrite && head.oid == oid && head.ref == "refs/pull/7/head")
+    var missing = pull()
+    missing.reviewAccount = "viewer"
+    #expect(throws: CLIRunner.Failure.self) { try CodespaceRunner.chatSpec(missing, scope: "review") }
+}
+
 @Test func localCheckoutUsesRemoteDefaultAndVerifiedForkCommit() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

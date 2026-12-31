@@ -1364,10 +1364,12 @@ public final class AppState {
     }
 
     func sendChat(_ pr: WorkItem, _ text: String) {
-        guard pr.reviewAccount == nil else { return }
+        let key = pr.chatKey
+        if pr.reviewAccount != nil {
+            guard signedIn, let current = reviews.chatItem(key: key), current.headOid == pr.headOid else { return }
+        }
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty, chats[pr.key]?.isRunning != true else { return }
-        let key = pr.key
+        guard !message.isEmpty, chats[key]?.isRunning != true else { return }
         var chat = chats[key] ?? ChatThread()
         chat.messages.append(.init(role: .me, text: message, date: Date()))
         chat.progress = "starting"
@@ -1380,7 +1382,7 @@ public final class AppState {
         let resume = chat.sessionID
         let existing = chat.codespace == nil ? chat.directory : nil
         let model = AgentDispatch.model(for: .chat)
-        let scope = CLIRunner.scope(pr, "chat")
+        let scope = CLIRunner.scope(pr, pr.reviewAccount == nil ? "chat" : "review-chat")
         if !chatOnMac(pr) {
             sendCodespaceChat(pr, prompt: prompt, resume: resume, model: model, scope: scope, existing: chat.sessionID == nil ? nil : chat.directory)
             return
@@ -1407,7 +1409,7 @@ public final class AppState {
     }
 
     private func sendCodespaceChat(_ pr: WorkItem, prompt: String, resume: String?, model: String?, scope: String, existing: String?) {
-        let key = pr.key
+        let key = pr.chatKey
         let pinned = resume == nil ? nil : chats[key]?.codespace
         let scope = scope + "-" + UUID().uuidString
         runInCodespace(for: pr.repo, pinned: pinned) { codespace in
@@ -1431,20 +1433,20 @@ public final class AppState {
     }
 
     func settleChat(_ pr: WorkItem) {
-        chats[pr.key]?.settled = true
+        chats[pr.chatKey]?.settled = true
         chatStore.save(chats)
     }
 
     func clearChat(_ pr: WorkItem) {
-        if let base = chats[pr.key]?.base, base != "pending" {
+        if let base = chats[pr.chatKey]?.base, base != "pending" {
             commands.cleanUp(base, stopping: true)
         }
-        chats[pr.key] = nil
+        chats[pr.chatKey] = nil
         chatStore.save(chats)
     }
 
     func stopChat(_ pr: WorkItem) {
-        guard let base = chats[pr.key]?.base, base != "pending" else { return }
+        guard let base = chats[pr.chatKey]?.base, base != "pending" else { return }
         commands.stop(base)
     }
 
