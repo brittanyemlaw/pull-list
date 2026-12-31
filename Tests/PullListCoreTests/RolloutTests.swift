@@ -561,6 +561,37 @@ struct RolloutTests {
         #expect(cleanup.preview("me")?.token == nil)
     }
 
+    @Test func issueClosureReconcilesLostRepliesAndSkipsClosedIssues() async throws {
+        let target = RolloutIssue(key: issue, title: "Offline maps")
+        var writes = 0
+        var closed = false
+        for _ in 0..<2 {
+            try await target.closeIfOpen(lookup: { key in
+                #expect(key == issue)
+                return closed ? .closed : .open(target.title)
+            }, close: { key in
+                #expect(key == issue)
+                writes += 1
+                closed = true
+                throw URLError(.timedOut)
+            }, stillEligible: { true })
+        }
+        #expect(writes == 1)
+    }
+
+    @Test func issueClosureRechecksAfterLookup() async throws {
+        let target = RolloutIssue(key: issue, title: "Offline maps")
+        for renamed in [true, false] {
+            var eligible = true
+            await #expect(throws: GitHubError.self) {
+                try await target.closeIfOpen(lookup: { _ in
+                    eligible = renamed
+                    return .open(renamed ? "Different title" : target.title)
+                }, close: { _ in Issue.record("Stale preview wrote to GitHub") }, stillEligible: { eligible })
+            }
+        }
+    }
+
     @Test func onlyMatchingIssuesCanConfirmClosure() throws {
         let data = Data(#"{"html_url":"https://github.com/team/app/issues/1","state":"closed"}"#.utf8)
         #expect(try GitHubClient.batchIssueResponse(data, key: issue) == .closed)

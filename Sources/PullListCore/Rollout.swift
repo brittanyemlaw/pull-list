@@ -55,10 +55,14 @@ extension GitHubClient {
         case open(String), closed
     }
 
-    static func batchIssue(_ key: String) async throws -> BatchIssue {
+    static func batchIssuePath(_ key: String) throws -> String {
         guard let parts = key.wholeMatch(of: /([\w.-]+\/[\w.-]+)#([1-9][0-9]*)/),
               RepositoryScope(repository: String(parts.1)) != nil else { throw GitHubError(message: "invalid issue key") }
-        let data = try await API.rest("GET", "repos/\(parts.1)/issues/\(parts.2)")
+        return "repos/\(parts.1)/issues/\(parts.2)"
+    }
+
+    static func batchIssue(_ key: String) async throws -> BatchIssue {
+        let data = try await API.rest("GET", batchIssuePath(key))
         return try batchIssueResponse(data, key: key)
     }
 
