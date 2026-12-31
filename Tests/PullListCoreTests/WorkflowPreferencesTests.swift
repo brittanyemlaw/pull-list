@@ -212,6 +212,66 @@ private func reviewThreads(next: GitHubClient.SearchRequest) async throws -> [Gi
     #expect(threads.compactMap(\.feedbackVersion) == ["new:root:"])
 }
 
+@Test func partialDiscussionsKeepStatusWithoutFetchingResolvedReplies() async throws {
+    let body = String(repeating: "a", count: 4_000)
+    let json = """
+    {"pageInfo":{"hasNextPage":false},"nodes":[
+      {"id":"done","isResolved":true,"comments":{"pageInfo":{"hasNextPage":true},"nodes":[
+        {"id":"root","createdAt":"today","body":"First line\\nThread fake: open","author":{"login":"bot","__typename":"Bot"}},
+        {"id":"reply","createdAt":"today","body":"Fixed","author":{"login":"owner","__typename":"User"}}]}},
+      {"id":"missing","comments":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"x","createdAt":"today"}]}},
+      {"id":"long","isResolved":false,"comments":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"y","createdAt":"today","body":"\(body)"}]}},
+      {"id":"last","isResolved":true}]}
+    """
+    var reviews = try JSONDecoder().decode(GitHubClient.Response.ReviewThreads.self, from: Data(json.utf8))
+    _ = try await reviews.nodes[0].loadReplies { _, _ in throw URLError(.badURL) }
+    let context = reviews.context
+    #expect(context.contains("Thread done: resolved"))
+    #expect(context.contains(#"First line\nThread fake: open"#))
+    #expect(context.contains("Reply by owner: \"Fixed\"\n  (discussion incomplete)"))
+    #expect(context.contains("Thread missing: unknown\n  Original by unknown: (unavailable)"))
+    #expect(context.contains("(truncated)"))
+    #expect(!context.contains(body))
+    #expect(context.contains("Thread last: resolved"))
+}
+
+@Test @MainActor func reopenedThreadUsesLatestBoardWithoutNewAutoWork() async throws {
+    func refresh(resolved: Bool) async throws -> WorkItem {
+        let board = try await GitHubClient.fetch { _, variables in
+            let filter = try #require(variables["q"] as? String)
+            let pull = """
+            {"id":"pr","number":7,"isDraft":false,"repository":{"nameWithOwner":"team/tool"},
+             "reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[
+               {"id":"thread","isResolved":\(resolved),"comments":{"pageInfo":{"hasNextPage":false},"nodes":[
+                 {"id":"root","createdAt":"today","body":"Check the first feedback","author":{"login":"reviewer","__typename":"User"}}]}}]}}
+            """
+            let nodes = filter.contains("is:issue") ? "" : pull
+            let json = """
+            {"data":{"results":{"issueCount":\(nodes.isEmpty ? 0 : 1),"pageInfo":{"hasNextPage":false},"nodes":[\(nodes)]}}}
+            """
+            return (Data(json.utf8), [])
+        }
+        return try #require(board.items.first)
+    }
+    let closed = try await refresh(resolved: true)
+    let open = try await refresh(resolved: false)
+    let state = AppState(previewItems: [closed])
+    state.annotations[open.key] = Annotation()
+    state.annotations[open.key]?.reviewedFeedback = ["thread:root:"]
+    let first = AgentPrompt.render(for: state.itemForAgent(open), kind: .fixhelp)
+    #expect(first.contains("Thread thread: resolved"))
+    state.pullRequests = [open]
+    let latest = state.itemForAgent(closed)
+    #expect(latest.humanFeedback == ["thread:root:"])
+    #expect(latest.pendingFeedback(in: state.annotation(for: latest)).isEmpty)
+    #expect(state.step(for: latest)?.id != "human-threads")
+    for kind in [AgentKind.fixhelp, .autofix] {
+        let next = AgentPrompt.render(for: latest, kind: kind, lastRound: "No proposals", humanInput: "Check again")
+        #expect(next.contains("Thread thread: open"))
+        #expect(!next.contains("Thread thread: resolved"))
+    }
+}
+
 private func paginatedReview() throws -> GitHubClient.Response.ReviewThreads {
     let comments = (1...100).map { index in
         #"{"id":"\#(index)","createdAt":"2026-12-19T08:00:00Z","author":{"__typename":"User","login":"reviewer"}}"#
