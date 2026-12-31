@@ -485,6 +485,7 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
     let copilotReviewedAt: Date?
     var relations: Set<Relation>
     var parentID: String?
+    var issueLabels: [String]?
     var hasMergedPullRequest: Bool?
     var hasOpenPullRequest: Bool?
     var rerunTargets: [RerunTarget]? = nil

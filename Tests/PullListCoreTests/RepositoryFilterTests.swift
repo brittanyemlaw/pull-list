@@ -2,6 +2,93 @@ import Foundation
 import Testing
 @testable import PullListCore
 
+@MainActor @Test func labelsUseTheLinkedIssueBeforeOtherBoardFilters() {
+    var parent = item(1, "Parent", .none, .none, issue: true)
+    parent.issueLabels = ["Project"]
+    var child = item(2, "Child", .none, .none, issue: true, parent: "1", repo: "a/routes")
+    child.issueLabels = ["Other", "BUG"]
+    let linked = item(3, "Linked", .success, .changesRequested, parent: "2")
+    let free = item(4, "Free", .success, .changesRequested)
+    let bare = item(5, "Bare", .none, .none, issue: true, parent: "1")
+    var other = item(6, "Another", .none, .none, issue: true)
+    other.issueLabels = ["bug"]
+    var requested = item(7, "Requested", .success, .reviewRequired, parent: "2")
+    requested.copilot = .finished(.approved)
+    let state = AppState(previewItems: [parent, child, linked, free, bare, other, requested])
+    state.toggleReviewRequested(requested)
+    state.updateLabels(in: nil) { $0.names = ["Bug", "project"] }
+    #expect(Set(state.boardRows().map(\.id)) == ["1", "2", "3", "6", "7"])
+    state.updateLabels(in: nil) { $0.names.remove("project") }
+    #expect(state.boardRows(collapsed: ["1"], search: "Linked").map(\.id) == ["2", "3"])
+    #expect(state.boardRows(search: "Child").first?.depth == 0)
+    state.setRepository(child.repo, visible: false)
+    state.setHideRequested(true, in: nil)
+    #expect(Set(state.webRows().map(\.id)) == ["3", "6"])
+    #expect(state.labelChoices(in: nil).map { $0.lowercased() } == ["bug", "other", "project"])
+    state.setUnreadOnly(true, in: nil)
+    #expect(state.boardRows().map(\.id) == ["3"])
+    state.showAllRepositories()
+    state.setUnreadOnly(false, in: nil)
+    state.setHideRequested(false, in: nil)
+    state.updateLabels(in: nil) { $0.mode = .hide }
+    #expect(Set(state.boardRows().map(\.id)) == ["1", "4", "5"])
+    state.updateLabels(in: nil) { $0.names.removeAll() }
+    #expect(state.boardRows().count == 7)
+}
+
+@MainActor @Test func staleWebFormsCanDeselectLabelsAfterACaseChange() {
+    var issue = item(1, "Map", .none, .none, issue: true)
+    issue.issueLabels = ["bug"]
+    let state = AppState(previewItems: [issue])
+    #expect(state.setLabel("bug", selected: true, in: nil))
+
+    var other = item(2, "Trail", .none, .none, issue: true, repo: "a/routes")
+    other.issueLabels = ["Bug"]
+    state.pullRequests = [issue, other]
+    #expect(state.labelChoices(in: nil) == ["Bug"])
+    #expect(state.filterFromWeb(["label": "bug", "selected": "0"]))
+    #expect(state.labelFilter(in: nil).names.isEmpty)
+}
+
+@MainActor @Test func labelEditsPersistWithoutReplacingOtherTabSelections() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var issue = item(1, "Map", .none, .none, issue: true)
+    issue.issueLabels = ["A&B", "Map"]
+    let mac = AppState(previewItems: [issue], previewDefaults: defaults)
+    #expect(mac.setLabel("A&B", selected: true, in: nil))
+    #expect(mac.filterFromWeb(["labelMode": "hide"]))
+    let tab = try #require(mac.createTab("Copy", copying: nil, includeNew: true))
+    #expect(mac.boardRows(in: tab).isEmpty)
+    let page = WebPages.list(mac.webRows(in: tab), repositories: mac.repositories(in: tab),
+                             boardTabs: mac.boardTabs, tabID: tab, labelFilter: mac.labelFilter(in: tab),
+                             labelChoices: mac.labelChoices(in: tab))
+    #expect(page.contains("aria-pressed=\"true\">A&amp;B"))
+    #expect(page.contains("aria-pressed=\"true\">Hide</button>"))
+    #expect(page.contains("No items match these filters"))
+    #expect(page.contains("action=\"/repositories?tab=\(tab)\"><input type=\"hidden\" name=\"clearLabels\""))
+    #expect(page.components(separatedBy: "<main").last?.contains("Clear labels") == true)
+    #expect(mac.filterFromWeb(["label": "Map", "selected": "1"], in: tab))
+    #expect(mac.filterFromWeb(["show": "all"], in: tab))
+    #expect(!mac.filterFromWeb(["label": "Unknown", "selected": "1"], in: tab))
+    #expect(!mac.filterFromWeb(["labelMode": "hide", "clearLabels": "1"], in: tab))
+    let next = AppState(previewItems: [], previewDefaults: defaults)
+    #expect(next.labelFilter(in: nil) == LabelFilter(mode: .hide, names: ["A&B"]))
+    #expect(next.labelChoices(in: tab) == ["A&B", "Map"])
+    #expect(next.filterFromWeb(["label": "A&B", "selected": "0"], in: tab))
+    #expect(next.labelFilter(in: tab) == LabelFilter(mode: .hide, names: ["Map"]))
+    #expect(next.filterFromWeb(["clearLabels": "1"], in: tab))
+    #expect(next.labelChoices(in: tab).isEmpty)
+    next.removeTab(tab)
+    #expect(!next.filterFromWeb(["clearLabels": "1"], in: tab))
+    #expect(!next.filterFromWeb(["labelMode": "showOnly"], in: tab))
+    #expect(next.labelFilter(in: nil) == LabelFilter(mode: .hide, names: ["A&B"]))
+    next.signedIn = false
+    let restored = AppState(previewItems: [issue], previewDefaults: defaults)
+    #expect(restored.labelFilter(in: nil) == LabelFilter())
+}
+
 @MainActor @Test func hideRequestedFollowsTheMainPillAcrossRefreshes() async {
     var pr = item(1, "Map", .success, .reviewRequired)
     pr.copilot = .finished(.approved)
@@ -78,6 +165,7 @@ import Testing
     #expect(unread.contains("No unread items in visible repositories"))
     mac.setHideRequested(true, in: nil)
     #expect(!mac.hideRequested(in: old))
+    #expect(mac.labelFilter(in: old) == LabelFilter())
     #expect(mac.webRows().isEmpty)
     #expect(mac.webRows(in: old).count == 1)
     let copy = try #require(mac.createTab("Copy", copying: nil, includeNew: true))

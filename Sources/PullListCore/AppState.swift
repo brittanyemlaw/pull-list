@@ -29,6 +29,12 @@ public final class AppState {
     private var boardHideRequested: Bool {
         didSet { boardDefaults?.set(boardHideRequested, forKey: "boardHideRequested") }
     }
+    private var boardLabelFilter: LabelFilter {
+        didSet {
+            boardDefaults?.set(boardLabelFilter.names.sorted(), forKey: "boardLabels")
+            boardDefaults?.set(boardLabelFilter.mode.rawValue, forKey: "boardLabelMode")
+        }
+    }
     private var hiddenRepositories: Set<String> {
         didSet { boardDefaults?.set(hiddenRepositories.sorted(), forKey: "hiddenRepositories") }
     }
@@ -87,6 +93,7 @@ public final class AppState {
                 showAllRepositories()
                 boardUnreadOnly = false
                 boardHideRequested = false
+                boardLabelFilter = LabelFilter()
                 boardTabs = []
                 knownRepositories = []
             }
@@ -148,6 +155,10 @@ public final class AppState {
         boardDefaults = defaults
         boardUnreadOnly = defaults?.bool(forKey: "boardUnreadOnly") ?? false
         boardHideRequested = defaults?.bool(forKey: "boardHideRequested") ?? false
+        boardLabelFilter = LabelFilter(
+            mode: defaults?.string(forKey: "boardLabelMode").flatMap(LabelFilter.Mode.init(rawValue:)) ?? .showOnly,
+            names: Set(defaults?.stringArray(forKey: "boardLabels") ?? [])
+        )
         if let defaults { boardColorScheme = .load(from: defaults) }
         let hidden = Set((defaults?.stringArray(forKey: "hiddenRepositories") ?? []).map { $0.lowercased() })
         hiddenRepositories = hidden
@@ -294,7 +305,8 @@ public final class AppState {
         let visible = boardTab(source)?.visible ?? knownRepositories.subtracting(hiddenRepositories)
         let id = UUID()
         boardTabs.append(BoardTab(id: id, name: name, includeNew: includeNew, visible: visible,
-                                  unreadOnly: unreadOnly(in: source), hideRequested: hideRequested(in: source)))
+                                  unreadOnly: unreadOnly(in: source), hideRequested: hideRequested(in: source),
+                                  labelFilter: labelFilter(in: source)))
         return id
     }
 
@@ -388,12 +400,51 @@ public final class AppState {
         return true
     }
 
+    func labelFilter(in id: UUID?) -> LabelFilter {
+        guard let tab = boardTab(id) else { return boardLabelFilter }
+        return tab.labelFilter ?? LabelFilter()
+    }
+
+    func labelChoices(in id: UUID?) -> [String] {
+        let labels = pullRequests.filter(\.isIssue).flatMap { $0.issueLabels ?? [] }
+        let choices = labelFilter(in: id).names.union(labels).sorted()
+        var seen = Set<String>()
+        return choices.filter { seen.insert($0.folding(options: .caseInsensitive, locale: nil)).inserted }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    @discardableResult
+    func updateLabels(in id: UUID?, _ change: (inout LabelFilter) -> Void) -> Bool {
+        guard signedIn else { return false }
+        var filter = labelFilter(in: id)
+        change(&filter)
+        if let id {
+            guard let index = boardTabs.firstIndex(where: { $0.id == id }) else { return false }
+            boardTabs[index].labelFilter = filter
+        } else {
+            boardLabelFilter = filter
+        }
+        return true
+    }
+
+    @discardableResult
+    func setLabel(_ name: String, selected: Bool, in id: UUID?) -> Bool {
+        guard labelChoices(in: id).contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else { return false }
+        return updateLabels(in: id) { filter in
+            filter.names = filter.names.filter { $0.caseInsensitiveCompare(name) != .orderedSame }
+            if selected { filter.names.insert(name) }
+        }
+    }
+
     func boardRows(collapsed: Set<String> = [], search: String = "", in id: UUID? = nil) -> [BoardRow] {
         let tab = boardTab(id)
         let unread = unreadOnly(in: id)
         let hide = hideRequested(in: id)
+        let labels = labelFilter(in: id)
+        let matching = labels.matchingIssues(in: pullRequests)
         let visible = sorted.filter {
-            isRepositoryVisible($0.repo, in: tab) && (!unread || isUnread($0)) &&
+            isRepositoryVisible($0.repo, in: tab) && labels.includes($0, matching: matching) &&
+                (!unread || isUnread($0)) &&
                 (!hide || $0.isIssue || mainPill(for: $0)?.isRequested != true)
         }
         return BoardRow.rows(visible, collapsed: collapsed, search: search, annotations: annotations)
@@ -2341,6 +2392,16 @@ public final class AppState {
         }
         if fields == ["hideRequested": "1"] || fields == ["hideRequested": "0"] {
             return setHideRequested(fields["hideRequested"] == "1", in: id)
+        }
+        if fields == ["clearLabels": "1"] {
+            return updateLabels(in: id) { $0.names.removeAll() }
+        }
+        if fields.count == 1, let value = fields["labelMode"], let mode = LabelFilter.Mode(rawValue: value) {
+            return updateLabels(in: id) { $0.mode = mode }
+        }
+        if fields.count == 2, let name = fields["label"], let selected = fields["selected"],
+           selected == "0" || selected == "1" {
+            return setLabel(name, selected: selected == "1", in: id)
         }
         if fields == ["show": "all"] {
             showAllRepositories(in: id)

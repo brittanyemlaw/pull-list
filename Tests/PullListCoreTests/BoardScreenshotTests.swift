@@ -235,8 +235,110 @@ func item(_ number: Int, _ title: String, _ checks: CheckState, _ review: Review
     try #require(table(in: host)?.numberOfRows == count)
 }
 
+@MainActor private final class MenuSelection: NSObject {
+    let title: String
+    var selected = false
+
+    init(_ title: String) {
+        self.title = title
+    }
+
+    @objc func opened(_ notification: Notification) {
+        guard let menu = notification.object as? NSMenu else { return }
+        // AppKit runs a nested event loop while the menu is open.
+        perform(#selector(choose(_:)), with: menu, afterDelay: 0, inModes: [.eventTracking, .default])
+    }
+
+    @objc private func choose(_ menu: NSMenu) {
+        menu.cancelTracking()
+        guard menu.item(withTitle: "Clear labels") != nil else { return }
+        guard let item = menu.item(withTitle: title), item.isEnabled, !item.isHidden else {
+            Issue.record("Couldn't select \(title) from \(menu.items.map(\.title))")
+            return
+        }
+        menu.performActionForItem(at: menu.index(of: item))
+        selected = true
+    }
+}
+
+@MainActor private enum LabelMenuTest {
+    static func run() throws {
+        _ = NSApplication.shared
+        var maps = item(40, "Offline maps", .none, .none, issue: true)
+        maps.issueLabels = ["Maps & trails"]
+        let linked = item(41, "Download regions", .success, .none, parent: maps.id)
+        let other = item(42, "Settings", .none, .none, issue: true)
+        let state = AppState(previewItems: [maps, linked, other])
+        let frame = NSRect(x: 0, y: 0, width: 1180, height: 480)
+        let window = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: ContentView(state: state))
+        window.contentView = host
+        window.setContentSize(frame.size)
+        NSApp.setActivationPolicy(.accessory)
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+
+        @MainActor func menus(in view: NSView) -> [NSPopUpButton] {
+            if let button = view as? NSPopUpButton { return [button] }
+            return view.subviews.flatMap { menus(in: $0) }
+        }
+
+        let choose: @MainActor @Sendable (String) throws -> Void = { title in
+            let selection = MenuSelection(title)
+            NotificationCenter.default.addObserver(selection, selector: #selector(MenuSelection.opened(_:)),
+                                                   name: NSMenu.didBeginTrackingNotification, object: nil)
+            defer { NotificationCenter.default.removeObserver(selection) }
+            // SwiftUI populates the icon-only menus only when they open.
+            for button in menus(in: host) where button.isEnabled && !button.isHiddenOrHasHiddenAncestor {
+                button.performClick(nil)
+                if selection.selected { break }
+            }
+            try #require(selection.selected, "Menu did not select \(title)")
+        }
+
+        let all: Set<String> = [maps.id, linked.id, other.id]
+        let matching: Set<String> = [maps.id, linked.id]
+        let steps: [(rows: Set<String>, next: String?)] = [
+            (all, "Maps & trails"), (matching, "Hide"), ([other.id], "Show only"),
+            (matching, "Maps & trails"), (all, nil)
+        ]
+        var step = 0
+        var attempts = 0
+        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                window.layoutIfNeeded()
+                let (expected, next) = steps[step]
+                let rows = Set(state.boardRows().map(\.id))
+                guard let list = table(in: host), list.numberOfRows == expected.count,
+                      list.rows(in: list.visibleRect).length == expected.count, rows == expected else {
+                    attempts += 1
+                    if attempts < 30 { return }
+                    Issue.record("Menu step \(step): expected \(expected), got \(rows)")
+                    exit(1)
+                }
+                guard let next else { exit(42) }
+                do {
+                    try choose(next)
+                    step += 1
+                    attempts = 0
+                } catch {
+                    Issue.record(error)
+                    exit(1)
+                }
+            }
+        }
+        NSApp.run()
+    }
+}
+
 @Suite(.serialized) @MainActor
 struct MacInterfaceTests {
+    @Test func nativeLabelMenuFiltersBoardRows() async {
+        await #expect(processExitsWith: .exitCode(42)) {
+            try await LabelMenuTest.run()
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ||
                    ProcessInfo.processInfo.environment["PULL_LIST_HOVER"] == "1"))
     func agentDiskTooltip() async {
@@ -355,6 +457,7 @@ struct MacInterfaceTests {
         item(45, "Add a keyboard shortcut to recenter the map", .success, .none, draft: true),
     ], previewDefaults: defaults)
 
+    state.pullRequests[0].issueLabels = ["Maps & trails"]
     for name in ["Maps", "Trail maintenance", "Route planning", "Offline downloads"] {
         _ = try #require(state.createTab(name, copying: nil, includeNew: true))
     }
@@ -657,7 +760,8 @@ struct MacInterfaceTests {
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: assets) }
     let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
-                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
+                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs,
+                             labelFilter: state.labelFilter(in: nil), labelChoices: state.labelChoices(in: nil))
         .replacingOccurrences(of: "\"/logo.svg\"", with: "\"logo.svg\"")
         .replacingOccurrences(of: "\"/app.js\"", with: "\"app.js\"")
     let page = assets.appendingPathComponent("web.html")
@@ -741,6 +845,21 @@ struct MacInterfaceTests {
         #expect(location == "/?tab=\(created.id)")
         #expect(created.includeNew && created.name == "Routes")
         if state.pullRequests.contains(where: { $0.number == 42 }) {
+            let labelSubmission = try await web.evaluateJavaScript("""
+            (() => {
+              const summary = document.querySelector('.labels summary');
+              summary.click();
+              const label = document.querySelector('.labels[open] input[name=label]');
+              if (!label || label.form.getBoundingClientRect().right > innerWidth) return null;
+              summary.click();
+              return new URLSearchParams(new FormData(label.form)).toString();
+            })()
+            """)
+            let labelFields = WebPages.form(try #require(labelSubmission as? String))
+            #expect(labelFields == ["label": "Maps & trails", "selected": "1"])
+            #expect(preview.filterFromWeb(labelFields, in: created.id))
+            #expect(Set(preview.webRows(in: created.id).map(\.id)) == ["40", "41", "42"])
+            #expect(preview.boardRows().count == state.pullRequests.count)
             let cancelled = try await web.evaluateJavaScript("""
             (() => {
               const button = document.querySelector('button.merge');

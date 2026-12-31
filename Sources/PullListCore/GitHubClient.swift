@@ -56,6 +56,7 @@ enum GitHubClient {
       updatedAt
       body
       issueType { name }
+      labels(first: 100) { nodes { name } pageInfo { hasNextPage endCursor } }
       repository { nameWithOwner defaultBranchRef { name } }
       subIssuesSummary { total completed }
       parent { id parent { id parent { id } } }
@@ -372,8 +373,12 @@ enum GitHubClient {
         }
         let childNodes = try await childIssues(ids: childIDs(assignedNodes, viewer: viewer), request: request)
         // Expand assigned issues before filtering so their eligible children stay on the board.
-        let issueRows = (assignedNodes.map { ($0, Relation.assigned) } + childNodes.map { ($0, Relation.subIssue) })
+        var issueRows = (assignedNodes.map { ($0, Relation.assigned) } + childNodes.map { ($0, Relation.subIssue) })
             .filter { $0.0.isOpen && !hiddenIssueTypes.contains($0.0.issueType?.name.lowercased() ?? "") }
+        var labelWarnings: [String] = []
+        for index in issueRows.indices {
+            labelWarnings += try await issueRows[index].0.loadLabels(request: request)
+        }
         let issueNodes = issueRows.map(\.0)
         let issueIDs = Set(issueNodes.compactMap(\.id))
         let issues = issueRows
@@ -399,6 +404,7 @@ enum GitHubClient {
                     relations: [relation]
                 )
                 item.baseRef = node.repository?.defaultBranchRef?.name
+                item.issueLabels = node.labels?.nodes.map(\.name)
                 item.parentID = node.ancestorIDs.first(where: issueIDs.contains)
                 item.hasMergedPullRequest = node.timelineItems?.nodes.contains { $0.pullRequest?.state == "MERGED" }
                 item.hasOpenPullRequest = node.timelineItems?.nodes.contains { $0.pullRequest?.state == "OPEN" }
@@ -428,7 +434,7 @@ enum GitHubClient {
             ))
         })
         var warnings: [String] = []
-        for message in authored.warnings + assigned.warnings + issueResponse.warnings where !warnings.contains(message) {
+        for message in authored.warnings + assigned.warnings + issueResponse.warnings + labelWarnings where !warnings.contains(message) {
             warnings.append(message)
         }
         let pulls = await resolve(byID, lanes: lanes, parents: issueForPull)
@@ -1040,6 +1046,14 @@ enum GitHubClient {
         }
     }
 
+    private struct LabelResponse: Decodable {
+        struct Payload: Decodable {
+            struct Node: Decodable { let labels: Response.IssueNode.Labels }
+            let node: Node
+        }
+        let data: Payload
+    }
+
     private struct ChildIssueResponse: Decodable {
         struct Payload: Decodable {
             let results: [Response.IssueNode?]
@@ -1076,6 +1090,36 @@ enum GitHubClient {
         }
 
         struct IssueNode: Decodable {
+            struct Labels: Decodable {
+                struct Label: Decodable { let name: String }
+                var nodes: [Label]
+                var pageInfo: PageInfo
+            }
+            var labels: Labels?
+
+            mutating func loadLabels(request: SearchRequest) async throws -> [String] {
+                guard let id, var labels, labels.pageInfo.hasNextPage else { return [] }
+                var warnings: [String] = []
+                var seen = Set<String>()
+                while labels.pageInfo.hasNextPage {
+                    guard let cursor = labels.pageInfo.endCursor, !cursor.isEmpty, seen.insert(cursor).inserted else {
+                        throw GitHubError(message: "GitHub didn't return a new cursor for issue labels.")
+                    }
+                    let result = try await request("""
+                    query($id: ID!, $after: String!) {
+                      node(id: $id) { ... on Issue {
+                        labels(first: 100, after: $after) { nodes { name } pageInfo { hasNextPage endCursor } }
+                      } }
+                    }
+                    """, ["id": id, "after": cursor])
+                    let next = try JSONDecoder().decode(LabelResponse.self, from: result.data).data.node.labels
+                    labels.nodes += next.nodes
+                    labels.pageInfo = next.pageInfo
+                    warnings += result.warnings
+                }
+                self.labels = labels
+                return warnings
+            }
             struct IssueType: Decodable { let name: String }
             struct Repo: Decodable {
                 struct Ref: Decodable { let name: String? }

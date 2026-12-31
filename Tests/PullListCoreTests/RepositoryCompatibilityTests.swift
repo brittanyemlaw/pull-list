@@ -255,10 +255,20 @@ private func pull(
 }
 
 @Test func boardCombinesAllSearchPagesBeforeLinkingIssues() async throws {
-    let board = try await GitHubClient.fetch { _, variables in
+    let board = try await GitHubClient.fetch { query, variables in
+        if let id = variables["id"] as? String {
+            #expect(id == "child")
+            #expect(variables["after"] as? String == "more")
+            let json = #"{"data":{"node":{"labels":{"nodes":[{"name":"later"}],"pageInfo":{"hasNextPage":false}}}}}"#
+            return (Data(json.utf8), ["label warning"])
+        }
         if let ids = variables["ids"] as? [String] {
             #expect(ids == ["child"])
-            let json = #"{"data":{"results":[{"id":"child","number":32,"state":"OPEN","parent":{"id":"i31"}}]}}"#
+            #expect(query.contains("labels(first:"))
+            let json = """
+            {"data":{"results":[{"id":"child","number":32,"state":"OPEN","parent":{"id":"i31"},
+             "labels":{"nodes":[{"name":"first"}],"pageInfo":{"hasNextPage":true,"endCursor":"more"}}}]}}
+            """
             return (Data(json.utf8), [])
         }
         let filter = try #require(variables["q"] as? String)
@@ -273,6 +283,7 @@ private func pull(
             if issues && index == 31 {
                 return """
                 {"id":"i31","number":31,"subIssues":{"nodes":[{"id":"child","state":"OPEN","assignees":{"nodes":[]}}]},
+                 "labels":{"nodes":[{"name":"parent"}],"pageInfo":{"hasNextPage":false}},
                  "timelineItems":{"nodes":[{"source":{"id":"p31","state":"OPEN"}}]}}
                 """
             }
@@ -290,10 +301,12 @@ private func pull(
     let child = try #require(board.items.first { $0.id == "child" })
     #expect(child.relations == [.subIssue])
     #expect(child.parentID == "i31")
+    #expect(child.issueLabels == ["first", "later"])
+    #expect(board.items.first { $0.id == "i31" }?.issueLabels == ["parent"])
     let pull = try #require(board.items.first { $0.id == "p31" })
     #expect(pull.relations == [.authored, .assigned])
     #expect(pull.parentID == "i31")
-    #expect(board.warnings == ["partial issue detail"])
+    #expect(board.warnings == ["partial issue detail", "label warning"])
 }
 
 @Test func boardLinksPullRequestsFromLaterChildBatches() async throws {
