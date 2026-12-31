@@ -54,7 +54,7 @@ struct ReviewRow: Identifiable, Sendable {
         if item.review == .changesRequested {
             result.append(.init(symbol: item.review.symbol, text: item.review.label, tint: scheme.review(.state(item.review))))
         }
-        if item.humanFeedback?.isEmpty == false || item.copilot.verdict?.wantsAction == true {
+        if item.reviewFeedback?.isEmpty == false || item.humanFeedback?.isEmpty == false || item.copilot.verdict?.wantsAction == true {
             result.append(.init(symbol: "bubble.left", text: "Open findings", tint: scheme.blockedTest))
         }
         for lane in lanes where lane.hidden != true {
