@@ -27,6 +27,7 @@ extension AgentKind {
         case .test: return "Codespace test"
         case .chat: return "Ask Copilot"
         case .focus: return "Focus"
+        case .watch: return "Watch"
         }
     }
 
@@ -40,12 +41,15 @@ extension AgentKind {
         case .test: return "shippingbox"
         case .chat: return "bubble.left.and.bubble.right"
         case .focus: return "scope"
+        case .watch: return "waveform.path.ecg"
         }
     }
 
     /// Why this agent can't run in an environment yet, or nil if it can.
     func unsupported(in environment: AgentEnvironment) -> String? {
         switch (self, environment) {
+        case (.watch, .app), (.watch, .cloud):
+            return "Watch requires Copilot CLI with restricted tools."
         case (.focus, .app), (.focus, .cloud):
             return "Focus needs Copilot CLI to return a choice without using tools."
         case (.autofix, .app), (.fixhelp, .app):
@@ -72,6 +76,7 @@ extension AgentKind {
 
     /// What the agent can reach and change in an environment.
     func access(in environment: AgentEnvironment) -> String {
+        if self == .watch { return "Reads rollout evidence with approved tools only. A Codespace may start and incur charges. Runs on this Mac if the repositories don't share an agent group." }
         if self == .adr { return AgentKind.build.access(in: environment) + " It writes an ADR from the plan rather than the implementation." }
         if self == .focus { return "Uses the scoped board summary without tools or repository checkouts. A Codespace can start automatically and incur charges." }
         switch (self, environment) {
@@ -205,7 +210,7 @@ enum AgentDispatch {
         switch kind {
         case .plan, .build, .adr: return old
         case .autofix, .fixhelp: return old == .cli ? .cli : .cloud
-        case .test, .chat, .focus: return .cli
+        case .test, .chat, .focus, .watch: return .cli
         }
     }
 }

@@ -11,6 +11,7 @@ struct CodespaceSnapshot: Sendable {
 @Observable
 public final class AppState {
     let focus = Focus()
+    var watchReservations: Set<String> = []
     private var focusSettingsRevision = 0
     var pullRequests: [WorkItem] = [] {
         didSet { rememberRepositories() }
@@ -2511,7 +2512,7 @@ public final class AppState {
         errorMessage = "your tags \(reason). a copy is saved at annotations.recovered.json"
     }
 
-    private func save() {
+    func save() {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(annotations) else { return }

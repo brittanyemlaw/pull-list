@@ -76,6 +76,7 @@ struct SettingsFile: Codable {
     private func validate() throws {
         guard version == 1 else { throw Failure(message: "Unsupported settings version: \(version).") }
         var expected = Set(AgentKind.allCases)
+        if !agents.contains(where: { $0.kind == .watch }) { expected.remove(.watch) }
         if focusScope == nil && focusEnabled == nil { expected.remove(.focus) }
         guard agents.count == expected.count, Set(agents.map(\.kind)) == expected,
               (focusScope == nil) == (focusEnabled == nil) else {
@@ -133,10 +134,10 @@ struct SettingsFile: Codable {
         codespaces.store(pools, encoded: poolData)
         defaults.set(focusEnabled ?? false, forKey: FocusRequest.enabledKey)
         defaults.set(focusScope?.rawValue ?? "*", forKey: FocusRequest.scopeKey)
-        if focusScope == nil {
-            defaults.removeObject(forKey: AgentDispatch.environmentKey(.focus))
-            defaults.removeObject(forKey: AgentDispatch.modelKey(.focus))
-            defaults.removeObject(forKey: AgentPrompt.key(.focus))
+        for kind in AgentKind.allCases where !agents.contains(where: { $0.kind == kind }) {
+            defaults.removeObject(forKey: AgentDispatch.environmentKey(kind))
+            defaults.removeObject(forKey: AgentDispatch.modelKey(kind))
+            defaults.removeObject(forKey: AgentPrompt.key(kind))
         }
         for agent in agents {
             defaults.set(agent.environment.rawValue, forKey: AgentDispatch.environmentKey(agent.kind))

@@ -1,7 +1,16 @@
 import Foundation
 
 struct RolloutNote: Codable, Equatable, Sendable {
-    var batchTitle: String?
+    var batchTitle: String? {
+        didSet {
+            if batchTitle == nil {
+                batchID = nil
+                batchName = nil
+            }
+        }
+    }
+    var batchID: UUID?
+    var batchName: String?
     var issue: String?
     var fromBuild: Bool?
     var flags: [String]?
@@ -14,6 +23,8 @@ struct RolloutRow: Identifiable, Sendable {
     let flags: RolloutFlags
     let shared: Set<String>
     let verified: Bool
+    var batchID = "default"
+    var batchName = "Default"
 
     var url: URL? {
         guard let parts = id.wholeMatch(of: /([\w.-]+\/[\w.-]+)#([1-9][0-9]*)/),
@@ -44,9 +55,38 @@ extension AppState {
         let counts = Dictionary(grouping: batch.flatMap(\.flags.names), by: { $0 })
         let shared = Set(counts.filter { $0.value.count > 1 }.keys)
         return batch.sorted { $0.key < $1.key }.map { item in
-            RolloutRow(id: item.key, account: account, title: item.title, flags: item.flags,
-                       shared: shared, verified: verifiedBatch.contains(item.key))
+            let note = notes[item.key]
+            var row = RolloutRow(id: item.key, account: account, title: item.title, flags: item.flags,
+                                 shared: shared, verified: verifiedBatch.contains(item.key))
+            if let id = note?.batchID {
+                row.batchID = id.uuidString
+                row.batchName = note?.batchName ?? id.uuidString
+            }
+            return row
         }
+    }
+
+    @discardableResult
+    func moveRollout(_ key: String, to batchID: String?, newName: String? = nil) -> Bool {
+        guard let rows = rolloutRows, let source = rows.first(where: { $0.id == key }),
+              var note = annotations[key]?.rollouts[source.account] else { return false }
+        if let newName {
+            let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard batchID == nil, !name.isEmpty else { return false }
+            note.batchID = UUID()
+            note.batchName = name
+        } else if let batchID, batchID != "default" {
+            guard let target = rows.first(where: { $0.batchID == batchID }),
+                  let id = UUID(uuidString: batchID) else { return false }
+            note.batchID = id
+            note.batchName = target.batchName
+        } else {
+            note.batchID = nil
+            note.batchName = nil
+        }
+        annotations[key]?.rollouts[source.account] = note
+        save()
+        return true
     }
 }
 

@@ -237,14 +237,14 @@ enum CodespaceRunner {
     }
 
     /// Starts the copilot cli in the background in the codespace and returns a local base path for it.
-    static func start(codespace: String, prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false, toolFree: Bool = false) throws -> String {
-        if toolFree {
-            try CLIRunner.requireToolFreeCLI(ssh(codespace, "copilot --version", timeout: 30), on: codespace)
+    static func start(codespace: String, prompt: String, directory: String, extraDirs: [String], model: String?, denied: [String], resume: String? = nil, readOnly: Bool = false, toolFree: Bool = false, watch: Bool = false) throws -> String {
+        if toolFree || watch {
+            try CLIRunner.requireToolFreeCLI(ssh(codespace, "copilot --version", timeout: 30), on: codespace, agent: watch ? "Watch" : "Focus")
             try Task.checkCancellation()
         }
         let id = UUID().uuidString
         let remoteBase = "\(root)/runs/\(id)"
-        let input = try CLIRunner.PromptInput(prompt, toolFree: toolFree)
+        let input = try CLIRunner.PromptInput(prompt, toolFree: toolFree || watch)
         var args = ["copilot", "--no-ask-user", "--output-format", "json"]
         let upload: String
         if input.stdin != nil {
@@ -257,7 +257,7 @@ enum CodespaceRunner {
             upload = "echo \(Data(prompt.utf8).base64EncodedString()) | base64 -d > \(remoteBase).prompt"
             args += ["-p", "\"$(cat \(remoteBase).prompt)\""]
         }
-        args += CLIRunner.permissions(readOnly: readOnly, toolFree: toolFree).map(quoted)
+        args += CLIRunner.permissions(readOnly: readOnly, toolFree: toolFree, watch: watch).map(quoted)
         if let model { args += ["--model", quoted(model)] }
         if let resume { args += ["--resume", quoted(resume)] }
         for dir in extraDirs { args += ["--add-dir", quoted(dir)] }
