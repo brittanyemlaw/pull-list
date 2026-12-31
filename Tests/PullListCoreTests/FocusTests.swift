@@ -70,7 +70,7 @@ struct FocusTests {
         await state.focus.task?.value
         #expect(state.focus.key == issue.key)
         state.pullRequests.reverse()
-        state.annotations[outside.key] = Annotation(priority: .high)
+        state.annotations[outside.key] = Annotation(priority: .blocked)
         state.focus.update(snapshot()) { _ in Issue.record("Duplicate request"); return "NONE" }
         await state.focus.task?.value
         #expect(state.focus.key == issue.key)

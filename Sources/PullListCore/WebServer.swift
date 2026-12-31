@@ -663,7 +663,6 @@ enum WebPages {
     .emoji { grid-area: emoji; font-size: 24px; line-height: 30px; text-align: center; }
     .main { grid-area: main; min-width: 0; }
     .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; color: inherit; text-decoration: none; padding: 2px 0; }
-    .title.high { font-weight: 700; }
     .meta { font-size: 13px; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .num { font: 600 13px ui-monospace, monospace; color: color-mix(in srgb, CanvasText 70%, Canvas); background: color-mix(in srgb, var(--kind-tint) 16%, transparent); border-radius: 5px; padding: 2px 6px; margin-right: 6px; }
     .num.issue { --kind-tint: #4493f8; }
@@ -722,10 +721,6 @@ enum WebPages {
     .item ul.menu form { margin: 0; }
     .item ul.menu button, .item ul.menu a { display: flex; width: 100%; justify-content: space-between; align-items: center; min-height: 46px; padding: 10px 14px; border: 0; border-radius: 0; background: transparent; color: inherit; text-align: left; text-decoration: none; font-size: 16px; }
     .item ul.menu button:active, .item ul.menu a:active { background: var(--line); }
-    .item .prio { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-    .item .prio form { margin: 0; }
-    .item .prio button { width: 100%; padding: 10px 2px; background: transparent; color: inherit; font-size: 15px; overflow-wrap: normal; white-space: nowrap; }
-    .item .prio button.on { background: var(--accent); border-color: var(--accent); color: white; }
     .item form.text { display: grid; gap: 8px; margin: 0; }
     .item textarea { font: inherit; font-size: 16px; min-height: 96px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: inherit; }
     .item form.text button { justify-self: end; background: var(--accent); border-color: var(--accent); color: white; font-weight: 600; }
@@ -1112,9 +1107,6 @@ enum WebPages {
                 break
             }
         }
-        let priorities = Priority.allCases.map { priority in
-            "<form class=\"act\" method=\"post\" action=\"/menu\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><input type=\"hidden\" name=\"cmd\" value=\"priority:\(priority.rawValue)\"><button type=\"submit\"\(row.priority == priority.rawValue ? " class=\"on\" aria-pressed=\"true\"" : "")>\(escape(priority.label))</button></form>"
-        }.joined()
         return """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="Canvas"><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>#\(row.number) · Pull List</title>\(style)</head><body>
         <header><a class="back" href="/">‹ Pull List</a></header>
@@ -1122,7 +1114,6 @@ enum WebPages {
         \(pillStyle)
         <div class="meta">\(escape(row.repo))</div>
         <div class="pillcell">\(row.pill.map { pillCell($0, key: key, url: row.url) } ?? "")</div>
-        <h3>Priority</h3><div class="prio">\(priorities)</div>
         <h3>Actions</h3><ul class="menu"><li><a href="\(escape(row.url))" target="_blank" rel="noopener noreferrer">Open on GitHub<span>↗</span></a></li>\(menu.joined())</ul>
         \(forms.joined())</main><script src="/app.js"></script></body></html>
         """
@@ -1268,7 +1259,7 @@ enum WebPages {
                 childCount = count
             }
             let dimClass = row.pill?.tint.rgb == nil ? "dim" : "dim-content"
-            let classes = [row.needsYou ? "you" : nil, row.focused ? "focus" : nil, row.priority == "low" || row.priority == "blocked" ? dimClass : nil].compactMap { $0 }.joined(separator: " ")
+            let classes = [row.needsYou ? "you" : nil, row.focused ? "focus" : nil, row.priority == "blocked" ? dimClass : nil].compactMap { $0 }.joined(separator: " ")
             let lanes = row.lanes.map { " · \(escape($0))" }.joined()
             let shipping = row.mergeOffer.map(mergeButton)
                 ?? row.queueLabel.map { "<span class=\"pill queue\">\(escape($0))</span>" } ?? ""
@@ -1277,7 +1268,7 @@ enum WebPages {
             """
             return """
             <li id="\(anchor(row.key))" class="\(classes)" \(depth)><div class="emoji">\(escape(row.emoji))\(disclosure)</div><div class="main">\
-            <a class="title\(row.priority == "high" ? " high" : "")" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num \(row.isIssue ? "issue" : "pr")">#\(row.number)</span>\(escape(row.title))</a>\
+            <a class="title" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num \(row.isIssue ? "issue" : "pr")">#\(row.number)</span>\(escape(row.title))</a>\
             <div class="meta">\(row.focused ? "Copilot Focus · " : "")\(escape(row.repo))\(row.isIssue ? " · issue" : "")\(row.priority == "normal" ? "" : " · \(escape(row.priority))")\(lanes)</div></div>\
             <div class="pillcell">\(shipping)\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>\
             <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></li>

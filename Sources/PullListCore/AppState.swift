@@ -409,9 +409,9 @@ public final class AppState {
             }
         case .priority:
             return pullRequests.sorted {
-                let a = annotation(for: $0).priority.rank
-                let b = annotation(for: $1).priority.rank
-                return a == b ? $0.updatedAt > $1.updatedAt : a < b
+                let a = annotation(for: $0).priority
+                let b = annotation(for: $1).priority
+                return a == b ? $0.updatedAt > $1.updatedAt : a == .normal
             }
         case .repository:
             return pullRequests.sorted {
@@ -591,7 +591,6 @@ public final class AppState {
                 guard session == pendingAccount else { return }
             }
             clearSettledReviewRequests(for: pullRequests)
-            clearStaleWorking(for: pullRequests)
             lastRefreshed = Date()
             hasSyncedThisLaunch = true
             saveCache()
@@ -661,31 +660,6 @@ public final class AppState {
         try? FileManager.default.removeItem(at: cacheURL)
     }
 
-    func isWorking(on pr: WorkItem) -> Bool {
-        Attention.isWorking(
-            on: pr,
-            annotation: annotation(for: pr),
-            externalWork: pluginWork(pr) || agentRuns[pr.key]?.isActive == true
-        )
-    }
-
-    private func pluginWork(_ pr: WorkItem) -> Bool {
-        plugins.contains { $0.isWorking(on: pr) }
-    }
-
-    func toggleWorking(_ pr: WorkItem) {
-        if isWorking(on: pr) {
-            update(pr) { $0.workingMarker = nil; $0.workingSince = nil }
-        } else {
-            update(pr) { $0.workingMarker = pr.progressMarker; $0.workingSince = Date() }
-        }
-    }
-
-    func workingSince(_ pr: WorkItem) -> Date? {
-        guard isWorking(on: pr) else { return nil }
-        return annotation(for: pr).workingSince
-    }
-
     func progressInput(for pr: WorkItem) -> ProgressInput {
         let note = annotation(for: pr)
         var input = ProgressInput(pr: withPendingCopilot(pr), review: reviewDisplay(for: pr), workflow: workflow)
@@ -694,7 +668,7 @@ public final class AppState {
         input.agentsAllowed = canRunAgent(pr)
         input.buildDisabled = buildDisabled.contains(pr.key)
         input.autofixCapped = (autoAutofixRuns[pr.key] ?? 0) >= Progression.autofixCap
-        input.working = pluginWork(pr) || Attention.isWorking(on: pr, annotation: note)
+        input.working = plugins.contains { $0.isWorking(on: pr) }
         input.elsewhere = note.workingElsewhere
         input.blocked = note.priority == .blocked
         input.batchedForRollout = isBatched(pr)
@@ -2441,18 +2415,6 @@ public final class AppState {
         let fetchedAt: Date
         let pullRequests: [WorkItem]
         let account: String?
-    }
-
-    private func clearStaleWorking(for prs: [WorkItem]) {
-        var changed = false
-        for pr in prs {
-            guard let marker = annotations[pr.key]?.workingMarker else { continue }
-            guard marker != pr.progressMarker else { continue }
-            annotations[pr.key]?.workingMarker = nil
-            annotations[pr.key]?.workingSince = nil
-            changed = true
-        }
-        if changed { save() }
     }
 
     private func clearSettledReviewRequests(for prs: [WorkItem]) {

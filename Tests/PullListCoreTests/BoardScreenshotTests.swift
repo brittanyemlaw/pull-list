@@ -303,6 +303,34 @@ struct MacInterfaceTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
+    func rowContextMenuKeepsWorkingElsewhere() async throws {
+        _ = NSApplication.shared
+        let pr = item(42, "Offline maps", .success, .none)
+        let state = AppState(previewItems: [pr])
+        let frame = NSRect(x: 100, y: 100, width: 900, height: 60)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: WorkItemRow(pr: pr, state: state, accessory: nil, listWidth: frame.width, inline: true))
+        window.contentView = host
+        window.setContentSize(frame.size)
+        defer { withExtendedLifetime(window) {} }
+
+        for (title, blocked) in [("Working Elsewhere", false), ("Blocked", true), ("Blocked", false)] {
+            try await Task.sleep(for: .milliseconds(50))
+            window.layoutIfNeeded()
+            let click = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 120, y: frame.height / 2),
+                                                       modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+                                                       clickCount: 1, pressure: 1))
+            let menu = try #require(host.menu(for: click))
+            menu.update()
+            let index = try #require(menu.items.firstIndex { $0.title == title && $0.isEnabled })
+            menu.performActionForItem(at: index)
+            try #require(state.annotation(for: pr).workingElsewhere)
+            try #require((state.annotation(for: pr).priority == .blocked) == blocked)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PULL_LIST_SCREENSHOTS"] != nil))
     func boardScreenshots() async throws {
         try await captureBoards()
     }
@@ -378,7 +406,7 @@ struct MacInterfaceTests {
         case 47: run.planStatus = .completeWithQuestions
         case 48:
             run.planStatus = .complete
-            agents.annotations[row.key] = Annotation(priority: .low)
+            agents.annotations[row.key] = Annotation(priority: .blocked)
         case 49: run.planStatus = .needsWork
         case 50: run.phase = .running
         default:
@@ -648,6 +676,32 @@ struct MacInterfaceTests {
     return !document.querySelector('.layer') && document.activeElement === document.querySelector('.board a[href*="pane=chat"]');
     """, arguments: [:], in: nil, contentWorld: .page)
     #expect(closed as? Bool == true)
+
+    for (title, blocked) in [("Working Elsewhere", false), ("Blocked", true), ("Blocked", false)] {
+        let actions = WebPages.actions(try #require(state.webItem(key: pr.key)))
+        let submission = try await web.callAsyncJavaScript("""
+        let posted;
+        window.fetch = async (href, options) => {
+          if (href === '/menu' && options.method === 'POST') posted = options.body.toString();
+          const html = href === '/actions?key=' + key ? actions : board;
+          return {ok: true, url: location.href, text: async () => html};
+        };
+        document.querySelector('.board a.more').click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const buttons = document.querySelectorAll('.layer:modal .menu button');
+        const button = [...buttons].find(b => b.firstChild.textContent === title);
+        button.click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        return posted;
+        """, arguments: ["actions": actions, "board": board, "key": WebPages.query(pr.key), "title": title],
+             in: nil, contentWorld: .page)
+        let fields = WebPages.form(try #require(submission as? String))
+        let key = try #require(fields["key"])
+        let command = try #require(fields["cmd"])
+        try #require(state.runFromWeb(key: key, command: command, fields: fields) != nil)
+        try #require(state.annotation(for: pr).workingElsewhere)
+        try #require((state.annotation(for: pr).priority == .blocked) == blocked)
+    }
 }
 
 @MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
@@ -688,13 +742,13 @@ struct MacInterfaceTests {
         if rollout {
             let fits = try await web.evaluateJavaScript("document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('strong').length === 2")
             try #require(fits as? Bool == true)
-        } else if let low = state.pullRequests.first(where: { state.annotation(for: $0).priority == .low }) {
+        } else if let blocked = state.pullRequests.first(where: { state.annotation(for: $0).priority == .blocked }) {
             let opacity = try await web.evaluateJavaScript("""
             (() => {
                 const next = new DOMParser().parseFromString(document.documentElement.outerHTML, 'text/html');
                 document.head.querySelectorAll('style').forEach(style => style.remove());
                 document.body.replaceChildren(...next.body.childNodes);
-                const row = document.getElementById('\(WebPages.anchor(low.key))');
+                const row = document.getElementById('\(WebPages.anchor(blocked.key))');
                 const effective = el => el ? Number(getComputedStyle(el).opacity) * effective(el.parentElement) : 1;
                 return ['.main', '.pill', '.more'].map(selector => effective(row.querySelector(selector)));
             })()
