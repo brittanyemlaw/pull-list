@@ -1242,8 +1242,8 @@ enum WebPages {
         }.joined()
         let batch = hasRollout ? "<a href=\"\(escape(tabPath("/?rollout=1", active?.id)))\"\(rollout ? current : "")>Rollout</a>" : ""
         let links = """
-        <nav class="tabs" aria-label="View"><section><a href="/"\(board && active == nil ? current : "")>Board</a>\(custom)\
-        <a href="/?reviews=1"\(reviews ? current : "")>Reviews</a>\(batch)</section>
+        <nav class="tabs" aria-label="View"><section><a href="/"\(board && active == nil ? current : "")>Board</a>\
+        <a href="/?reviews=1"\(reviews ? current : "")>Reviews</a>\(custom)\(batch)</section>
         """
         if reviews { return links + "</nav>" }
         return links + """

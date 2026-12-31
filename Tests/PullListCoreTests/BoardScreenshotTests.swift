@@ -624,7 +624,9 @@ struct MacInterfaceTests {
         let fits = try await web.callAsyncJavaScript("""
         const rect = selector => document.querySelector(selector).getBoundingClientRect();
         const title = rect('.title'), pills = rect('.pillcell');
+        const strip = rect('.tabs section'), reviews = rect('.tabs a[aria-current] + a[href="/?reviews=1"]');
         return location.pathname === '/' && innerWidth === width &&
+          reviews.left >= strip.left && reviews.right <= strip.right &&
           document.documentElement.scrollWidth <= width &&
           document.querySelectorAll('.pillcell .pill').length >= 2 &&
           rect('.board').width === rect('.tabs').width && rect('.tabs').width === rect('header').width &&
