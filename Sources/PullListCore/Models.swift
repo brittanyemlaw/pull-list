@@ -110,6 +110,7 @@ struct CheckContext: Codable, Hashable {
     let status: String?
     let conclusion: String?
     let url: String?
+    var runID: String? = nil
     var runs: Int? = nil
     var rerun: RerunTarget? = nil
 
@@ -408,6 +409,7 @@ enum ItemKind: String, Codable, Hashable {
 }
 
 struct FixWork: Codable, Hashable, Sendable {
+    let ciRevision: CIRevision?
     let failures: Set<String>
     let failing: Bool
     let feedback: Set<String>
@@ -415,6 +417,7 @@ struct FixWork: Codable, Hashable, Sendable {
     let copilotFindings: Bool
 
     init(_ pr: WorkItem) {
+        ciRevision = pr.ciRevision
         failures = pr.failingChecks ?? []
         failing = pr.checks == .failure || pr.checks == .error
         feedback = pr.reviewFeedback ?? []
@@ -427,7 +430,10 @@ struct FixWork: Codable, Hashable, Sendable {
         guard current.feedback.isSubset(of: feedback),
               (current.lastFeedbackAt ?? .distantPast) <= (lastFeedbackAt ?? .distantPast),
               !current.copilotFindings || copilotFindings else { return false }
-        if current.failing { return failing && current.failures == failures }
+        if current.failing {
+            return failing && current.failures == failures
+                && (ciRevision == nil || ciRevision?.head != pr.headOid || ciRevision == current.ciRevision)
+        }
         return !failing || pr.checksDeferred || pr.checks == .pending || pr.checks == .expected || pr.checks == .unknown
     }
 }
@@ -468,7 +474,12 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
     var pendingWorkflowRuns: [Int]? = nil
     var humanFeedback: Set<String>? = nil
     var reviewFeedback: Set<String>? = nil
+    var reviewThreadContext: String? = nil
     var failingChecks: Set<String>? = nil
+    var baseOid: String?
+    var checkIDs: [String: String]?
+    var requiredChecks: Set<String>?
+    var ciFindings: [String: CIFinding]?
 
     func pendingFeedback(in note: Annotation) -> Set<String> {
         let feedback = humanFeedback ?? []
@@ -487,6 +498,7 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
 
     var canRerunChecks: Bool {
         (checks == .failure || checks == .error) && !(rerunTargets ?? []).isEmpty
+            && ciFindings?.values.contains(where: { $0.unrelated || $0.cause == .unknown }) != true
     }
 
     var copilotStale: Bool {
