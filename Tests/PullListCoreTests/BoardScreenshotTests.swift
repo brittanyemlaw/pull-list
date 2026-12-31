@@ -329,6 +329,9 @@ struct MacInterfaceTests {
             try #require((state.annotation(for: pr).priority == .blocked) == blocked)
         }
 
+    }
+
+    @MainActor fileprivate static func checkRolloutDrafts(in web: WKWebView) async throws {
         let pulls = [1, 2].map { number in
             RolloutPull(id: "team/app#\(number)", issues: [], mentions: [], direct: true,
                         merge: VerifiedMerge(url: "https://github.com/team/app/pull/\(number)", mergedAt: .now),
@@ -555,14 +558,14 @@ struct MacInterfaceTests {
             VerifiedMerge(url: "https://github.com/" + key.replacingOccurrences(of: "#", with: "/pull/"), mergedAt: .now)
         }
         @MainActor func submit(_ command: String, value: String = "") async throws {
-            let result = try await web.evaluateJavaScript("""
-            (() => {
-                const form = document.querySelector('input[name=cmd][value=\(command)]').form;
-                const input = form.querySelector('input:not([type=hidden])');
-                if (input) input.value = '\(value)';
-                return new URLSearchParams(new FormData(form)).toString();
-            })()
-            """)
+            let page = WebPages.list([], repositories: [], rollout: state.rollout, showingRollout: true)
+            let result = try await web.callAsyncJavaScript("""
+            const current = new DOMParser().parseFromString(page, 'text/html');
+            const form = current.querySelector('input[name=cmd][value=' + command + ']').form;
+            const input = form.querySelector('input:not([type=hidden])');
+            if (input) input.value = value;
+            return new URLSearchParams(new FormData(form)).toString();
+            """, arguments: ["page": page, "command": command, "value": value], in: nil, contentWorld: .page)
             let fields = WebPages.form(try #require(result as? String))
             let key = try #require(fields["key"])
             let cmd = try #require(fields["cmd"])
@@ -846,6 +849,7 @@ struct MacInterfaceTests {
         try #require(state.annotation(for: pr).workingElsewhere)
         try #require((state.annotation(for: pr).priority == .blocked) == blocked)
     }
+    try await MacInterfaceTests.checkRolloutDrafts(in: web)
 }
 
 @MainActor private func capturePlanReview(_ issue: WorkItem, run: AgentRun, state: AppState, in directory: URL) async throws {
