@@ -128,6 +128,10 @@ extension AppState {
         if command == "notes", notesOnMac(pr) { return "/?refused=text" }
         if command == "askAutofix", agentOnMac(.autofix, pr) { return "/?refused=text" }
         if Self.carriesText(fields), command != "notes", command != "askAutofix" { return "/?refused=text" }
+        if command.hasPrefix("acceptEmoji:") {
+            let emoji = String(command.dropFirst("acceptEmoji:".count))
+            return acceptEmoji(emoji, for: pr) ? done : nil
+        }
         guard let wanted = RowMenuItem.Command(rawValue: command),
               let item = menuItems(for: pr).first(where: { $0.command == wanted })
         else { return nil }

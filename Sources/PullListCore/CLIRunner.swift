@@ -202,7 +202,7 @@ enum CLIRunner {
               let version = line.wholeMatch(of: /(?:GitHub Copilot CLI )?v?([0-9]+)\.([0-9]+)\.([0-9]+)\.?/),
               let major = Int(version.1), let minor = Int(version.2), let patch = Int(version.3),
               (major, minor, patch) >= (1, 0, 115) else {
-            throw Failure(message: "Focus requires Copilot CLI 1.0.115 or newer on \(host). Check copilot --version and update the CLI.")
+            throw Failure(message: "Board agents require Copilot CLI 1.0.115 or newer on \(host). Check copilot --version and update the CLI.")
         }
     }
 

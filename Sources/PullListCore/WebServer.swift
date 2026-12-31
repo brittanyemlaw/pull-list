@@ -221,6 +221,7 @@ struct WebRow: Sendable {
     let title: String
     let url: String
     let emoji: String
+    var suggestedEmoji: String? = nil
     let isIssue: Bool
     let priority: String
     let pill: PillDisplay?
@@ -661,6 +662,7 @@ enum WebPages {
     .disclosure[aria-expanded=false]::before { transform: none; }
     .board > li.group-heading:not([hidden]) { display: flex; align-items: center; padding-block: 2px; font-size: 13px; font-weight: 500; opacity: .7; break-after: avoid; }
     .emoji { grid-area: emoji; font-size: 24px; line-height: 30px; text-align: center; }
+    .suggested-emoji { opacity: .6; }
     .main { grid-area: main; min-width: 0; }
     .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; color: inherit; text-decoration: none; padding: 2px 0; }
     .meta { font-size: 13px; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1076,10 +1078,21 @@ enum WebPages {
         "<form class=\"act\" method=\"post\" action=\"/menu\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><input type=\"hidden\" name=\"cmd\" value=\"\(escape(command))\"><button type=\"submit\">\(escape(label))<span>\(trailing)</span></button></form>"
     }
 
+    static func emojiGlyph(_ row: WebRow) -> String {
+        if let suggestion = row.suggestedEmoji {
+            return "<span class=\"suggested-emoji\" role=\"img\" aria-label=\"Suggested emoji: \(escape(suggestion))\">\(escape(suggestion))</span>"
+        }
+        guard !row.emoji.isEmpty else { return "" }
+        return "<span role=\"img\" aria-label=\"Saved emoji: \(escape(row.emoji))\">\(escape(row.emoji))</span>"
+    }
+
     static func actions(_ item: WebItem) -> String {
         let row = item.row
         let key = row.key
         var menu: [String] = []
+        if let suggestion = row.suggestedEmoji {
+            menu.append("<li>\(menuForm(key, "acceptEmoji:\(suggestion)", "Accept suggested \(suggestion)"))</li>")
+        }
         var forms: [String] = []
         for entry in item.menu {
             switch entry.opens {
@@ -1110,7 +1123,7 @@ enum WebPages {
         return """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="Canvas"><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>#\(row.number) · Pull List</title>\(style)</head><body>
         <header><a class="back" href="/">‹ Pull List</a></header>
-        <main class="item page"><div class="top"><span class="emoji">\(escape(row.emoji))</span><h2>#\(row.number) \(escape(row.title))</h2></div>
+        <main class="item page"><div class="top"><span class="emoji">\(emojiGlyph(row))</span><h2>#\(row.number) \(escape(row.title))</h2></div>
         \(pillStyle)
         <div class="meta">\(escape(row.repo))</div>
         <div class="pillcell">\(row.pill.map { pillCell($0, key: key, url: row.url) } ?? "")</div>
@@ -1267,7 +1280,7 @@ enum WebPages {
             <button type="button" class="disclosure" data-group="collapsed:\(escape(row.key))" aria-expanded="true" aria-label="\(childCount) items under #\(row.number)\(hint)">\(dot)</button>
             """
             return """
-            <li id="\(anchor(row.key))" class="\(classes)" \(depth)><div class="emoji">\(escape(row.emoji))\(disclosure)</div><div class="main">\
+            <li id="\(anchor(row.key))" class="\(classes)" \(depth)><div class="emoji">\(emojiGlyph(row))\(disclosure)</div><div class="main">\
             <a class="title" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num \(row.isIssue ? "issue" : "pr")">#\(row.number)</span>\(escape(row.title))</a>\
             <div class="meta">\(row.focused ? "Copilot Focus · " : "")\(escape(row.repo))\(row.isIssue ? " · issue" : "")\(row.priority == "normal" ? "" : " · \(escape(row.priority))")\(lanes)</div></div>\
             <div class="pillcell">\(shipping)\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>\

@@ -89,10 +89,19 @@ Open **Settings › Workflow** (`⌘,`) to choose which steps belong on your boa
 | Setting | Effect |
 | --- | --- |
 | Copilot Focus | Ask Copilot to highlight one useful next item in orange, independently of Auto and review requests. |
+| Suggest emoji | Ask Copilot to suggest distinct emoji for issues and PRs without one, even with Auto off. |
 | Request Copilot reviews | Offer to request a missing or stale review. Existing reviews and findings still count when this is off. |
 | Group Codespace tests by emoji | Test PRs together when they share an emoji, repository owner, and test group. Each PR gets its own result. |
 | Batch issues for rollout | A merged PR linked to or referencing an open issue replaces its planning step with `merged`. Mark the issue batched here or from its menu. This is a local marker, not a deployment. |
 | Hidden issue types | Enter comma-separated names to hide those issue rows on the next refresh. Eligible children still appear. |
+
+### Suggest emoji
+
+Turn on **Settings › Workflow › Suggest emoji** (off by default). After the first successful refresh, Pull List sends Copilot the keys and titles of unassigned items in one batch, plus emoji already in use. It skips hidden repositories, not items hidden by tabs, search or collapsed groups. It doesn't send bodies, notes or chats. New, renamed and cleared items get suggestions without rerunning the whole board. Use **Retry Emoji** on the Mac for missing suggestions.
+
+In **Settings › Agents › Emoji**, choose a model, edit the prompt or limit titles to an owner or repository. Like Focus, Emoji uses Copilot CLI 1.0.115 or newer without tools or a checkout. It runs on this Mac by default or in a matching Codespace group. Requests count toward Copilot usage and can start a stopped Codespace and incur charges.
+
+Click a faded emoji on Mac to accept it or pick another. On paired web boards, use the item's **…** menu to accept. Only saved emoji go into recents or group Codespace tests. Turning suggestions off clears them from memory without changing saved emoji. Settings exports include the toggle and agent settings; importing older files turns suggestions off.
 
 ### Copilot Focus
 
@@ -146,7 +155,7 @@ Right-click the issue to switch paths or disable builds without losing the plan.
 
 ### Choose where agents run
 
-In **Settings › Agents**, select an agent to choose its environment, model, and prompt. On a new install, Plan, Build, Draft ADR, Autofix and Fixhelp default to the cloud agent. Ask Copilot, Focus and Codespace test default to this Mac.
+In **Settings › Agents**, select an agent to choose its environment, model, and prompt. On a new install, Plan, Build, Draft ADR, Autofix and Fixhelp default to the cloud agent. Ask Copilot, Focus, Emoji and Codespace test default to this Mac.
 
 | Environment | How it works |
 | --- | --- |

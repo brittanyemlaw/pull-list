@@ -22,6 +22,8 @@ struct SettingsFile: Codable {
     let workflow: WorkflowPreferences
     let focusScope: RepositoryScope?
     let focusEnabled: Bool?
+    let emojiScope: RepositoryScope?
+    let suggestEmoji: Bool?
     let agents: [Agent]
     let pools: [CodespacePool]
     let lanes: [LaneSpec]
@@ -39,6 +41,8 @@ struct SettingsFile: Codable {
         self.workflow = workflow
         focusScope = RepositoryScope(rawValue: defaults.string(forKey: FocusRequest.scopeKey) ?? "*")
         focusEnabled = defaults.bool(forKey: FocusRequest.enabledKey)
+        emojiScope = RepositoryScope(rawValue: defaults.string(forKey: EmojiBoard.scopeKey) ?? "*")
+        suggestEmoji = defaults.bool(forKey: EmojiBoard.enabledKey)
         self.pools = pools
         self.lanes = lanes
         disabledPlugins = defaults.stringArray(forKey: "disabledPlugins") ?? []
@@ -77,7 +81,9 @@ struct SettingsFile: Codable {
         guard version == 1 else { throw Failure(message: "Unsupported settings version: \(version).") }
         var expected = Set(AgentKind.allCases)
         if focusScope == nil && focusEnabled == nil { expected.remove(.focus) }
+        if emojiScope == nil && suggestEmoji == nil { expected.remove(.emoji) }
         guard agents.count == expected.count, Set(agents.map(\.kind)) == expected,
+              (emojiScope == nil) == (suggestEmoji == nil),
               (focusScope == nil) == (focusEnabled == nil) else {
             throw Failure(message: "Settings must include each agent exactly once.")
         }
@@ -133,6 +139,13 @@ struct SettingsFile: Codable {
         codespaces.store(pools, encoded: poolData)
         defaults.set(focusEnabled ?? false, forKey: FocusRequest.enabledKey)
         defaults.set(focusScope?.rawValue ?? "*", forKey: FocusRequest.scopeKey)
+        defaults.set(suggestEmoji ?? false, forKey: EmojiBoard.enabledKey)
+        defaults.set(emojiScope?.rawValue ?? "*", forKey: EmojiBoard.scopeKey)
+        if emojiScope == nil {
+            defaults.removeObject(forKey: AgentDispatch.environmentKey(.emoji))
+            defaults.removeObject(forKey: AgentDispatch.modelKey(.emoji))
+            defaults.removeObject(forKey: AgentPrompt.key(.emoji))
+        }
         if focusScope == nil {
             defaults.removeObject(forKey: AgentDispatch.environmentKey(.focus))
             defaults.removeObject(forKey: AgentDispatch.modelKey(.focus))
