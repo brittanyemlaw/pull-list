@@ -537,7 +537,7 @@ struct RolloutTests {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         var launches = 0
-        func run(_ batches: [CleanupBatch]) async throws {
+        @MainActor func run(_ batches: [CleanupBatch]) async throws {
             let cleanup = RolloutCleanup(file: file)
             cleanup.batches = { _ in batches }
             let token = try #require(cleanup.preview("me")?.token)
@@ -560,6 +560,49 @@ struct RolloutTests {
         let draft = try #require(RolloutCleanup(file: file).records["me"]?.last)
         #expect(draft.targets.first?.sources == ["team/app#2", "team/app#3"])
         #expect(draft.targets.first?.batches == ["a", "b", "c"])
+    }
+
+    @Test func unreachableCleanupRecoversDraftAndKeepsTrackingUntilReconnect() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let base = try remoteRun()
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            for suffix in [".remote", ".pid", ".jsonl"] {
+                try? FileManager.default.removeItem(atPath: base + suffix)
+            }
+        }
+        try Data("remote".utf8).write(to: URL(fileURLWithPath: base + ".pid"))
+        let batches = cleanupBatches(blocker: "Missing report")
+        var launches = 0
+        let launch: RolloutCleanup.Launch = { _, _ in
+            launches += 1
+            return base
+        }
+        let offline: RolloutCleanup.Wait = { _ in throw GitHubError(message: "Disconnected") }
+        let cleanup = RolloutCleanup(file: file)
+        cleanup.batches = { _ in batches }
+        let token = try #require(cleanup.preview("me")?.token)
+        await cleanup.start(account: "me", token: token, enabled: { true },
+                            lookup: { _ in nil }, launch: launch, wait: offline)?.value
+        let retry = RolloutCleanup(file: file)
+        retry.batches = { _ in batches }
+        let branch = try #require(retry.records["me"]?.first?.branch)
+        for number: Int? in [nil, 7] {
+            let token = try #require(retry.preview("me")?.token)
+            await retry.start(account: "me", token: token, enabled: { true },
+                              lookup: { $0.branch == branch ? number : nil }, launch: launch, wait: offline)?.value
+            let saved = try #require(RolloutCleanup(file: file).records["me"]?.first)
+            #expect(saved.base == base)
+            #expect(saved.number == number)
+            #expect(launches == 1)
+        }
+        let reconnect = try #require(retry.preview("me")?.token)
+        await retry.start(account: "me", token: reconnect, enabled: { true },
+                          lookup: { _ in nil }, launch: launch, wait: { _ in })?.value
+        #expect(retry.records["me"]?.first?.base == nil)
+        #expect(retry.records["me"]?.first?.key == "team/app#7")
+        #expect(retry.preview("me")?.token == nil)
+        #expect(launches == 1)
     }
 
     @Test func interruptedCleanupRecoversDraftByBranchWithoutLaunching() async throws {
