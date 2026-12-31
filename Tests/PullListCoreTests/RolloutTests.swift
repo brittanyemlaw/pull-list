@@ -354,6 +354,9 @@ struct RolloutTests {
         state.annotations.record(AgentPrompt.buildPulls(report), issue: "Team/App#1", account: "preview")
         let other = #"{"pullRequests":[{"url":"https://github.com/team/app/pull/5","featureFlags":["gate","<other>"]}]}"#
         state.annotations.record(AgentPrompt.buildPulls(other), issue: "team/app#3", account: "preview")
+        await state.refreshMerges { key in
+            VerifiedMerge(url: "https://github.com/" + key.replacingOccurrences(of: "#", with: "/pull/"), mergedAt: .now)
+        }?.value
         let tab = try #require(state.createTab("Empty", copying: nil, includeNew: false))
         state.setRepository(first.repo, visible: false, in: tab)
         #expect(state.webRows(in: tab).isEmpty)
@@ -428,6 +431,9 @@ struct RolloutTests {
         state.pullRequests.removeLast()
         let report = #"{"pullRequests":[{"url":"https://github.com/team/app/pull/9","featureFlags":[]}]}"#
         state.annotations.record(AgentPrompt.buildPulls(report), issue: "team/app#3", account: "preview")
+        await state.refreshMerges { _ in
+            VerifiedMerge(url: "https://github.com/team/app/pull/9", mergedAt: .now)
+        }?.value
         var checked = Set<String>()
         await state.refreshBatch { key in
             checked.insert(key)
@@ -450,6 +456,114 @@ struct RolloutTests {
         await state.refreshBatch { _ in .closed }?.value
         #expect(WebPages.list([], repositories: [], rollout: state.rolloutRows, showingRollout: true).contains("No issues batched"))
         #expect(state.annotations["team/app#9"]?.rollouts["preview"]?.flags == [])
+    }
+
+    @Test func mentionsNeedConfirmationEvenWhenAnotherIssueHasVerifiedTheMerge() async throws {
+        var first = item(1)
+        first.issuePulls = [IssuePull(key: "team/api#2", source: .mention)]
+        let state = AppState(previewItems: [first, item(3)])
+        state.workflow.rolloutBatching = true
+        for issue in state.pullRequests { state.perform(.batchForRollout, on: issue) }
+        state.annotations.linkPulls([first], account: "preview")
+        state.annotations["team/api#2"]?.rollouts["preview"]?.flags = ["gate"]
+        state.annotations["team/app#4"] = Annotation()
+        state.annotations["team/app#4"]?.rollouts["preview"] = RolloutNote(issue: issue)
+        let group = try #require(state.batchPulls.first)
+        #expect(group.pulls.map(\.mentions) == [[issue], [issue]])
+        #expect(state.pendingPulls.isEmpty)
+        #expect(group.shipped.isEmpty)
+        state.annotations.record(AgentPrompt.buildPulls(report), issue: "team/app#3", account: "preview")
+        var lookedUp = Set<String>()
+        state.mergeLookup = { key in
+            lookedUp.insert(key)
+            return VerifiedMerge(url: "https://github.com/" + key.replacingOccurrences(of: "#", with: "/pull/"), mergedAt: .now)
+        }
+        await state.refreshMerges(lookup: state.mergeLookup)?.value
+        #expect(lookedUp == ["team/api#2", "team/app#2"])
+        #expect(state.batchPulls.first?.shipped.first?.issues == ["team/app#3"])
+        state.pullRequests = []
+        let fields = ["batchAccount": "preview", "batchID": group.batch.uuidString, "issue": issue]
+        #expect(state.runFromWeb(key: "team/api#2", command: "confirmPull", fields: fields) == "/?rollout=1")
+        #expect(state.runFromWeb(key: "team/api#2", command: "confirmPull", fields: fields) == "/?rollout=1&stale=1")
+        state.annotations.linkPulls([], account: "preview")
+        let data = try JSONEncoder().encode(state.annotations)
+        state.annotations = try JSONDecoder().decode([String: Annotation].self, from: data)
+        #expect(state.batchPulls.first?.shipped.first?.issues == [issue, "team/app#3"])
+        #expect(state.pendingPulls.isEmpty)
+        #expect(state.changePull(.confirmPull, account: "preview", batch: group.batch, key: "team/app#4", issue: issue))
+        await state.mergeCheck?.task.value
+        #expect(state.batchPulls.first?.shipped.count == 3)
+    }
+
+    @Test func pairedStandalonePullRetriesAndKeepsManualFlags() async throws {
+        let state = AppState(previewItems: [])
+        state.workflow.rolloutBatching = true
+        let batch = try #require(state.batchPulls.first?.batch)
+        let url = "https://github.com/Other/Repo/pull/42"
+        let key = "Other/Repo#42"
+        var attempts = 0
+        state.mergeLookup = { requested in
+            #expect(requested == key.lowercased())
+            attempts += 1
+            if attempts == 1 { throw URLError(.timedOut) }
+            if attempts == 2 { return nil }
+            return VerifiedMerge(url: url, mergedAt: .now)
+        }
+        func post(_ command: String, _ extra: [String: String] = [:]) -> String? {
+            var fields = ["batchAccount": "preview", "batchID": batch.uuidString]
+            fields.merge(extra) { _, new in new }
+            return state.runFromWeb(key: key, command: command, fields: fields)
+        }
+        let ok = "/?rollout=1", stale = "/?rollout=1&stale=1"
+        #expect(post("addPull", ["pullURL": url, "text": "agent"]) == stale)
+        #expect(post("addPull", ["pullURL": url, "batchID": UUID().uuidString]) == stale)
+        #expect(post("addPull", ["pullURL": url, "batchAccount": "other"]) == stale)
+        #expect(post("addPull", ["pullURL": "https://github.com/other/repo/issues/42"]) == stale)
+        #expect(post("addPull", ["pullURL": url]) == ok)
+        await state.mergeCheck?.task.value
+        #expect(state.batchPulls.first?.pulls.first?.status == "Couldn't verify merge")
+        #expect(state.batchPulls.first?.shipped.isEmpty == true)
+        #expect(post("retryPull") == ok)
+        await state.mergeCheck?.task.value
+        #expect(state.batchPulls.first?.pulls.first?.status == "Not merged")
+        #expect(post("saveFlags", ["pullFlags": ""]) == stale)
+        await state.refreshMerges(lookup: state.mergeLookup)?.value
+        #expect(state.batchPulls.first?.shipped.count == 1)
+        #expect(state.batchPulls.first?.shipped.first?.flags == nil)
+        #expect(post("saveFlags", ["pullFlags": " gate,gate , next "]) == ok)
+        #expect(state.batchPulls.first?.shipped.first?.flags == ["gate", "next"])
+        #expect(post("saveFlags", ["pullFlags": "gate,,next"]) == stale)
+        #expect(post("saveFlags", ["pullFlags": ""]) == ok)
+        let late = try #require(BuildPull(["url": url.lowercased(), "featureFlags": ["agent"]]))
+        state.annotations.record([late], issue: issue, account: "preview")
+        state.perform(.batchForRollout, on: item(1))
+        #expect(state.batchPulls.first?.shipped.count == 1)
+        #expect(state.batchPulls.first?.shipped.first?.flags == [])
+        #expect(post("removePull") == ok)
+        #expect(state.batchPulls.first?.shipped.first?.direct == false)
+        #expect(state.annotations[key]?.rollouts["preview"]?.flags == ["agent"])
+        #expect(state.unbatch(issue, account: "preview"))
+        #expect(state.batchPulls.first?.shipped.isEmpty == true)
+        #expect(post("addPull", ["pullURL": url.lowercased()]) == ok)
+        #expect(state.batchPulls.first?.shipped.first?.flags == [])
+        #expect(attempts == 3)
+    }
+
+    @Test(arguments: [true, false])
+    func staleMergeCannotSurviveAccountOrMembershipChange(switchAccount: Bool) async throws {
+        let state = AppState(previewItems: [])
+        state.workflow.rolloutBatching = true
+        let batch = try #require(state.batchPulls.first?.batch)
+        let url = "https://github.com/team/app/pull/2"
+        state.mergeLookup = { key in
+            if switchAccount { state.rolloutAccount = "other" }
+            else { state.changePull(.removePull, account: "preview", batch: batch, key: key) }
+            return VerifiedMerge(url: url, mergedAt: .now)
+        }
+        #expect(state.changePull(.addPull, account: "preview", batch: batch, value: url))
+        await state.mergeCheck?.task.value
+        #expect(state.annotations["team/app#2"]?.rollouts["preview"]?.merge == nil)
+        #expect(state.batchPulls.first?.pulls.isEmpty == true)
     }
 
     @Test func mergeRequiresMatchingPullAndPositiveEvidence() throws {

@@ -78,7 +78,12 @@ extension AppState {
     var rolloutRows: [RolloutRow]? {
         guard signedIn, workflow.rolloutBatching, let account = rolloutAccount else { return nil }
         let notes = annotations.compactMapValues { $0.rollouts[account] }
-        let reports = Dictionary(grouping: notes.values) { $0.issue?.lowercased() }
+        var reports: [String: [RolloutNote]] = [:]
+        for note in notes.values where note.merge != nil {
+            for (issue, source) in note.links where !source.needsConfirmation {
+                reports[issue, default: []].append(note)
+            }
+        }
         let batch = notes.compactMap { key, note -> (key: String, title: String, flags: RolloutFlags)? in
             guard let title = note.batchTitle else { return nil }
             return (key, title, RolloutFlags(reports[key.lowercased()] ?? []))

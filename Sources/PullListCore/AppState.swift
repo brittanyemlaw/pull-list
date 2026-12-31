@@ -16,7 +16,14 @@ public final class AppState {
         didSet { rememberRepositories() }
     }
     var annotations: [String: Annotation] = [:]
-    var rolloutAccount: String?
+    var rolloutAccount: String? {
+        didSet {
+            if rolloutAccount != oldValue { cancelMergeCheck() }
+        }
+    }
+    var mergeCheck: (account: String, pending: [String: Set<PullMembership>], task: Task<Void, Never>)?
+    var mergeStatuses: [String: String] = [:]
+    var mergeLookup: MergeLookup = GitHubClient.rolloutPull
     private(set) var verifiedBatch: Set<String> = []
     private var batchCheck: (account: String, keys: Set<String>, task: Task<Void, Never>)?
     // Keep unverified reports across relaunches, but never carry them into another sign-in.
@@ -58,6 +65,7 @@ public final class AppState {
         didSet {
             if !isPreview { workflow.save(to: .standard) }
             if !workflow.rolloutBatching {
+                cancelMergeCheck()
                 cancelBatchCheck()
                 verifiedBatch.removeAll()
             }
@@ -473,6 +481,7 @@ public final class AppState {
         annotations[key]?.batchedForRollout = false
         annotations[key]?.rollouts[account]?.batchTitle = nil
         verifiedBatch.remove(key)
+        if !isPreview { refreshMerges(lookup: mergeLookup) }
         save()
         return true
     }
@@ -596,6 +605,7 @@ public final class AppState {
             saveCache()
             retryQueuedReruns()
             refreshBatch()
+            if !isPreview { refreshMerges(lookup: mergeLookup) }
             save()
             runAuto()
         } catch {
@@ -715,6 +725,7 @@ public final class AppState {
                     $0.rollouts[account, default: RolloutNote()].batchTitle = pr.title
                 }
                 if !isShowingCache, errorMessage == nil { verifiedBatch.insert(pr.key) }
+                if !isPreview { refreshMerges(lookup: mergeLookup) }
             } else {
                 unbatch(pr.key, account: account)
             }
@@ -1946,6 +1957,7 @@ public final class AppState {
         let link = pulls.first?.url ?? message.firstMatch(of: /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/).map { String($0.0) }
         if !pulls.isEmpty {
             annotations.record(pulls, issue: key, account: run.rolloutAccount ?? rolloutAccount ?? pendingAccount)
+            if !isPreview { refreshMerges(lookup: mergeLookup) }
             save()
         }
         updateRun(key) {
@@ -2511,7 +2523,7 @@ public final class AppState {
         errorMessage = "your tags \(reason). a copy is saved at annotations.recovered.json"
     }
 
-    private func save() {
+    func save() {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(annotations) else { return }
