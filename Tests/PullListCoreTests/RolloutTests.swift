@@ -417,12 +417,17 @@ struct RolloutTests {
         state.rolloutAccount = nil
         state.workflow.rolloutBatching = true
         state.annotations[issue, default: Annotation()].rollouts["cached", default: RolloutNote()].batchTitle = "Saved"
+        state.annotations["Team/App#2", default: Annotation()].batchedForRollout = true
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let items = String(decoding: try encoder.encode([item(1), item(2)]), as: UTF8.self)
         state.loadCache(Data("""
-        {"fetchedAt":"2026-01-01T00:00:00Z","pullRequests":[],"account":"cached"}
+        {"fetchedAt":"2026-01-01T00:00:00Z","pullRequests":\(items),"account":"cached"}
         """.utf8))
 
         let batch = try #require(state.activeBatches.first)
         #expect(batch.members[issue]?.title == "Saved")
+        #expect(batch.members["Team/App#2"]?.title == "Issue 2")
         #expect(state.assign(issue, to: nil))
         await state.refresh { .init(account: "cached", items: [item(1)], details: [:], warnings: []) }
         #expect(!state.isBatched(item(1)))

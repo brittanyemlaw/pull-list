@@ -558,7 +558,10 @@ public final class AppState {
             annotations[key]?.batchedForRollout = false
             annotations[key]?.rollouts[account]?.batchTitle = nil
             if membership(key) == nil, claimed.insert(key.lowercased()).inserted {
-                batch.members[key] = .init(title: saved ?? "")
+                let title = saved ?? pullRequests.first {
+                    $0.isIssue && $0.key.caseInsensitiveCompare(key) == .orderedSame
+                }?.title
+                batch.members[key] = .init(title: title ?? "")
             }
         }
         if !batch.members.isEmpty {
