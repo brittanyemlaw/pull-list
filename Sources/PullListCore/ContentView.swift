@@ -6,7 +6,8 @@ struct ContentView: View {
     @Bindable var state: AppState
     @State private var listWidth: CGFloat = .infinity
     @State private var search = ""
-    @State private var showingRollout: Bool
+    private enum Page: String { case board, reviews, rollout }
+    @State private var page: Page
     @State private var selectedTab: UUID?
     @State private var editingTab = false
     @State private var renaming = false
@@ -16,9 +17,9 @@ struct ContentView: View {
     @State private var viewport = BoardViewport()
     @State private var moveRevision = 0
 
-    init(state: AppState, collapsed: Set<String> = [], showingRollout: Bool = false) {
+    init(state: AppState, collapsed: Set<String> = [], showingRollout: Bool = false, showingReviews: Bool = false) {
         self.state = state
-        _showingRollout = State(initialValue: showingRollout)
+        _page = State(initialValue: showingReviews ? .reviews : showingRollout ? .rollout : .board)
         _collapsed = State(initialValue: collapsed)
     }
 
@@ -54,7 +55,9 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             if state.signedIn { tabs }
-            if showingRollout, state.workflow.rolloutBatching, state.signedIn {
+            if page == .reviews, state.signedIn {
+                reviews
+            } else if page == .rollout, state.workflow.rolloutBatching, state.signedIn {
                 rollout
             } else {
                 BoardHeader(state: state, search: $search, selectedTab: selectedTab, repositoryMenu: repositoryMenu)
@@ -63,7 +66,10 @@ struct ContentView: View {
             }
         }
         .onChange(of: state.workflow.rolloutBatching && state.signedIn) { _, enabled in
-            if !enabled { showingRollout = false }
+            if !enabled, page == .rollout { page = .board }
+        }
+        .onChange(of: state.signedIn) { _, signedIn in
+            if !signedIn { page = .board }
         }
         .onChange(of: state.boardTab(selectedTab)?.id) { _, id in
             if id == nil {
@@ -77,11 +83,16 @@ struct ContentView: View {
         }
     }
 
-    private func tabButton(_ title: String, id: UUID? = nil, rollout: Bool = false) -> some View {
-        let active = showingRollout == rollout && (rollout || selectedTab == id)
+    private var activeTabID: String {
+        page == .board ? selectedTab?.uuidString ?? page.rawValue : page.rawValue
+    }
+
+    private func tabButton(_ title: String, id: UUID? = nil, destination: Page = .board) -> some View {
+        let tabID = id?.uuidString ?? destination.rawValue
+        let active = activeTabID == tabID
         return Button {
-            showingRollout = rollout
-            if !rollout { selectedTab = id }
+            page = destination
+            if destination == .board { selectedTab = id }
         } label: {
             Text(verbatim: title).fontWeight(active ? .semibold : .regular).lineLimit(1).frame(maxWidth: 190)
         }
@@ -90,7 +101,7 @@ struct ContentView: View {
             if active { Capsule().fill(Color.accentColor).frame(height: 3).offset(y: 4) }
         }
         .accessibilityAddTraits(active ? .isSelected : [])
-        .id(rollout ? "rollout" : id?.uuidString ?? "board")
+        .id(tabID)
     }
 
     private var tabs: some View {
@@ -99,15 +110,16 @@ struct ContentView: View {
                 ScrollView(.horizontal) {
                     HStack {
                         tabButton("Board")
+                        tabButton("Reviews", destination: .reviews)
                         ForEach(state.boardTabs) { tab in
                             tabButton(Redactor.text(tab.name, state.redacted), id: tab.id)
                         }
-                        if state.workflow.rolloutBatching { tabButton("Rollout", rollout: true) }
+                        if state.workflow.rolloutBatching { tabButton("Rollout", destination: .rollout) }
                     }
                     .padding(4)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .onChange(of: showingRollout ? "rollout" : selectedTab?.uuidString ?? "board") { _, id in
+                .onChange(of: activeTabID) { _, id in
                     proxy.scrollTo(id, anchor: .center)
                 }
             }
@@ -140,7 +152,7 @@ struct ContentView: View {
                             if let selectedTab { state.renameTab(selectedTab, to: tabName) }
                         } else {
                             selectedTab = state.createTab(tabName, copying: selectedTab, includeNew: includeNew)
-                            showingRollout = false
+                            page = .board
                         }
                         editingTab = false
                     }
@@ -150,6 +162,32 @@ struct ContentView: View {
             }
             .padding(20)
             .frame(width: 320)
+        }
+    }
+
+    private var reviews: some View {
+        let inbox = state.reviews
+        return VStack(spacing: 0) {
+            ReviewsHeader(state: state)
+            Divider()
+            if let error = inbox.error {
+                errorBanner(state.redacted ? "Reviews could not be updated" : error)
+            }
+            if inbox.account == nil {
+                ContentUnavailableView("Waiting for GitHub", systemImage: "arrow.clockwise",
+                                       description: Text("Refresh to load your reviews."))
+            } else if inbox.rows.isEmpty {
+                if inbox.loading {
+                    ProgressView("Loading reviews").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ContentUnavailableView("No reviews", systemImage: "tray",
+                                           description: Text("Refresh review requests or add a pull request by URL."))
+                }
+            } else {
+                List(inbox.rows) { row in
+                    ReviewInboxRow(state: state, row: row)
+                }
+            }
         }
     }
 
@@ -198,6 +236,99 @@ struct ContentView: View {
                     .padding(.vertical, 6)
                 }
             }
+        }
+    }
+}
+
+private struct ReviewsHeader: View {
+    let state: AppState
+    @State private var url = ""
+
+    private var input: String { url.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canAdd: Bool { state.reviews.account != nil && !state.reviews.loading && !input.isEmpty }
+
+    private func add() {
+        guard canAdd else { return }
+        let submitted = input
+        Task {
+            await state.reviews.add(url: submitted, lanes: state.lanes)
+            if state.reviews.error == nil, input == submitted { url = "" }
+        }
+    }
+
+    var body: some View {
+        HStack {
+            Group {
+                if state.redacted {
+                    SecureField("Pull request URL", text: $url)
+                } else {
+                    TextField("Pull request URL", text: $url)
+                }
+            }
+            .onSubmit(add)
+            Button("Add PR by URL", action: add).disabled(!canAdd)
+            if state.reviews.loading { ProgressView().controlSize(.small) }
+            Button {
+                Task { await state.refreshReviews() }
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .disabled(state.reviews.loading)
+            .keyboardShortcut("r")
+        }
+        .padding(12)
+        .onChange(of: state.reviews.account) { _, _ in url = "" }
+    }
+}
+
+private struct ReviewInboxRow: View {
+    let state: AppState
+    let row: ReviewRow
+
+    var body: some View {
+        let pr = row.item
+        let title = Text(verbatim: Redactor.title(pr.title, state.redacted)).font(.headline)
+        let pills = row.pills(scheme: state.boardColorScheme)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(verbatim: Redactor.text(pr.repo, state.redacted) + Redactor.number(pr.number, state.redacted))
+                    .lineLimit(1).truncationMode(.middle)
+                if row.manual { Label("Manual", systemImage: "pin.fill").fixedSize() }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            if let url = URL(string: pr.url) {
+                Link(destination: url) { title }
+            } else {
+                title
+            }
+            ScrollView(.horizontal) {
+                HStack {
+                    ForEach(pills.indices, id: \.self) { index in
+                        let pill = pills[index]
+                        HStack(spacing: 5) {
+                            if pill.symbol == PillDisplay.progress {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                PillIcon(symbol: pill.symbol)
+                            }
+                            Text(verbatim: Redactor.scrub(pill.text, state.redacted, terms: state.redactionTerms))
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .chipStyle(pill.tint.chip, dashed: pill.dashed)
+                        .fixedSize()
+                    }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button(row.manual ? "Remove Manual Mark" : "Mark as Requested") {
+                state.reviews.setManual(row.id, enabled: !row.manual)
+            }
+            .disabled(state.reviews.loading)
         }
     }
 }

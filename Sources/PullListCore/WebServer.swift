@@ -353,6 +353,17 @@ final class WebServer {
             guard await WebAuth.shared.device(for: request.cookies[cookie]?.value) != nil else {
                 return redirect("/pair")
             }
+            if request.uri.queryParameters["reviews"] != nil {
+                let stale = request.uri.queryParameters["stale"] != nil
+                let (rows, account, loading, error, scheme, redacted, terms, tabs, hasRollout) = await MainActor.run {
+                    let state = AppState.shared
+                    let inbox = state.reviews
+                    return (inbox.rows, state.signedIn ? inbox.account : nil, inbox.loading, inbox.error,
+                            state.boardColorScheme, state.redacted, state.redactionTerms, state.boardTabs, state.rolloutRows != nil)
+                }
+                return html(WebPages.reviews(rows, account: account, loading: loading, error: error, stale: stale,
+                                             scheme: scheme, redacted: redacted, terms: terms, boardTabs: tabs, hasRollout: hasRollout))
+            }
             let showingRollout = request.uri.queryParameters["rollout"] != nil
             let id = tabID(request)
             let (rows, repositories, tabs, unread, hideRequested, redacted, auto, pool, autoOnAllowed, rollout, error) = await MainActor.run {
@@ -447,6 +458,13 @@ final class WebServer {
             WebServer.log("menu \(command) on \(key): \(next.map { $0.hasPrefix("/?refused") ? "refused" : "done" } ?? "stale")")
             return redirect(next ?? "/?stale=1", from: request)
         }
+        router.post("/reviews") { request, _ -> Response in
+            if let refusal = await refuse(request) { return refusal }
+            let body = try await request.body.collect(upTo: 4096)
+            let fields = WebPages.form(String(buffer: body))
+            let applied = await AppState.shared.reviewFromWeb(fields)
+            return redirect(applied ? "/?reviews=1" : "/?reviews=1&stale=1")
+        }
         router.post("/tabs") { request, _ -> Response in
             if let refusal = await refuse(request) { return refusal }
             let body = try await request.body.collect(upTo: 4096)
@@ -509,6 +527,26 @@ final class WebServer {
 }
 
 extension AppState {
+    func reviewFromWeb(_ fields: [String: String]) async -> Bool {
+        guard signedIn, !reviews.loading, fields["account"] == (reviews.account ?? "") else { return false }
+        switch fields["op"] {
+        case "refresh":
+            guard fields.count == 2 else { return false }
+            await refreshReviews()
+        case "add":
+            guard reviews.account != nil, fields.count == 3, let url = fields["url"] else { return false }
+            await reviews.add(url: url, lanes: lanes)
+        case "manual", "remove":
+            let enabled = fields["op"] == "manual"
+            guard reviews.account != nil, fields.count == 3, let id = fields["id"],
+                  reviews.rows.contains(where: { $0.id == id && $0.manual != enabled }) else { return false }
+            reviews.setManual(id, enabled: enabled)
+        default:
+            return false
+        }
+        return true
+    }
+
     func editTabFromWeb(_ fields: [String: String], target: String?) -> String {
         let id = target.flatMap(UUID.init(uuidString:))
         let stale = "/?stale=1"
@@ -635,6 +673,8 @@ enum WebPages {
     .tab-editor { display: grid; gap: 8px; }
     .tab-editor input:not([type=checkbox]) { min-width: 0; font-size: 16px; padding: 8px; }
     .tabs a[aria-current] { border-bottom: 3px solid var(--accent); font-weight: 600; }
+    .review-add { display: flex; gap: 8px; padding: 14px; }
+    .review-add input[name=url] { min-width: 0; flex: 1; padding: 8px; font-size: 16px; }
     .rollout li { display: flex; flex-wrap: wrap; align-items: flex-start; padding: 14px; gap: 12px; }
     .rollout section { flex: 1 1 230px; min-width: 0; overflow-wrap: anywhere; }
     .rollout h2 { font-size: 16px; margin: 3px 0 8px; }
@@ -801,11 +841,13 @@ enum WebPages {
             + (pill.companion.map { pillHTML($0, key: key, url: url).replacingOccurrences(of: "class=\"pill ", with: "class=\"pill companion ") } ?? "")
     }
 
-    static func pillHTML(_ pill: PillDisplay, key: String, url: String) -> String {
+    static func pillHTML(_ pill: PillDisplay, key: String? = nil, url: String = "", terms: [String] = []) -> String {
         let icon = pill.symbol == PillDisplay.progress ? "<span class=\"spin\" aria-hidden=\"true\"></span>" : Octicons.svg(for: pill.symbol)
         let trail = pill.trailing.map { "<span class=\"trail\">\(Octicons.svg(for: $0))</span>" } ?? ""
-        let label = "\(icon)<span class=\"text\">\(escape(pill.text))</span>\(trail)"
+        let text = Redactor.scrub(pill.text, !terms.isEmpty, terms: terms)
+        let label = "\(icon)<span class=\"text\">\(escape(text))</span>\(trail)"
         let classes = "pill t-\(pill.tint.rawValue)\(pill.dashed ? " dashed" : "")"
+        guard let key else { return "<span class=\"\(classes)\">\(label)</span>" }
         if let action = pill.perform {
             return "<form class=\"act\" method=\"post\" action=\"/act\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><input type=\"hidden\" name=\"action\" value=\"\(action.rawValue)\"><button type=\"submit\" class=\"\(classes)\">\(label)</button></form>"
         }
@@ -968,7 +1010,7 @@ enum WebPages {
           pull = 0;
         });
 
-        const busy = () => document.hidden || opening || start !== null ||
+        const busy = () => document.hidden || opening || start !== null || document.querySelector('.review-add input[name=url]')?.value ||
           document.activeElement !== document.body || document.querySelector('dialog[open], .tabs details[open], .repos[open]');
         setInterval(async () => {
           if (busy()) return;
@@ -1192,18 +1234,20 @@ enum WebPages {
         """
     }
 
-    static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil,
-                     rollout: [RolloutRow]? = nil, showingRollout: Bool = false, boardTabs: [BoardTab] = [],
-                     tabID: UUID? = nil, unreadOnly: Bool = false, hideRequested: Bool = false, redacted: Bool = false) -> String {
-        let selected = showingRollout && rollout != nil
+    private static func navigation(_ boardTabs: [BoardTab], active: BoardTab? = nil, hasRollout: Bool,
+                                   rollout: Bool = false, reviews: Bool = false, redacted: Bool) -> String {
         let current = " aria-current=\"page\""
-        let active = boardTabs.first { $0.id == tabID }
+        let board = !rollout && !reviews
         let custom = boardTabs.map { tab in
-            "<a href=\"/?tab=\(tab.id)\"\(!selected && active?.id == tab.id ? current : "")>\(escape(Redactor.text(tab.name, redacted)))</a>"
+            "<a href=\"/?tab=\(tab.id)\"\(board && active?.id == tab.id ? current : "")>\(escape(Redactor.text(tab.name, redacted)))</a>"
         }.joined()
-        let batch = rollout == nil ? "" : "<a href=\"\(escape(tabPath("/?rollout=1", active?.id)))\"\(selected ? current : "")>Rollout</a>"
-        let tabs = """
-        <nav class="tabs" aria-label="View"><section><a href="/"\(!selected && active == nil ? current : "")>Board</a>\(custom)\(batch)</section>
+        let batch = hasRollout ? "<a href=\"\(escape(tabPath("/?rollout=1", active?.id)))\"\(rollout ? current : "")>Rollout</a>" : ""
+        let links = """
+        <nav class="tabs" aria-label="View"><section><a href="/"\(board && active == nil ? current : "")>Board</a>\(custom)\
+        <a href="/?reviews=1"\(reviews ? current : "")>Reviews</a>\(batch)</section>
+        """
+        if reviews { return links + "</nav>" }
+        return links + """
         <details><summary aria-label="New Board Tab">+</summary>
         <form class="tab-editor" method="post" action="\(tabPath("/tabs", active?.id))">
         <input type="hidden" name="op" value="create">
@@ -1211,6 +1255,49 @@ enum WebPages {
         <label><input type="checkbox" name="include" value="1"\((active?.includeNew ?? true) ? " checked" : "")> Include new repositories</label>
         <button>Create Tab</button></form></details></nav>
         """
+    }
+
+    static func reviews(_ rows: [ReviewRow], account: String?, loading: Bool = false, error: String? = nil,
+                        stale: Bool = false, scheme: BoardColorScheme, redacted: Bool = false, terms: [String] = [],
+                        boardTabs: [BoardTab] = [], hasRollout: Bool = false) -> String {
+        let tabs = navigation(boardTabs, hasRollout: hasRollout, reviews: true, redacted: redacted)
+        let identity = "<input type=\"hidden\" name=\"account\" value=\"\(escape(account ?? ""))\">"
+        let controls = """
+        <form method="post" action="/reviews">\(identity)<input type="hidden" name="op" value="refresh">
+        <button\(loading ? " disabled" : "")>\(loading ? "Refreshing…" : "Refresh")</button></form>
+        """
+        let disabled = account == nil || loading ? " disabled" : ""
+        let add = """
+        <form class="review-add" method="post" action="/reviews">\(identity)<input type="hidden" name="op" value="add">
+        <input type="\(redacted ? "password" : "url")" name="url" aria-label="Pull request URL" placeholder="GitHub pull request URL" autocomplete="off" maxlength="2048" required\(disabled)>
+        <button\(disabled)>Add PR by URL</button></form>
+        """
+        let items = (account == nil ? [] : rows).map { row in
+            let item = row.item
+            let title = "<span class=\"num pr\">\(Redactor.number(item.number, redacted))</span>\(escape(Redactor.title(item.title, redacted)))"
+            let link = redacted ? title : "<a class=\"title\" href=\"\(escape(item.url))\" target=\"_blank\" rel=\"noopener noreferrer\">\(title)</a>"
+            let pills = row.pills(scheme: scheme).map { pillHTML($0, terms: redacted ? terms : []) }.joined()
+            return """
+            <li><section><h2>\(link)</h2><div class="meta">\(escape(Redactor.text(item.repo, redacted)))\(row.manual ? " · Manual" : "")</div>
+            <div class="pillcell">\(pills)</div></section>
+            <details><summary>Actions</summary><form class="act" method="post" action="/reviews">\(identity)
+            <input type="hidden" name="op" value="\(row.manual ? "remove" : "manual")">
+            <input type="hidden" name="id" value="\(escape(row.id))">
+            <button\(disabled)>\(row.manual ? "Remove Manual Mark" : "Mark as Requested")</button></form></details></li>
+            """
+        }.joined()
+        let empty = account == nil ? "Refresh to load reviews." : "No pull requests to review."
+        let content = items.isEmpty ? (loading ? "" : "<p class=\"empty\">\(empty)</p>") : "<ul class=\"rollout\">\(items)</ul>"
+        let notice = stale ? "That review had already changed. Nothing was done." : error.map { redacted ? "Couldn't update reviews." : $0 }
+        return listPage(controls: controls, tabs: tabs, notice: notice, content: add + content)
+    }
+
+    static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil,
+                     rollout: [RolloutRow]? = nil, showingRollout: Bool = false, boardTabs: [BoardTab] = [],
+                     tabID: UUID? = nil, unreadOnly: Bool = false, hideRequested: Bool = false, redacted: Bool = false) -> String {
+        let selected = showingRollout && rollout != nil
+        let active = boardTabs.first { $0.id == tabID }
+        let tabs = navigation(boardTabs, active: active, hasRollout: rollout != nil, rollout: selected, redacted: redacted)
         let filters = [("unread", "Unread only", unreadOnly), ("hideRequested", "Hide Requested", hideRequested)]
         func filterControls(turnOff: Bool) -> String {
             filters.map { field, label, enabled in
@@ -1278,14 +1365,19 @@ enum WebPages {
         \(rows.isEmpty ? "<div class=\"board-empty\">\(empty)</div>" : "")
         <ul class="board">\(items)</ul>
         """
+        return listPage(controls: inTab(controls, active?.id), tabs: tabs, notice: notice,
+                        content: inTab(selected ? checklist(rollout ?? []) : board, active?.id))
+    }
+
+    private static func listPage(controls: String, tabs: String, notice: String?, content: String) -> String {
         // Open tabs replace only the body on refresh, including after an app update.
         return """
         <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pull List"><meta name="theme-color" content="Canvas"><noscript><meta http-equiv="refresh" content="\(AppState.boardRefreshSeconds)"></noscript><link rel="icon" type="image/svg+xml" href="/logo.svg">\(WebLogo.touchIconLink)<title>Pull List</title></head><body>
         \(style)\(pillStyle)
-        <header class="board-header"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(inTab(controls, active?.id))</header>\(tabs)
+        <header class="board-header"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(controls)</header>\(tabs)
         <div id="ptr" aria-live="polite"></div>
         \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main>
-        \(selected ? inTab(checklist(rollout ?? []), active?.id) : inTab(board, active?.id))</main><script src="/app.js"></script></body></html>
+        \(content)</main><script src="/app.js"></script></body></html>
         """
     }
 }

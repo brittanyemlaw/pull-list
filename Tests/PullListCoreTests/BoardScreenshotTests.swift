@@ -439,6 +439,23 @@ struct MacInterfaceTests {
     }
     try captureCodespaceSettings(in: directory)
 
+    let reviews = AppState(previewItems: [])
+    await reviews.reviews.refresh(lanes: []) { _, _, _ in
+        ReviewSnapshot(account: "preview", items: [
+            item(61, "Show trail elevations", .failure, .none, mergeable: "CONFLICTING"),
+            item(62, "Update offline maps", .success, .none),
+            item(63, "Show nearby trails", .pending, .none, draft: true)
+        ], requested: ["61", "62", "63"], direct: ["61"], closed: [])
+    }
+    reviews.reviews.setManual("63", enabled: true)
+    try await captureMacBoard(reviews, in: directory, name: "reviews", reviews: true)
+    let reviewHTML = WebPages.reviews(reviews.reviews.rows, account: "preview", scheme: reviews.boardColorScheme)
+    try await withWebPage(reviewHTML, appearance: .aqua) { web, width in
+        let fits = try await web.evaluateJavaScript("document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('li details').length === 3")
+        #expect(fits as? Bool == true)
+        try await capture(web, to: directory.appendingPathComponent("reviews-web-\(width).png"))
+    }
+
     let pool = CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: "*")),
                              source: .repository("sample/dev"), tests: true, agents: true, reservation: .automatic)
     state.codespaces.save([pool])
@@ -888,14 +905,14 @@ struct MacInterfaceTests {
     }
 }
 
-@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false) async throws {
-    let expected = rollout ? 4 : state.pullRequests.count
+@MainActor private func captureMacBoard(_ state: AppState, in directory: URL, name: String, rollout: Bool = false, reviews: Bool = false) async throws {
+    let expected = reviews ? state.reviews.rows.count : rollout ? 4 : state.pullRequests.count
     for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         for (size, width, height) in [("wide", 1180, 420), ("narrow", 610, 565)] {
             let frame = NSRect(x: 0, y: 0, width: width, height: rollout ? 565 : height)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.appearance = try #require(NSAppearance(named: appearance))
-            let host = NSHostingView(rootView: ContentView(state: state, showingRollout: rollout).background(Color(nsColor: .windowBackgroundColor)))
+            let host = NSHostingView(rootView: ContentView(state: state, showingRollout: rollout, showingReviews: reviews).background(Color(nsColor: .windowBackgroundColor)))
             window.contentView = host
             window.setContentSize(frame.size)
 
