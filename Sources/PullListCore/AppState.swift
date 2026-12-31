@@ -494,6 +494,7 @@ public final class AppState {
             annotations[key]?.rollouts[account, default: RolloutNote()].batchTitle = open[key] ?? ""
         }
         guard workflow.rolloutBatching else { return nil }
+        cleanup.verifyMerges(account: account)
         let keys = Set(annotations.keys.filter { annotations[$0]?.rollouts[account]?.batchTitle != nil })
         let missing = keys.subtracting(open.keys)
         verifiedBatch.formIntersection(keys)
