@@ -17,6 +17,7 @@ public final class AppState {
     }
     var annotations: [String: Annotation] = [:]
     var rolloutAccount: String?
+    private(set) var rolloutProgress: [String: RolloutProgress] = [:]
     private(set) var verifiedBatch: Set<String> = []
     private var batchCheck: (account: String, keys: Set<String>, task: Task<Void, Never>)?
     // Keep unverified reports across relaunches, but never carry them into another sign-in.
@@ -146,6 +147,13 @@ public final class AppState {
         rolloutDefaults = previewItems == nil ? .standard : nil
         let defaults = previewItems == nil ? UserDefaults.standard : previewDefaults
         boardDefaults = defaults
+        if let data = defaults?.data(forKey: "rolloutProgress") {
+            do {
+                rolloutProgress = try JSONDecoder().decode([String: RolloutProgress].self, from: data)
+            } catch {
+                errorMessage = "Couldn't load rollout progress: \(error.localizedDescription)"
+            }
+        }
         boardUnreadOnly = defaults?.bool(forKey: "boardUnreadOnly") ?? false
         boardHideRequested = defaults?.bool(forKey: "boardHideRequested") ?? false
         if let defaults { boardColorScheme = .load(from: defaults) }
@@ -197,6 +205,7 @@ public final class AppState {
         load()
         loadLanes()
         loadCache()
+        if let account = rolloutAccount { reconcileRollout(account: account) }
         agentRuns = agentStore.load().filter { $0.value.error != "the agent cancelled" }
         bindRolloutRuns(from: nil, to: rolloutAccount ?? pendingAccount)
         sweepInterruptedCLIRuns()
@@ -467,12 +476,27 @@ public final class AppState {
     }
 
     @discardableResult
+    func storeRollout(_ progress: RolloutProgress?, account: String) -> Bool {
+        var updated = rolloutProgress
+        updated[account] = progress
+        do {
+            try boardDefaults?.set(JSONEncoder().encode(updated), forKey: "rolloutProgress")
+            rolloutProgress = updated
+            return true
+        } catch {
+            errorMessage = "Couldn't save rollout progress: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    @discardableResult
     func unbatch(_ key: String, account: String) -> Bool {
         guard signedIn, workflow.rolloutBatching, rolloutAccount == account,
               annotations[key]?.rollouts[account]?.batchTitle != nil else { return false }
         annotations[key]?.batchedForRollout = false
         annotations[key]?.rollouts[account]?.batchTitle = nil
         verifiedBatch.remove(key)
+        reconcileRollout(account: account)
         save()
         return true
     }
@@ -491,6 +515,7 @@ public final class AppState {
             annotations[key]?.batchedForRollout = false
             annotations[key]?.rollouts[account, default: RolloutNote()].batchTitle = open[key] ?? ""
         }
+        reconcileRollout(account: account)
         guard workflow.rolloutBatching else { return nil }
         let keys = Set(annotations.keys.filter { annotations[$0]?.rollouts[account]?.batchTitle != nil })
         let missing = keys.subtracting(open.keys)
@@ -585,6 +610,7 @@ public final class AppState {
             pullRequests = items
             seedOrdering(for: pullRequests)
             annotations.linkPulls(pullRequests, account: account)
+            reconcileRollout(account: account)
             save()
             for plugin in plugins {
                 await plugin.refreshed(pullRequests, details: fetched.details)
@@ -715,6 +741,7 @@ public final class AppState {
                     $0.rollouts[account, default: RolloutNote()].batchTitle = pr.title
                 }
                 if !isShowingCache, errorMessage == nil { verifiedBatch.insert(pr.key) }
+                reconcileRollout(account: account)
             } else {
                 unbatch(pr.key, account: account)
             }
@@ -1945,7 +1972,9 @@ public final class AppState {
         let pulls = run.path == .build && failure == nil ? AgentPrompt.buildPulls(message) : []
         let link = pulls.first?.url ?? message.firstMatch(of: /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/).map { String($0.0) }
         if !pulls.isEmpty {
-            annotations.record(pulls, issue: key, account: run.rolloutAccount ?? rolloutAccount ?? pendingAccount)
+            let account = run.rolloutAccount ?? rolloutAccount ?? pendingAccount
+            annotations.record(pulls, issue: key, account: account)
+            reconcileRollout(account: account)
             save()
         }
         updateRun(key) {
@@ -2208,6 +2237,7 @@ public final class AppState {
                 if let flags {
                     let account = current.rolloutAccount ?? rolloutAccount ?? pendingAccount
                     annotations[key, default: Annotation()].rollouts[account, default: RolloutNote()].flags = flags
+                    reconcileRollout(account: account)
                 }
                 if !feedback.isEmpty || flags != nil { save() }
                 // The waiting step now prevents retries. Don't let the old stamp mask new work on this head.

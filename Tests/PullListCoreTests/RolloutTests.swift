@@ -342,6 +342,105 @@ struct RolloutTests {
         #expect(state.annotations["team/api#2"]?.rollouts["preview"]?.flags == ["gate"])
     }
 
+    @Test func rolloutProgressIsLocalAndExplicit() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(previewItems: [item(1)], previewDefaults: defaults)
+        state.workflow.rolloutBatching = true
+        state.perform(.batchForRollout, on: item(1))
+        state.agentRuns[issue] = run()
+        state.finishBuild(key: issue, message: report)
+        func current() throws -> RolloutProgress { try #require(state.rolloutProgress["preview"]) }
+        func apply(_ action: AppState.RolloutAction) throws -> Bool {
+            let progress = try current()
+            return state.updateRollout(action, account: "preview", batch: progress.id, revision: progress.revision)
+        }
+        let initial = try current()
+        #expect(initial.percentages.isEmpty)
+        for text in ["", "-1", "100.1", "NaN", "inf", "3x", "50%", "0.1.2"] {
+            #expect(try !apply(.record(flag: "gate", percentage: text)))
+        }
+        #expect(try current() == initial)
+        try #require(try apply(.confirm))
+        #expect(try current().confirmedAt != nil)
+        try #require(try apply(.record(flag: "gate", percentage: "0")))
+        #expect(try current().percentages == ["gate": 0])
+        #expect(try current().confirmedAt == nil)
+        try #require(try apply(.record(flag: "Gate", percentage: "72.5")))
+        try #require(try apply(.confirm))
+        let confirmed = try current()
+        #expect(confirmed.percentages == ["gate": 0, "Gate": 72.5])
+        #expect(confirmed.confirmedAt != nil)
+        try #require(try apply(.record(flag: "Gate", percentage: "72.50")))
+        state.finishBuild(key: issue, message: report)
+        state.annotations[issue]?.rollouts["preview"]?.batchTitle = "New title"
+        state.refreshBatch()
+        #expect(try current() == confirmed)
+        let restored = AppState(previewItems: [item(1)], previewDefaults: defaults)
+        restored.annotations = state.annotations
+        restored.workflow.rolloutBatching = true
+        restored.refreshBatch()
+        #expect(restored.rolloutRows?.first?.progress == confirmed)
+        for flag in ["gate", "Gate"] {
+            try #require(try apply(.record(flag: flag, percentage: "100")))
+        }
+        #expect(try current().confirmedAt == nil)
+        try #require(try apply(.confirm))
+        state.perform(.batchForRollout, on: item(3))
+        #expect(try current().confirmedAt == nil)
+        try #require(try apply(.confirm))
+        state.finishBuild(key: issue, message: report.replacingOccurrences(of: "Gate", with: "new"))
+        #expect(try current().confirmedAt == nil)
+        #expect(try current().percentages == ["gate": 100])
+    }
+
+    @Test func pairedRolloutRejectsStaleEditsAndAllowsRollback() throws {
+        let state = AppState(previewItems: [item(1), item(3)])
+        state.workflow.rolloutBatching = true
+        for member in state.pullRequests {
+            state.perform(.batchForRollout, on: member)
+            state.agentRuns[member.key] = run()
+            state.finishBuild(key: member.key, message: report.replacingOccurrences(of: "/pull/2", with: "/pull/\(member.number + 10)"))
+        }
+        let first = try #require(state.rolloutProgress["preview"])
+        let page = WebPages.list([], repositories: [], rollout: state.rolloutRows, showingRollout: true)
+        #expect(page.components(separatedBy: "name=\"flag\" value=\"gate\"").count == 2)
+        #expect(page.contains("Confirm full rollout"))
+        func post(_ snapshot: RolloutProgress, _ percentage: String? = nil, flag: String = "gate") -> String? {
+            var fields = ["batchAccount": "preview", "revision": snapshot.revision.uuidString]
+            if let percentage {
+                fields["flag"] = flag
+                fields["percentage"] = percentage
+            }
+            return state.runFromWeb(key: snapshot.id.uuidString, command: percentage == nil ? "confirmRollout" : "recordRollout", fields: fields)
+        }
+        let stale = "/?rollout=1&stale=1"
+        #expect(post(first, "20", flag: "unknown") == stale)
+        #expect(post(first, "101") == stale)
+        #expect(post(first, "75") == "/?rollout=1")
+        #expect(post(first) == stale)
+        let partial = try #require(state.rolloutProgress["preview"])
+        #expect(post(partial) == "/?rollout=1")
+        let confirmed = try #require(state.rolloutProgress["preview"])
+        #expect(confirmed.confirmedAt != nil)
+        #expect(confirmed.percentages == ["gate": 75])
+        state.rolloutAccount = "other"
+        state.perform(.batchForRollout, on: item(1))
+        #expect(post(confirmed, "0") == stale)
+        #expect(state.rolloutProgress["other"]?.percentages.isEmpty == true)
+        state.rolloutAccount = "preview"
+        #expect(post(confirmed, "10") == "/?rollout=1")
+        #expect(state.rolloutProgress["preview"]?.confirmedAt == nil)
+        #expect(state.rolloutProgress["preview"]?.percentages == ["gate": 10])
+        let previous = try #require(state.rolloutProgress["preview"])
+        for member in state.pullRequests { state.perform(.unbatchForRollout, on: member) }
+        state.perform(.batchForRollout, on: item(1))
+        #expect(state.rolloutProgress["preview"]?.id != previous.id)
+        #expect(post(previous, "80") == stale)
+        #expect(state.rolloutProgress["preview"]?.percentages.isEmpty == true)
+    }
+
     @Test func rolloutBatchIsExplicitAndScoped() async throws {
         var first = item(1)
         first.hasMergedPullRequest = true

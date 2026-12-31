@@ -7,6 +7,73 @@ struct RolloutNote: Codable, Equatable, Sendable {
     var flags: [String]?
 }
 
+struct RolloutTargets: Codable, Equatable, Sendable {
+    struct Report: Codable, Equatable, Sendable {
+        let issue: String
+        let flags: Set<String>?
+    }
+
+    let issues: Set<String>
+    let reports: [String: Report]
+
+    init(notes: [String: RolloutNote]) {
+        let members = Set(notes.compactMap { $0.value.batchTitle == nil ? nil : $0.key.lowercased() })
+        issues = members
+        reports = notes.compactMapValues { note in
+            guard let issue = note.issue?.lowercased(), members.contains(issue) else { return nil }
+            return Report(issue: issue, flags: note.flags.map(Set.init))
+        }
+    }
+
+    var flags: Set<String> { Set(reports.values.flatMap { $0.flags ?? [] }) }
+}
+
+struct RolloutProgress: Codable, Equatable, Sendable {
+    let id: UUID
+    private(set) var revision = UUID()
+    private(set) var targets: RolloutTargets
+    private(set) var percentages: [String: Decimal] = [:]
+    private(set) var confirmedAt: Date?
+
+    init(targets: RolloutTargets) {
+        id = UUID()
+        self.targets = targets
+    }
+
+    mutating func reconcile(_ updated: RolloutTargets) {
+        guard targets != updated else { return }
+        targets = updated
+        let flags = updated.flags
+        percentages = percentages.filter { flags.contains($0.key) }
+        confirmedAt = nil
+        revision = UUID()
+    }
+
+    static func percentage(_ text: String) -> Decimal? {
+        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard input.wholeMatch(of: /(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)/) != nil,
+              let value = Decimal(string: input, locale: Locale(identifier: "en_US_POSIX")),
+              (0...100).contains(value) else { return nil }
+        return value
+    }
+
+    mutating func record(_ text: String, for flag: String) -> Bool {
+        guard targets.flags.contains(flag), let value = Self.percentage(text) else { return false }
+        if percentages[flag] != value {
+            percentages[flag] = value
+            confirmedAt = nil
+            revision = UUID()
+        }
+        return true
+    }
+
+    mutating func confirm() {
+        guard confirmedAt == nil else { return }
+        confirmedAt = .now
+        revision = UUID()
+    }
+}
+
 struct RolloutRow: Identifiable, Sendable {
     let id: String
     let account: String
@@ -14,6 +81,7 @@ struct RolloutRow: Identifiable, Sendable {
     let flags: RolloutFlags
     let shared: Set<String>
     let verified: Bool
+    let progress: RolloutProgress?
 
     var url: URL? {
         guard let parts = id.wholeMatch(of: /([\w.-]+\/[\w.-]+)#([1-9][0-9]*)/),
@@ -28,6 +96,37 @@ struct RolloutRow: Identifiable, Sendable {
 }
 
 extension AppState {
+    func reconcileRollout(account: String) {
+        let targets = RolloutTargets(notes: annotations.compactMapValues { $0.rollouts[account] })
+        var progress = rolloutProgress[account]
+        if targets.issues.isEmpty {
+            progress = nil
+        } else if progress == nil {
+            progress = RolloutProgress(targets: targets)
+        } else {
+            progress?.reconcile(targets)
+        }
+        if progress != rolloutProgress[account] { storeRollout(progress, account: account) }
+    }
+
+    enum RolloutAction {
+        case record(flag: String, percentage: String)
+        case confirm
+    }
+
+    func updateRollout(_ action: RolloutAction, account: String, batch: UUID, revision: UUID) -> Bool {
+        guard signedIn, workflow.rolloutBatching, rolloutAccount == account,
+              var progress = rolloutProgress[account], progress.id == batch, progress.revision == revision,
+              progress.targets == RolloutTargets(notes: annotations.compactMapValues { $0.rollouts[account] }) else { return false }
+        switch action {
+        case .record(let flag, let text):
+            guard progress.record(text, for: flag) else { return false }
+        case .confirm:
+            progress.confirm()
+        }
+        return storeRollout(progress, account: account)
+    }
+
     func isBatched(_ pr: WorkItem) -> Bool {
         guard let account = rolloutAccount else { return false }
         return annotations[pr.key]?.rollouts[account]?.batchTitle != nil
@@ -36,6 +135,7 @@ extension AppState {
     var rolloutRows: [RolloutRow]? {
         guard signedIn, workflow.rolloutBatching, let account = rolloutAccount else { return nil }
         let notes = annotations.compactMapValues { $0.rollouts[account] }
+        let progress = rolloutProgress[account]
         let reports = Dictionary(grouping: notes.values) { $0.issue?.lowercased() }
         let batch = notes.compactMap { key, note -> (key: String, title: String, flags: RolloutFlags)? in
             guard let title = note.batchTitle else { return nil }
@@ -45,7 +145,7 @@ extension AppState {
         let shared = Set(counts.filter { $0.value.count > 1 }.keys)
         return batch.sorted { $0.key < $1.key }.map { item in
             RolloutRow(id: item.key, account: account, title: item.title, flags: item.flags,
-                       shared: shared, verified: verifiedBatch.contains(item.key))
+                       shared: shared, verified: verifiedBatch.contains(item.key), progress: progress)
         }
     }
 }
