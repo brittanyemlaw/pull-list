@@ -155,6 +155,7 @@ struct ContentView: View {
 
     private var rollout: some View {
         let rows = state.rolloutRows ?? []
+        let cleanup = state.cleanupPreview
         return VStack(spacing: 0) {
             HStack {
                 Text("Rollout batch").font(.headline)
@@ -166,39 +167,62 @@ struct ContentView: View {
             if let error = state.errorMessage { errorBanner(state.redacted ? "sync failed" : error) }
             if state.rolloutAccount == nil {
                 ContentUnavailableView("Waiting for GitHub", systemImage: "arrow.clockwise")
-            } else if rows.isEmpty {
+            } else if rows.isEmpty && cleanup == nil {
                 ContentUnavailableView("No issues batched", systemImage: "shippingbox",
                                        description: Text("Choose Batch for Rollout on an issue on the board."))
             } else {
-                List(rows) { row in
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(Redactor.text(row.id, state.redacted)).font(.caption).foregroundStyle(.secondary)
-                            if let url = row.url {
-                                Link(destination: url) {
-                                    Text(verbatim: Redactor.title(row.title.isEmpty ? "Open issue" : row.title, state.redacted))
-                                        .font(.headline)
-                                }
-                            }
-                            ForEach(row.flags.names, id: \.self) { name in
-                                HStack {
-                                    Text(verbatim: Redactor.text(name, state.redacted)).font(.body.monospaced())
-                                    if row.shared.contains(name) {
-                                        Text("Shared").font(.caption.bold()).foregroundStyle(.purple)
+                List {
+                    if let cleanup {
+                        Section("Flag cleanup") {
+                            ForEach(cleanup.rows, id: \.target) { row in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(verbatim: Redactor.text(row.label, state.redacted))
+                                    Text(verbatim: Redactor.text(row.status, state.redacted)).foregroundStyle(.secondary)
+                                    if let url = row.draft?.url, let key = row.draft?.key {
+                                        Link(Redactor.text(key, state.redacted), destination: url)
                                     }
                                 }
                             }
-                            if let status = row.flagStatus { Text(status).foregroundStyle(.secondary) }
-                            if !row.verified { Label("Couldn't verify issue", systemImage: "exclamationmark.triangle") }
+                            if let notice = cleanup.notice { Text(verbatim: Redactor.text(notice, state.redacted)) }
+                            if let token = cleanup.token {
+                                Button("Clean up flags") { state.cleanUpFlags(token) }
+                            }
                         }
-                        Spacer()
-                        Button("Remove from Batch") { state.unbatch(row.id, account: row.account) }
-                            .accessibilityLabel("Remove \(Redactor.text(row.id, state.redacted)) from batch")
                     }
-                    .padding(.vertical, 6)
+                    ForEach(rows) { row in
+                        rolloutIssue(row)
+                    }
                 }
             }
         }
+    }
+
+    private func rolloutIssue(_ row: RolloutRow) -> some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(Redactor.text(row.id, state.redacted)).font(.caption).foregroundStyle(.secondary)
+                if let url = row.url {
+                    Link(destination: url) {
+                        Text(verbatim: Redactor.title(row.title.isEmpty ? "Open issue" : row.title, state.redacted))
+                            .font(.headline)
+                    }
+                }
+                ForEach(row.flags.names, id: \.self) { name in
+                    HStack {
+                        Text(verbatim: Redactor.text(name, state.redacted)).font(.body.monospaced())
+                        if row.shared.contains(name) {
+                            Text("Shared").font(.caption.bold()).foregroundStyle(.purple)
+                        }
+                    }
+                }
+                if let status = row.flagStatus { Text(status).foregroundStyle(.secondary) }
+                if !row.verified { Label("Couldn't verify issue", systemImage: "exclamationmark.triangle") }
+            }
+            Spacer()
+            Button("Remove from Batch") { state.unbatch(row.id, account: row.account) }
+                .accessibilityLabel("Remove \(Redactor.text(row.id, state.redacted)) from batch")
+        }
+        .padding(.vertical, 6)
     }
 }
 

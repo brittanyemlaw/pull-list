@@ -17,6 +17,7 @@ public final class AppState {
     }
     var annotations: [String: Annotation] = [:]
     var rolloutAccount: String?
+    let cleanup: RolloutCleanup
     private(set) var verifiedBatch: Set<String> = []
     private var batchCheck: (account: String, keys: Set<String>, task: Task<Void, Never>)?
     // Keep unverified reports across relaunches, but never carry them into another sign-in.
@@ -137,6 +138,7 @@ public final class AppState {
             : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         isPreview = previewItems != nil
         commands = CLIRunner.Commands(ssh: ssh)
+        cleanup = RolloutCleanup(file: previewItems == nil ? base.appendingPathComponent("rollout-cleanup.json") : nil)
         chatStore = ChatStore(directory: base)
         testStore = CodespaceTestStore(directory: previewItems == nil ? base : nil)
         storeURL = base.appendingPathComponent("annotations.json")
@@ -584,7 +586,7 @@ public final class AppState {
             }
             pullRequests = items
             seedOrdering(for: pullRequests)
-            annotations.linkPulls(pullRequests, account: account)
+            annotations.linkPulls(pullRequests.filter { !cleanup.isCleanup($0, account: account) }, account: account)
             save()
             for plugin in plugins {
                 await plugin.refreshed(pullRequests, details: fetched.details)

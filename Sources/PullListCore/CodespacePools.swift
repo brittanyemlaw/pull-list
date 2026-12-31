@@ -202,6 +202,9 @@ extension AppState {
     var codespaceRouting: CodespaceRouting {
         let bases = agentRuns.values.flatMap { [$0.cliBase, $0.buildCLIBase].compactMap { $0 } } + chats.values.compactMap(\.base)
         var agents = Set(bases.compactMap { CodespaceRunner.remote($0)?.codespace })
+        for draft in cleanup.records.values.joined() {
+            if let base = draft.base, let remote = CodespaceRunner.remote(base) { agents.insert(remote.codespace) }
+        }
         if let name = focus.codespace { agents.insert(name) }
         return codespaces.routing(busyTests: testCodespacesInUse, busyAgents: agents)
     }
