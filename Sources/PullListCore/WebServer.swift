@@ -956,10 +956,12 @@ enum WebPages {
         }, 190);
       };
 
+      let movingTab = false;
       if (onList) {
         let drag = null, suppressClick = false;
         const begin = (target, point, touch) => {
           suppressClick = false;
+          if (movingTab) return;
           const link = target.closest('.tabs a[data-tab]');
           if (!link) return;
           drag = {link, strip: link.parentElement, x: point.clientX, y: point.clientY, touch};
@@ -1070,7 +1072,7 @@ enum WebPages {
           pull = 0;
         });
 
-        const busy = () => document.hidden || opening || drag || start !== null ||
+        const busy = () => document.hidden || opening || movingTab || drag || start !== null ||
           document.activeElement !== document.body || document.querySelector('dialog[open], .tabs details[open], .repos[open]');
         setInterval(async () => {
           if (busy()) return;
@@ -1150,10 +1152,13 @@ enum WebPages {
         const form = e.target;
         if (!form.matches('form.act, header form, .tabs form.move')) return;
         e.preventDefault();
+        const move = form.matches('form.move');
+        if (move && movingTab) return;
         const data = new FormData(form);
         if (e.submitter && e.submitter.name) data.set(e.submitter.name, e.submitter.value);
         const button = e.submitter || form.querySelector('button');
         if (button) button.disabled = true;
+        if (move) movingTab = true;
         try {
           const response = await fetch(form.getAttribute('action'), { method: 'POST', body: new URLSearchParams(data), credentials: 'same-origin' });
           const url = new URL(response.url);
@@ -1165,6 +1170,8 @@ enum WebPages {
           swap(html);
         } catch (error) {
           form.submit();
+        } finally {
+          if (move) movingTab = false;
         }
       });
     })();

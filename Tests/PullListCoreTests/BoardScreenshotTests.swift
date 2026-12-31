@@ -641,9 +641,9 @@ struct MacInterfaceTests {
     const [fixed, first, second] = strip.children;
     if (fixed.dataset.tab || strip.lastElementChild.dataset.tab ||
         fixed.textContent !== 'Board' || strip.lastElementChild.textContent !== 'Rollout') return 'built-ins';
-    const mouse = (type, tab) => {
+    const mouse = (type, tab, source = first) => {
       const box = tab.getBoundingClientRect();
-      return first.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true, detail: 1,
+      return source.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true, detail: 1,
         clientX: box.right - 5, clientY: box.top + 10, button: 0}));
     };
     let prevented;
@@ -686,6 +686,17 @@ struct MacInterfaceTests {
     if (mouse('click', first)) return 'drag opened link';
     if (post?.get('op') !== 'move' || post.get('moved') !== first.dataset.tab ||
         post.get('neighbor') !== second.dataset.tab || post.get('side') !== 'after') return 'wrong move';
+    mouse('mousedown', first);
+    mouse('mousemove', second);
+    if (second.dataset.drop) return 'drag started during move';
+    mouse('mouseup', second);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (first.isConnected) return 'move did not refresh tabs';
+    const [a, b] = document.querySelectorAll('.tabs a[data-tab]');
+    mouse('mousedown', a, a);
+    mouse('mousemove', b, a);
+    if (b.dataset.drop !== 'after') return 'drag still blocked after move';
+    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
     return 'ok';
     """, arguments: ["board": board], in: nil, contentWorld: .page)
     try #require(reordered as? String == "ok", "\(String(describing: reordered))")
