@@ -106,11 +106,13 @@ Focus asks again when those details or its settings change, including local chan
 
 ### Rollout
 
-Turn on **Batch issues for rollout** to show **Board** and **Rollout** on the Mac and paired web app. A merge makes an issue eligible; it doesn't add it. Click `merged` or choose **Batch for Rollout** from the issue menu.
+Turn on **Batch issues for rollout** to show **Rollout** on the Mac and paired web app. Click `merged` or choose **Batch for Rollout** from the issue menu. If there's one active batch, the issue goes straight in. Otherwise, create your first batch or pick one. A merge alone never adds an issue.
 
-Build reports the flags each PR needs, including existing flags. Autofix and Fixhelp update that PR's list as the code changes. Pull List combines the lists by issue, even across repositories and after merge. **Shared** means another issue in the batch needs the same flag. **No flags needed** means the PRs reported empty lists. Older work stays unknown until a Build or fix round reports flags. There's no backfill or live flag check.
+Each batch lists each flag once, with links to the PRs and issues that need it across repositories. **Also in** names other active batches using that flag. Build reports flags and Autofix and Fixhelp update them. **No flags needed** means a PR reported an empty list. **Flags not reported** means a report is missing, even if other PRs reported flags. There's no backfill or live flag check.
 
-The batch is local to your GitHub account. It ignores board filters and search limits. Pull List checks missing issues separately and keeps the last known details with a warning if it can't verify them. Closing an issue on GitHub or choosing **Remove from Batch** takes it off the list without deleting its flag history. Turning off the workflow hides the tab without clearing the batch. Nothing here changes flags or closes issues.
+Use **Rollout** to create, rename or close batches and move or remove issues. An issue can be in only one active batch. Closing a batch frees its issues for another batch and keeps the old membership on the Mac. There's no history view yet. Nothing here changes flags or closes GitHub issues.
+
+Batches are local to your GitHub account. Your previous checklist becomes **Default**. Board tabs, filters and search limits don't affect batches. Pull List checks missing issues separately and keeps the last known details with a warning if it can't verify them. A confirmed GitHub closure removes the issue from its active batch. Removing an issue doesn't delete PR reports. Turning off the workflow hides Rollout without clearing it.
 
 ### What Auto can do
 
