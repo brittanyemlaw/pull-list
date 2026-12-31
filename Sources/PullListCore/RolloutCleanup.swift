@@ -13,13 +13,17 @@ struct CleanupBatch: Codable, Equatable, Sendable {
 struct CleanupTarget: Codable, Hashable, Sendable {
     let flag: String
     let repo: String
-    let batches: [String]
+    var batches: [String]
     let sources: [String]
+
+    func includesSources(of target: CleanupTarget) -> Bool {
+        flag == target.flag && repo == target.repo && Set(sources).isSuperset(of: target.sources)
+    }
 }
 
 struct CleanupDraft: Codable, Equatable, Sendable {
     let branch: String
-    let targets: [CleanupTarget]
+    var targets: [CleanupTarget]
     var base: String?
     var number: Int?
     var failure: String?
@@ -29,7 +33,7 @@ struct CleanupDraft: Codable, Equatable, Sendable {
     var url: URL? { number.flatMap { URL(string: "https://github.com/\(repo)/pull/\($0)") } }
 
     func covers(_ target: CleanupTarget) -> Bool {
-        targets.contains { $0.flag == target.flag && $0.repo == target.repo }
+        targets.contains { $0.includesSources(of: target) && Set($0.batches).isSuperset(of: target.batches) }
     }
 }
 
@@ -184,7 +188,8 @@ final class RolloutCleanup {
             for (repo, targets) in groups.sorted(by: { $0.key < $1.key }) {
                 do {
                     var pending = targets
-                    for var old in records[account] ?? [] where old.repo == repo && pending.contains(where: old.covers) {
+                    for var old in records[account] ?? [] where old.repo == repo {
+                        guard pending.contains(where: { target in old.targets.contains { $0.flag == target.flag } }) else { continue }
                         guard current() else { throw GitHubError(message: "Cleanup changed. Review the current preview.") }
                         if let base = old.base {
                             do { try await wait(base) }
@@ -195,9 +200,15 @@ final class RolloutCleanup {
                             old.base = nil
                         }
                         guard enabled() else { return }
-                        if let number = try await lookup(old) {
-                            old.number = number
+                        if old.number == nil { old.number = try await lookup(old) }
+                        if old.number != nil {
                             old.failure = nil
+                            for index in old.targets.indices {
+                                let saved = old.targets[index]
+                                if let target = pending.first(where: saved.includesSources) {
+                                    old.targets[index].batches = Set(saved.batches).union(target.batches).sorted()
+                                }
+                            }
                             pending.removeAll(where: old.covers)
                         }
                         try save(old, account: account)

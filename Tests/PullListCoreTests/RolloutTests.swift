@@ -533,6 +533,35 @@ struct RolloutTests {
         #expect(grouped.key == "team/app#10")
     }
 
+    @Test func sharedCleanupLinksNewBatchesButRechecksNewSources() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var launches = 0
+        func run(_ batches: [CleanupBatch]) async throws {
+            let cleanup = RolloutCleanup(file: file)
+            cleanup.batches = { _ in batches }
+            let token = try #require(cleanup.preview("me")?.token)
+            await cleanup.start(account: "me", token: token, enabled: { true },
+                                lookup: { _ in launches }, launch: { _, _ in
+                                    launches += 1
+                                    return "base"
+                                }, wait: { _ in })?.value
+            #expect(cleanup.preview("me")?.token == nil)
+        }
+        let first = CleanupBatch(id: "a", name: "Maps", blocker: nil, verifiedPulls: ["team/app#2": ["shared"]])
+        let second = CleanupBatch(id: "b", name: "Routes", blocker: nil, verifiedPulls: first.verifiedPulls)
+        try await run([first])
+        try await run([first, second])
+        #expect(launches == 1)
+        #expect(RolloutCleanup(file: file).records["me"]?.first?.targets.first?.batches == ["a", "b"])
+        let third = CleanupBatch(id: "c", name: "Trails", blocker: nil, verifiedPulls: ["team/app#3": ["shared"]])
+        try await run([first, second, third])
+        #expect(launches == 2)
+        let draft = try #require(RolloutCleanup(file: file).records["me"]?.last)
+        #expect(draft.targets.first?.sources == ["team/app#2", "team/app#3"])
+        #expect(draft.targets.first?.batches == ["a", "b", "c"])
+    }
+
     @Test func interruptedCleanupRecoversDraftByBranchWithoutLaunching() async throws {
         let cleanup = RolloutCleanup(file: nil)
         let batches = cleanupBatches(blocker: "Missing report")
