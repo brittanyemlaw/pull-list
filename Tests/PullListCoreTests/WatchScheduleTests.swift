@@ -60,6 +60,25 @@ import Testing
         #expect(window.lastCheckStarted == now.addingTimeInterval(600))
     }
 
+    @Test func stoppingDuringACheckRecordsTheInterruption() async throws {
+        let state = try preview()
+        let batch = try #require(state.watchBatches.first)
+        let now = Date.now
+        #expect(state.watches.control(.start, batch: batch, at: now))
+        state.watches.tick(state: state, now: now) { _ in
+            #expect(state.watches.control(.stop, batch: batch, at: now))
+            return WatchReport(findings: [])
+        }
+        let task = try #require(state.watches.tasks[batch.id])
+        await task.value
+        let window = try #require(state.watches.windows[batch.account]?[batch.id])
+        #expect(window.stopped)
+        #expect(window.started == nil)
+        #expect(window.missed == 1)
+        #expect(window.failure == "Check interrupted.")
+        #expect(window.report == nil)
+    }
+
     @Test func capacityAndRestartNeverOverlapOrPublishCancelledAnswers() async throws {
         let state = try preview()
         let now = Date.now

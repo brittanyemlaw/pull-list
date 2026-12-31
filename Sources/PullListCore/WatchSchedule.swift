@@ -112,7 +112,7 @@ final class WatchSchedule {
             guard let current = window, !current.stopped, now < current.end else { return false }
             if action == .stop {
                 tasks[batch.id]?.cancel()
-                window?.started = nil
+                window?.interrupt()
                 window?.stopped = true
             } else {
                 window?.end.addTimeInterval(WatchWindow.duration)
