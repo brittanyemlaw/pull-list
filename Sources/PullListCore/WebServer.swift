@@ -355,15 +355,15 @@ final class WebServer {
             }
             if request.uri.queryParameters["reviews"] != nil {
                 let stale = request.uri.queryParameters["stale"] != nil
-                let (rows, account, loading, error, scheme, redacted, terms, tabs, hasRollout, chatIDs) = await MainActor.run {
+                let (rows, unavailable, account, loading, error, scheme, redacted, terms, tabs, hasRollout, chatIDs) = await MainActor.run {
                     let state = AppState.shared
                     let inbox = state.reviews
                     let rows = inbox.rows
                     let chatIDs = Set(rows.filter { state.canChat($0.item) }.map(\.id))
-                    return (rows, state.signedIn ? inbox.account : nil, inbox.loading, inbox.error,
+                    return (rows, inbox.unavailable, state.signedIn ? inbox.account : nil, inbox.loading, inbox.error,
                             state.boardColorScheme, state.redacted, state.redactionTerms, state.boardTabs, state.rolloutRows != nil, chatIDs)
                 }
-                return html(WebPages.reviews(rows, account: account, loading: loading, error: error, stale: stale,
+                return html(WebPages.reviews(rows, unavailable: unavailable, account: account, loading: loading, error: error, stale: stale,
                                              scheme: scheme, redacted: redacted, terms: terms, boardTabs: tabs, hasRollout: hasRollout, chatIDs: chatIDs))
             }
             let showingRollout = request.uri.queryParameters["rollout"] != nil
@@ -540,9 +540,8 @@ extension AppState {
             await reviews.add(url: url, lanes: lanes)
         case "manual", "remove":
             let enabled = fields["op"] == "manual"
-            guard reviews.account != nil, fields.count == 3, let id = fields["id"],
-                  reviews.rows.contains(where: { $0.id == id && $0.manual != enabled }) else { return false }
-            reviews.setManual(id, enabled: enabled)
+            guard reviews.account != nil, fields.count == 3, let id = fields["id"] else { return false }
+            return reviews.setManual(id, enabled: enabled)
         default:
             return false
         }
@@ -1259,7 +1258,7 @@ enum WebPages {
         """
     }
 
-    static func reviews(_ rows: [ReviewRow], account: String?, loading: Bool = false, error: String? = nil,
+    static func reviews(_ rows: [ReviewRow], unavailable: [String] = [], account: String?, loading: Bool = false, error: String? = nil,
                         stale: Bool = false, scheme: BoardColorScheme, redacted: Bool = false, terms: [String] = [],
                         boardTabs: [BoardTab] = [], hasRollout: Bool = false, chatIDs: Set<String> = []) -> String {
         let tabs = navigation(boardTabs, hasRollout: hasRollout, reviews: true, redacted: redacted)
@@ -1274,6 +1273,14 @@ enum WebPages {
         <input type="\(redacted ? "password" : "url")" name="url" aria-label="Pull request URL" placeholder="GitHub pull request URL" autocomplete="off" maxlength="2048" required\(disabled)>
         <button\(disabled)>Add PR by URL</button></form>
         """
+        func manualForm(_ id: String, manual: Bool) -> String {
+            """
+            <form class="act" method="post" action="/reviews">\(identity)
+            <input type="hidden" name="op" value="\(manual ? "remove" : "manual")">
+            <input type="hidden" name="id" value="\(escape(id))">
+            <button\(disabled)>\(manual ? "Remove Manual Mark" : "Mark as Requested")</button></form>
+            """
+        }
         let items = (account == nil ? [] : rows).map { row in
             let item = row.item
             let title = "<span class=\"num pr\">\(Redactor.number(item.number, redacted))</span>\(escape(Redactor.title(item.title, redacted)))"
@@ -1284,11 +1291,11 @@ enum WebPages {
             return """
             <li><section><h2>\(link)</h2><div class="meta">\(escape(Redactor.text(item.repo, redacted)))\(row.manual ? " · Manual" : "")</div>
             <div class="pillcell">\(pills)</div>\(chat)</section>
-            <details><summary>Actions</summary><form class="act" method="post" action="/reviews">\(identity)
-            <input type="hidden" name="op" value="\(row.manual ? "remove" : "manual")">
-            <input type="hidden" name="id" value="\(escape(row.id))">
-            <button\(disabled)>\(row.manual ? "Remove Manual Mark" : "Mark as Requested")</button></form></details></li>
+            <details><summary>Actions</summary>\(manualForm(row.id, manual: row.manual))</details></li>
             """
+        }.joined() + (account == nil ? [] : unavailable).map { id in
+            let label = redacted ? "Unavailable PR" : "Unavailable PR: \(escape(id))"
+            return "<li><section>\(label)</section>\(manualForm(id, manual: true))</li>"
         }.joined()
         let empty = account == nil ? "Refresh to load reviews." : "No pull requests to review."
         let content = items.isEmpty ? (loading ? "" : "<p class=\"empty\">\(empty)</p>") : "<ul class=\"rollout\">\(items)</ul>"

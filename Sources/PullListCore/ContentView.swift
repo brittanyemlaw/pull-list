@@ -176,7 +176,7 @@ struct ContentView: View {
             if inbox.account == nil {
                 ContentUnavailableView("Waiting for GitHub", systemImage: "arrow.clockwise",
                                        description: Text("Refresh to load your reviews."))
-            } else if inbox.rows.isEmpty {
+            } else if inbox.rows.isEmpty && inbox.unavailable.isEmpty {
                 if inbox.loading {
                     ProgressView("Loading reviews").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -184,8 +184,18 @@ struct ContentView: View {
                                            description: Text("Refresh review requests or add a pull request by URL."))
                 }
             } else {
-                List(inbox.rows) { row in
-                    ReviewInboxRow(state: state, row: row)
+                List {
+                    ForEach(inbox.rows) { row in
+                        ReviewInboxRow(state: state, row: row)
+                    }
+                    ForEach(inbox.unavailable, id: \.self) { id in
+                        HStack {
+                            Text(state.redacted ? "Unavailable PR" : "Unavailable PR: \(id)")
+                            Spacer()
+                            Button("Remove Manual Mark") { inbox.setManual(id, enabled: false) }
+                                .disabled(inbox.loading)
+                        }
+                    }
                 }
             }
         }

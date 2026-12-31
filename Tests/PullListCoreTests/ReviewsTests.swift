@@ -62,6 +62,19 @@ struct ReviewsTests {
         #expect(inbox.rows.map(\.requested) == [true, false])
     }
 
+    @Test func agentReplyDoesNotResolveFinding() {
+        var pr = item(1, "Feature", .success, .approved)
+        pr.humanFeedback = []
+        pr.reviewFeedback = ["root:"]
+        func findings(_ item: WorkItem) -> [String] {
+            ReviewRow(item: item, direct: true, manual: false, lanes: [])
+                .pills(scheme: .classic).map(\.text).filter { $0 == "Open findings" }
+        }
+        #expect(findings(pr) == ["Open findings"])
+        pr.reviewFeedback = []
+        #expect(findings(pr).isEmpty)
+    }
+
     @Test func manualReviewSurvivesSubmissionAndFailureButNotClosure() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

@@ -39,6 +39,41 @@ struct WebReviewsTests {
         }
     }
 
+    @Test func unavailablePickAfterRestartCanBeRemovedWithoutLosingRequests() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["gone"], forKey: "manualReviews.preview")
+        let state = AppState(previewItems: [], previewDefaults: defaults)
+        let inbox = state.reviews
+        await inbox.refresh(lanes: []) { account, saved, lanes in
+            try await GitHubClient.incomingReviews(account: account, manual: saved, lanes: lanes) { @Sendable _, variables in
+                if variables["id"] as? String == "gone" {
+                    return (Data("""
+                    {"data":{"viewer":{"id":"preview","login":"me"},"node":null},
+                     "errors":[{"type":"NOT_FOUND","path":["node"],"message":"Missing"}]}
+                    """.utf8), ["Missing"])
+                }
+                return (Data("""
+                {"data":{"viewer":{"id":"preview","login":"me"},"results":{"issueCount":1,
+                "pageInfo":{"hasNextPage":false},"nodes":[{"id":"live","number":1,"title":"Live",
+                "author":{"login":"other"},"state":"OPEN","isDraft":false,"repository":{"nameWithOwner":"org/repo"},
+                "url":"https://github.com/org/repo/pull/1"}]}}}
+                """.utf8), [])
+            }
+        }
+        #expect(inbox.error == nil)
+        #expect(inbox.rows.map(\.id) == ["live"])
+        #expect(inbox.unavailable == ["gone"])
+        let page = WebPages.reviews(inbox.rows, unavailable: inbox.unavailable, account: inbox.account, scheme: .classic)
+        #expect(page.contains("Remove Manual Mark") && page.contains(#"name="id" value="gone""#))
+        let remove = ["account": "preview", "op": "remove", "id": "gone"]
+        #expect(await state.reviewFromWeb(remove))
+        #expect(await state.reviewFromWeb(remove) == false)
+        #expect(defaults.stringArray(forKey: "manualReviews.preview") == [])
+        #expect(inbox.unavailable.isEmpty)
+    }
+
     @Test func manualActionsRequireCurrentAccountAndReviewNode() async {
         let state = AppState(previewItems: [])
         await state.reviews.refresh(lanes: []) { _, _, _ in

@@ -54,7 +54,7 @@ struct ReviewRow: Identifiable, Sendable {
         if item.review == .changesRequested {
             result.append(.init(symbol: item.review.symbol, text: item.review.label, tint: scheme.review(.state(item.review))))
         }
-        if item.humanFeedback?.isEmpty == false || item.copilot.verdict?.wantsAction == true {
+        if item.reviewFeedback?.isEmpty == false || item.humanFeedback?.isEmpty == false || item.copilot.verdict?.wantsAction == true {
             result.append(.init(symbol: "bubble.left", text: "Open findings", tint: scheme.blockedTest))
         }
         for lane in lanes where lane.hidden != true {
@@ -98,6 +98,11 @@ final class ReviewInbox {
         }
     }
 
+    var unavailable: [String] {
+        guard snapshot != nil || error != nil else { return [] }
+        return manual.subtracting(snapshot?.items.map(\.id) ?? []).sorted()
+    }
+
     func bind(_ account: String?) {
         guard self.account != account || account == nil else { return }
         generation = UUID()
@@ -112,10 +117,17 @@ final class ReviewInbox {
         if let account { defaults?.set(manual.sorted(), forKey: "manualReviews.\(account)") }
     }
 
-    func setManual(_ id: String, enabled: Bool) {
-        guard !loading, rows.contains(where: { $0.id == id }) else { return }
-        if enabled { manual.insert(id) } else { manual.remove(id) }
+    @discardableResult
+    func setManual(_ id: String, enabled: Bool) -> Bool {
+        guard !loading, manual.contains(id) != enabled else { return false }
+        if enabled {
+            guard rows.contains(where: { $0.id == id }) else { return false }
+            manual.insert(id)
+        } else {
+            manual.remove(id)
+        }
         save()
+        return true
     }
 
     func add(url: String, lanes: [LaneSpec]) async {
