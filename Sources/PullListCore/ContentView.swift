@@ -304,7 +304,7 @@ private struct BatchView: View {
                 Text(verbatim: label(flag.id)).font(.body.monospaced().bold())
                 if let progress = section.group.progress {
                     RolloutEditor(state: state, account: section.group.account, progress: progress, flag: flag.id)
-                        .id(progress.revision)
+                        .id([section.group.account, section.id.uuidString, flag.id])
                 }
                 if !flag.shared.isEmpty {
                     Text("Also in: \(flag.shared.map(label).joined(separator: ", "))").foregroundStyle(.secondary)
