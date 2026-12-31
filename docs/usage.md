@@ -106,15 +106,17 @@ Focus asks again when those details or its settings change, including local chan
 
 ### Rollout
 
-Turn on **Batch issues for rollout** to show **Board** and **Rollout** on the Mac and paired web app. A merge makes an issue eligible; it doesn't add it. Click `merged` or choose **Batch for Rollout** from the issue menu.
+Turn on **Batch issues for rollout** to show **Rollout** on the Mac and paired web app. Click `merged` or choose **Batch for Rollout** from the issue menu. If there's one active batch, the issue goes straight in. Otherwise, create your first batch or pick one. A merge alone never adds an issue.
 
-Pull List checks Build PRs and explicit GitHub links for a merge. For mentions and older links with no known source, choose **Confirm link** only if the PR belongs to that issue. This confirms the link, not the merge. Use **Add PR** with a GitHub PR URL for work outside the board, including a teammate's PR without an issue. **Remove PR** removes only that direct link.
+Pull List checks Build PRs and explicit GitHub links for a merge. For mentions and older links, choose **Confirm link** only if the PR belongs to that issue. This confirms the link, not the merge. Use **Add PR** with a GitHub PR URL for work outside the board, including a teammate's PR without an issue. **Remove PR** removes only that direct link.
 
 Only verified merges count. Choose **Retry** after a failed check, or refresh to check pending PRs again. Pull List remembers verified merges even when they disappear from the board or issue timeline.
 
-Build, Autofix and Fixhelp report flags per PR. To supply or correct a list on Mac or paired web, enter comma-separated names and choose **Save flags**. Save a blank field for **No flags needed**. Until you save or an agent reports, the list is unknown. Your edits take precedence over later agent reports. There's no live flag check.
+Each batch lists each flag once, with links to the PRs and issues that need it across repositories. **Also in** names other active batches using that flag. **Flags not reported** means a report is missing. To supply or correct flags, enter comma-separated names and choose **Save flags**. Save a blank field for **No flags needed**. Your edits take precedence over later Build, Autofix and Fixhelp reports. There's no live flag check.
 
-The batch is local to your GitHub account. It ignores board filters and search limits. Pull List checks missing issues separately and keeps the last known details with a warning if it can't verify them. Closing an issue on GitHub or choosing **Remove from Batch** takes it off the list without deleting its flag history. Turning off the workflow hides the tab without clearing the batch. Nothing here changes flags or closes issues.
+Use **Rollout** to create, rename or close batches and move or remove issues. An issue can be in only one active batch. Closing a batch frees its issues for another batch and keeps the old membership on the Mac. There's no history view yet. Nothing here changes flags or closes GitHub issues.
+
+Batches are local to your GitHub account. Your previous checklist becomes **Default**. Board tabs, filters and search limits don't affect batches. Pull List checks missing issues separately and keeps the last known details with a warning if it can't verify them. A confirmed GitHub closure removes the issue from its active batch. Removing an issue doesn't delete PR reports. Turning off the workflow hides Rollout without clearing it.
 
 ### What Auto can do
 

@@ -201,7 +201,7 @@ extension WebPages {
         <main class="item page"\(polling ? " data-poll" : "")><div class="top"><span class="emoji">\(escape(row.emoji))</span><h2>#\(row.number) \(escape(row.title))</h2></div>
         \(pillStyle)
         <div class="meta">\(escape(row.repo))</div>
-        <div class="pillcell">\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>
+        <div class="pillcell">\(row.pill.map { pillCell($0, key: row.key, url: row.url, batches: row.batchOptions) } ?? "")</div>
         \(sections)</main><script src="/app.js"></script></body></html>
         """
     }

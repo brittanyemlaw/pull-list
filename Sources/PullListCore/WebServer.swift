@@ -214,6 +214,12 @@ actor WebAuth {
     }
 }
 
+struct WebBatchOptions: Sendable {
+    let revision: UUID
+    let choices: [(id: UUID, name: String)]
+    let redacted: Bool
+}
+
 struct WebRow: Sendable {
     let key: String
     let repo: String
@@ -229,6 +235,7 @@ struct WebRow: Sendable {
     let lanes: [String]
     var mergeOffer: MergeOffer? = nil
     var queueLabel: String? = nil
+    var batchOptions: WebBatchOptions? = nil
 }
 
 extension MergeOffer {
@@ -355,12 +362,11 @@ final class WebServer {
             }
             let showingRollout = request.uri.queryParameters["rollout"] != nil
             let id = tabID(request)
-            let (rows, repositories, tabs, unread, hideRequested, redacted, auto, pool, autoOnAllowed, rollout, pulls, error) = await MainActor.run {
+            let (rows, repositories, tabs, unread, hideRequested, redacted, auto, pool, autoOnAllowed, rollout, error) = await MainActor.run {
                 let state = AppState.shared
                 return (state.webRows(in: id), state.repositories(in: id), state.boardTabs, state.unreadOnly(in: id),
                         state.hideRequested(in: id), state.redacted,
-                        state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rolloutRows,
-                        showingRollout ? state.batchPulls.first : nil, state.errorMessage)
+                        state.autoMode, state.codespaceUsage, state.webCanTurnAutoOn, state.rollout, state.errorMessage)
             }
             if request.uri.queryParameters["tab"] != nil && !tabs.contains(where: { $0.id == id }) {
                 return redirect("/?stale=1")
@@ -370,7 +376,7 @@ final class WebServer {
                 : refused != nil ? AppState.macTextRefusal
                 : request.uri.queryParameters["stale"] != nil ? "That had already changed, so nothing was done. Here's the current list." : error
             return html(WebPages.list(rows, repositories: repositories, auto: auto, autoOnAllowed: autoOnAllowed, pool: pool, notice: notice,
-                                      rollout: rollout, pulls: pulls, showingRollout: showingRollout, boardTabs: tabs, tabID: id,
+                                      rollout: rollout, showingRollout: showingRollout, boardTabs: tabs, tabID: id,
                                       unreadOnly: unread, hideRequested: hideRequested, redacted: redacted))
         }
         router.get("/pair") { _, _ -> Response in
@@ -636,15 +642,18 @@ enum WebPages {
     .tab-editor { display: grid; gap: 8px; }
     .tab-editor input:not([type=checkbox]) { min-width: 0; font-size: 16px; padding: 8px; }
     .tabs a[aria-current] { border-bottom: 3px solid var(--accent); font-weight: 600; }
-    .rollout-pulls { padding: 14px; overflow-wrap: anywhere; }
-    .rollout-pulls h2 { margin: 0 0 10px; font-size: 16px; }
-    .rollout-pulls form { display: flex; align-items: end; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
-    .rollout-pulls label { display: grid; gap: 4px; font-size: 14px; }
-    .rollout-pulls input { min-width: 0; max-width: 100%; }
     .rollout li { display: flex; flex-wrap: wrap; align-items: flex-start; padding: 14px; gap: 12px; }
     .rollout section { flex: 1 1 230px; min-width: 0; overflow-wrap: anywhere; }
     .rollout h2 { font-size: 16px; margin: 3px 0 8px; }
+    .batch-controls form.act, .rollout form.act, .batch-picker form.act { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+    .batch-controls { padding: 8px 14px; }
+    .batch-controls summary { cursor: pointer; padding: 6px 0; }
+    .rollout :is(input,select), .batch-controls input, .batch-picker :is(input,select) { max-width: 100%; min-width: 0; font-size: 16px; padding: 6px; }
+    .rollout summary { cursor: pointer; padding: 8px 0; }
+    .rollout h3 { overflow-wrap: anywhere; margin: 14px 0 4px; }
     .rollout a { color: inherit; }
+    .batch-picker { width: min(340px, 92vw); white-space: normal; overflow-wrap: anywhere; }
+    .rollout .member { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 12px; }
     .rollout code { font-size: 14px; }
     .rollout strong { background: rgba(130,80,223,.16); padding: 2px 6px; border-radius: 5px; font-size: 13px; }
     .rollout p { margin: 6px 0 0; font-size: 14px; }
@@ -802,17 +811,20 @@ enum WebPages {
         key.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : "-" }.joined()
     }
 
-    static func pillCell(_ pill: PillDisplay, key: String, url: String) -> String {
-        pillHTML(pill, key: key, url: url)
+    static func pillCell(_ pill: PillDisplay, key: String, url: String, batches: WebBatchOptions? = nil) -> String {
+        pillHTML(pill, key: key, url: url, batches: batches)
             + (pill.companion.map { pillHTML($0, key: key, url: url).replacingOccurrences(of: "class=\"pill ", with: "class=\"pill companion ") } ?? "")
     }
 
-    static func pillHTML(_ pill: PillDisplay, key: String, url: String) -> String {
+    static func pillHTML(_ pill: PillDisplay, key: String, url: String, batches: WebBatchOptions? = nil) -> String {
         let icon = pill.symbol == PillDisplay.progress ? "<span class=\"spin\" aria-hidden=\"true\"></span>" : Octicons.svg(for: pill.symbol)
         let trail = pill.trailing.map { "<span class=\"trail\">\(Octicons.svg(for: $0))</span>" } ?? ""
         let label = "\(icon)<span class=\"text\">\(escape(pill.text))</span>\(trail)"
         let classes = "pill t-\(pill.tint.rawValue)\(pill.dashed ? " dashed" : "")"
         if let action = pill.perform {
+            if action == .batchForRollout || action == .unbatchForRollout {
+                return batchButton(key, action.rawValue, label, classes, batches)
+            }
             return "<form class=\"act\" method=\"post\" action=\"/act\"><input type=\"hidden\" name=\"key\" value=\"\(escape(key))\"><input type=\"hidden\" name=\"action\" value=\"\(action.rawValue)\"><button type=\"submit\" class=\"\(classes)\">\(label)</button></form>"
         }
         if pill.opensPR, pill.opens != .chat {
@@ -975,7 +987,7 @@ enum WebPages {
         });
 
         const busy = () => document.hidden || opening || start !== null ||
-          document.activeElement !== document.body || document.querySelector('dialog[open], .tabs details[open], .repos[open]');
+          document.activeElement !== document.body || document.querySelector('dialog[open], .tabs details[open], .repos[open], .rollout details[open], .batch-controls[open]');
         setInterval(async () => {
           if (busy()) return;
           const board = document.querySelector('main');
@@ -1026,9 +1038,9 @@ enum WebPages {
       });
 
       document.addEventListener('click', e => {
-        const merge = e.target.closest('button.merge[type="button"]');
-        if (merge) {
-          merge.nextElementSibling.showModal();
+        const trigger = e.target.closest('button.merge[type="button"], button[data-batch-picker]');
+        if (trigger) {
+          trigger.nextElementSibling.showModal();
           return;
         }
         const toggle = e.target.closest('button.disclosure');
@@ -1088,6 +1100,10 @@ enum WebPages {
         var menu: [String] = []
         var forms: [String] = []
         for entry in item.menu {
+            if entry.command == .batchForRollout || entry.command == .unbatchForRollout {
+                menu.append("<li>\(batchButton(key, entry.command.rawValue, escape(entry.title), "", row.batchOptions))</li>")
+                continue
+            }
             switch entry.opens {
             case .agent? where item.run != nil, .test? where item.test != nil:
                 menu.append("<li><a href=\"/item?key=\(query(key))&amp;pane=\(entry.opens?.rawValue ?? "agent")\">\(escape(entry.title.replacingOccurrences(of: "…", with: "")))<span>›</span></a></li>")
@@ -1119,7 +1135,7 @@ enum WebPages {
         <main class="item page"><div class="top"><span class="emoji">\(escape(row.emoji))</span><h2>#\(row.number) \(escape(row.title))</h2></div>
         \(pillStyle)
         <div class="meta">\(escape(row.repo))</div>
-        <div class="pillcell">\(row.pill.map { pillCell($0, key: key, url: row.url) } ?? "")</div>
+        <div class="pillcell">\(row.pill.map { pillCell($0, key: key, url: row.url, batches: row.batchOptions) } ?? "")</div>
         <h3>Actions</h3><ul class="menu"><li><a href="\(escape(row.url))" target="_blank" rel="noopener noreferrer">Open on GitHub<span>↗</span></a></li>\(menu.joined())</ul>
         \(forms.joined())</main><script src="/app.js"></script></body></html>
         """
@@ -1142,29 +1158,95 @@ enum WebPages {
         return "<span class=\"pool\(pool.inUse == pool.total ? " full" : "")\" aria-label=\"\(label)\">\(Octicons.svg(for: "shippingbox"))\(pool.inUse)/\(pool.total)\(queued)</span>"
     }
 
-    private static func checklist(_ rows: [RolloutRow]) -> String {
-        guard !rows.isEmpty else {
-            return "<p class=\"empty\">No issues batched. Choose Batch for Rollout on an issue on the board.</p>"
+    static func batchForm(_ revision: UUID, _ command: String, key: String = "", batch: UUID? = nil,
+                                  controls: String) -> String {
+        """
+        <form class="act" method="post" action="/menu">
+        <input type="hidden" name="revision" value="\(revision)">
+        <input type="hidden" name="key" value="\(escape(key))">
+        <input type="hidden" name="cmd" value="\(command)">
+        \(batch.map { "<input type=\"hidden\" name=\"batch\" value=\"\($0)\">" } ?? "")
+        \(controls)</form>
+        """
+    }
+
+    private static func batchName(_ redacted: Bool, value: String = "") -> String {
+        """
+        <input type="\(redacted ? "password" : "text")" name="name" aria-label="Batch name" placeholder="Batch name" required maxlength="120" value="\(redacted ? "" : escape(value))">
+        """
+    }
+
+    private static func batchButton(_ key: String, _ command: String, _ label: String, _ classes: String,
+                                    _ options: WebBatchOptions?) -> String {
+        guard let options else { return "<span class=\"\(classes)\">\(label)</span>" }
+        let adding = command == "batchForRollout"
+        if !adding || options.choices.count == 1 {
+            return batchForm(options.revision, command, key: key, batch: adding ? options.choices.first?.id : nil,
+                             controls: "<button class=\"\(classes)\">\(label)</button>")
         }
-        let items = rows.map { row in
-            let flags = row.flags.names.map { name in
-                let badge = row.shared.contains(name) ? " <strong>Shared</strong>" : ""
-                return "<p><code>\(escape(name))</code>\(badge)</p>"
+        let choices = options.choices.map { "<option value=\"\($0.id)\">\(escape($0.name))</option>" }.joined()
+        let picker = choices.isEmpty ? "" : batchForm(options.revision, command, key: key, controls:
+            "<select name=\"batch\" aria-label=\"Batch\">\(choices)</select><button>Add to Batch</button>")
+        return """
+        <button type="button" class="\(classes)" data-batch-picker aria-haspopup="dialog">\(label)</button>
+        <dialog class="batch-picker" aria-label="Batch for Rollout">
+        <h2>Batch \(escape(Redactor.text(key, options.redacted))) for Rollout</h2>
+        \(picker)
+        \(batchForm(options.revision, command, key: key, controls: batchName(options.redacted) + "<button>Create Batch</button>"))
+        <form method="dialog"><button>Cancel</button></form></dialog>
+        """
+    }
+
+    private static func checklist(_ snapshot: RolloutSnapshot, redacted: Bool) -> String {
+        func text(_ value: String) -> String { escape(Redactor.text(value, redacted)) }
+        func link(_ key: String, pull: Bool = false) -> String {
+            guard let url = RolloutLink(id: key, pull: pull).url else { return text(key) }
+            return "<a href=\"\(escape(url.absoluteString))\" target=\"_blank\" rel=\"noopener noreferrer\">\(text(key))</a>"
+        }
+        let revision = snapshot.revision
+        let create = batchForm(revision, "createBatch", controls: batchName(redacted) + "<button>Create Batch</button>")
+        let editor = "<details class=\"batch-controls\"><summary>New Batch</summary>\(create)</details>"
+        guard !snapshot.sections.isEmpty else {
+            return editor + "<p class=\"empty\">No active batches. Choose Batch for Rollout on an issue on the board.</p>"
+        }
+        let items = snapshot.sections.map { section in
+            let rename = batchForm(revision, "renameBatch", batch: section.id,
+                                   controls: batchName(redacted, value: section.name) + "<button>Rename Batch</button>")
+            let close = batchForm(revision, "closeBatch", batch: section.id, controls: "<button>Close Batch</button>")
+            let flags = section.flags.map { flag in
+                let shared = flag.shared.isEmpty ? "" : " <strong>Also in: \(flag.shared.map(text).joined(separator: ", "))</strong>"
+                let reports = flag.reports.map { report in
+                    let issues = report.issues.map { link($0) }.joined(separator: ", ")
+                    return "<p>\(link(report.id, pull: true))\(issues.isEmpty ? "" : " for " + issues)</p>"
+                }.joined()
+                return "<h3><code>\(text(flag.id))</code>\(shared)</h3>\(reports)"
             }.joined()
-            let title = escape(row.title.isEmpty ? "Open issue" : row.title)
-            let link = row.url.map { "<a href=\"\(escape($0.absoluteString))\" target=\"_blank\" rel=\"noopener noreferrer\">\(title)</a>" } ?? title
+            let choices = snapshot.sections.filter { $0.id != section.id }.map {
+                "<option value=\"\($0.id)\">\(text($0.name))</option>"
+            }.joined()
+            let members = section.rows.map { row in
+                let status = row.reports.isEmpty ? "<p>No verified merges</p>" : row.exceptions.map {
+                    "<p>\(link($0.id, pull: true)): \($0.flags == nil ? "Flags not reported" : "No flags needed")</p>"
+                }.joined()
+                let move = choices.isEmpty ? "" : batchForm(revision, "moveBatch", key: row.id, batch: section.id, controls:
+                    "<select name=\"target\" aria-label=\"Destination for \(text(row.id))\">\(choices)</select><button aria-label=\"Move \(text(row.id))\">Move</button>")
+                let remove = batchForm(revision, "unbatchForRollout", key: row.id, batch: section.id, controls:
+                    "<button aria-label=\"Remove from Batch: \(text(row.id))\">Remove from Batch</button>")
+                return """
+                <div class="member">\(link(row.id)) \(escape(Redactor.title(row.title, redacted)))\(status)
+                \(row.verified ? "" : "<p class=\"notice\">Couldn't verify issue</p>")
+                \(move)\(remove)</div>
+                """
+            }.joined()
             return """
-            <li><section><small>\(escape(row.id))</small><h2>\(link)</h2>\(flags)
-            \(row.flagStatus.map { "<p>\(escape($0))</p>" } ?? "")
-            \(row.verified ? "" : "<p class=\"notice\">Couldn't verify issue</p>")</section>
-            <form class="act" method="post" action="/menu">
-            <input type="hidden" name="key" value="\(escape(row.id))">
-            <input type="hidden" name="batchAccount" value="\(escape(row.account))">
-            <input type="hidden" name="cmd" value="unbatchForRollout">
-            <button type="submit" aria-label="Remove from Batch: \(escape(row.id))">Remove from Batch</button></form></li>
+            <li><section><h2>\(text(section.name))</h2>
+            <details><summary>Manage \(text(section.name))</summary>\(rename)
+            <p>Closing releases the issues without closing them on GitHub.</p>\(close)</details>
+            \(flags)\(pullControls(section.group, revision: revision, redacted: redacted))
+            \(section.rows.isEmpty ? "<p>No issues batched</p>" : members)</section></li>
             """
         }.joined()
-        return "<ul class=\"rollout\">\(items)</ul>"
+        return editor + "<ul class=\"rollout\" role=\"list\">\(items)</ul>"
     }
 
     private static let showAll = """
@@ -1199,7 +1281,7 @@ enum WebPages {
     }
 
     static func list(_ rows: [BoardEntry<WebRow>], repositories: [BoardRepository], auto: Bool = false, autoOnAllowed: Bool = true, pool: (inUse: Int, total: Int, queued: Int)? = nil, notice: String? = nil,
-                     rollout: [RolloutRow]? = nil, pulls: BatchPulls? = nil, showingRollout: Bool = false, boardTabs: [BoardTab] = [],
+                     rollout: RolloutSnapshot? = nil, showingRollout: Bool = false, boardTabs: [BoardTab] = [],
                      tabID: UUID? = nil, unreadOnly: Bool = false, hideRequested: Bool = false, redacted: Bool = false) -> String {
         let selected = showingRollout && rollout != nil
         let current = " aria-current=\"page\""
@@ -1276,7 +1358,7 @@ enum WebPages {
             <li id="\(anchor(row.key))" class="\(classes)" \(depth)><div class="emoji">\(escape(row.emoji))\(disclosure)</div><div class="main">\
             <a class="title" href="\(escape(row.url))" target="_blank" rel="noopener noreferrer"><span class="num \(row.isIssue ? "issue" : "pr")">#\(row.number)</span>\(escape(row.title))</a>\
             <div class="meta">\(row.focused ? "Copilot Focus · " : "")\(escape(row.repo))\(row.isIssue ? " · issue" : "")\(row.priority == "normal" ? "" : " · \(escape(row.priority))")\(lanes)</div></div>\
-            <div class="pillcell">\(shipping)\(row.pill.map { pillCell($0, key: row.key, url: row.url) } ?? "")</div>\
+            <div class="pillcell">\(shipping)\(row.pill.map { pillCell($0, key: row.key, url: row.url, batches: row.batchOptions) } ?? "")</div>\
             <a class="more" href="/actions?key=\(query(row.key))" aria-label="More for #\(row.number)">⋯</a></li>
             """
         }.joined(separator: "\n")
@@ -1291,7 +1373,7 @@ enum WebPages {
         <header class="board-header"><h1><img class="logo" src="/logo.svg" alt="">Pull List</h1>\(inTab(controls, active?.id))</header>\(tabs)
         <div id="ptr" aria-live="polite"></div>
         \(notice.map { "<p class=\"notice\">\(escape($0))</p>" } ?? "")<main>
-        \(selected ? inTab((pulls.map { pullControls($0, redacted: redacted) } ?? "") + checklist(rollout ?? []), active?.id) : inTab(board, active?.id))</main><script src="/app.js"></script></body></html>
+        \(inTab(selected ? rollout.map { checklist($0, redacted: redacted) } ?? "" : board, active?.id))</main><script src="/app.js"></script></body></html>
         """
     }
 }

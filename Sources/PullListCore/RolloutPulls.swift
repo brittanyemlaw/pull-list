@@ -21,7 +21,7 @@ struct RolloutPull: Identifiable, Sendable {
     var shipped: Bool { included && merge != nil }
     var url: URL? {
         if let merge { return URL(string: merge.url) }
-        return URL(string: "https://github.com/" + id.replacingOccurrences(of: "#", with: "/pull/"))
+        return RolloutLink(id: id, pull: true).url
     }
 }
 
@@ -47,7 +47,7 @@ enum RolloutPullAction: String {
 
 struct PullMembership: Hashable {
     let batch: UUID
-    let issues: [String]
+    let issues: [UUID]
     let direct: Bool
 }
 
@@ -55,18 +55,24 @@ extension AppState {
     typealias MergeLookup = @MainActor (String) async throws -> VerifiedMerge?
 
     var batchPulls: [BatchPulls] {
-        guard let account = rolloutAccount, let rows = rolloutRows else { return [] }
-        let batch = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
-        return [BatchPulls(account: account, batch: batch,
-                           pulls: annotations.rolloutPulls(account: account, batch: batch,
-                                                           issues: rows.map(\.id), statuses: mergeStatuses))]
+        guard signedIn, workflow.rolloutBatching, let account = rolloutAccount else { return [] }
+        return activeBatches.map { pulls(in: $0, account: account) }
+    }
+
+    func pulls(in batch: RolloutBatch, account: String) -> BatchPulls {
+        BatchPulls(account: account, batch: batch.id,
+                   pulls: annotations.rolloutPulls(account: account, batch: batch.id,
+                                                   issues: Array(batch.members.keys), statuses: mergeStatuses))
     }
 
     var pendingPulls: [String: Set<PullMembership>] {
         var result: [String: Set<PullMembership>] = [:]
-        for group in batchPulls {
+        guard let account = rolloutAccount else { return result }
+        for batch in activeBatches {
+            let group = pulls(in: batch, account: account)
             for pull in group.pulls where pull.included && !pull.shipped {
-                let membership = PullMembership(batch: group.batch, issues: pull.issues, direct: pull.direct)
+                let ids = pull.issues.compactMap { batch.members[$0]?.id }
+                let membership = PullMembership(batch: group.batch, issues: ids, direct: pull.direct)
                 result[pull.id.lowercased(), default: []].insert(membership)
             }
         }

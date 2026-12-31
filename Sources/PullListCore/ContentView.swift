@@ -75,6 +75,9 @@ struct ContentView: View {
         .sheet(item: Binding(get: { state.sheet }, set: { state.sheet = $0 })) { request in
             DetailSheetHost(request: request, state: state)
         }
+        .sheet(item: $state.batchEditor) { editor in
+            BatchEditorView(state: state, editor: editor)
+        }
     }
 
     private func tabButton(_ title: String, id: UUID? = nil, rollout: Bool = false) -> some View {
@@ -154,11 +157,13 @@ struct ContentView: View {
     }
 
     private var rollout: some View {
-        let rows = state.rolloutRows ?? []
+        let sections = state.rollout?.sections ?? []
         return VStack(spacing: 0) {
             HStack {
-                Text("Rollout batch").font(.headline)
+                Text("Rollout").font(.headline)
                 Spacer()
+                Button("New Batch") { state.batchEditor = BatchEditor(revision: state.batchRevision) }
+                    .disabled(state.rolloutAccount == nil)
                 RefreshButton(state: state)
             }
             .padding(12)
@@ -166,45 +171,132 @@ struct ContentView: View {
             if let error = state.errorMessage { errorBanner(state.redacted ? "sync failed" : error) }
             if state.rolloutAccount == nil {
                 ContentUnavailableView("Waiting for GitHub", systemImage: "arrow.clockwise")
+            } else if sections.isEmpty {
+                ContentUnavailableView("No active batches", systemImage: "shippingbox",
+                                       description: Text("Create a batch or choose Batch for Rollout on an issue."))
             } else {
-                List {
-                    if let group = state.batchPulls.first {
-                        RolloutPullControls(state: state, group: group).id(group.account)
-                    }
-                    ForEach(rows) { row in
-                        rolloutIssue(row)
-                    }
+                List(sections) { section in
+                    BatchView(state: state, section: section, choices: sections)
                 }
             }
         }
     }
+}
 
-    private func rolloutIssue(_ row: RolloutRow) -> some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(Redactor.text(row.id, state.redacted)).font(.caption).foregroundStyle(.secondary)
-                if let url = row.url {
-                    Link(destination: url) {
-                        Text(verbatim: Redactor.title(row.title.isEmpty ? "Open issue" : row.title, state.redacted))
-                            .font(.headline)
+private struct BatchEditorView: View {
+    let state: AppState
+    @State var editor: BatchEditor
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let issue = editor.issue {
+                Text("Batch \(Redactor.text(issue.key, state.redacted)) for Rollout").font(.headline)
+                if !state.activeBatches.isEmpty {
+                    List(state.activeBatches) { batch in
+                        Button(Redactor.text(batch.name, state.redacted)) {
+                            state.assign(issue.key, to: batch.id, issue: issue)
+                        }
+                    }
+                    .frame(height: 140)
+                }
+            }
+            if state.redacted {
+                SecureField("Batch name", text: $editor.name)
+            } else {
+                TextField("Batch name", text: $editor.name)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { state.batchEditor = nil }.keyboardShortcut(.cancelAction)
+                Button(editor.rename == nil ? "Create Batch" : "Rename Batch") {
+                    if let id = editor.rename {
+                        state.renameBatch(id, to: editor.name)
+                    } else {
+                        state.createBatch(editor.name, adding: editor.issue)
                     }
                 }
-                ForEach(row.flags.names, id: \.self) { name in
-                    HStack {
-                        Text(verbatim: Redactor.text(name, state.redacted)).font(.body.monospaced())
-                        if row.shared.contains(name) {
-                            Text("Shared").font(.caption.bold()).foregroundStyle(.purple)
+                .disabled(editor.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .disabled(editor.revision != state.batchRevision)
+        .padding(20).frame(width: 340)
+    }
+}
+
+private struct BatchView: View {
+    let state: AppState
+    let section: RolloutSection
+    let choices: [RolloutSection]
+    @State private var closing = false
+
+    private func label(_ value: String) -> String { Redactor.text(value, state.redacted) }
+
+    @ViewBuilder private func link(_ key: String, pull: Bool = false) -> some View {
+        if let url = RolloutLink(id: key, pull: pull).url {
+            Link(label(key), destination: url)
+        } else {
+            Text(verbatim: label(key))
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(verbatim: label(section.name)).font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Rename") {
+                    state.batchEditor = BatchEditor(revision: state.batchRevision, rename: section.id,
+                                                    name: state.redacted ? "" : section.name)
+                }
+                Button("Close Batch") { closing = true }
+                    .confirmationDialog("Close \(label(section.name))?", isPresented: $closing) {
+                        Button("Close Batch", role: .destructive) { state.closeBatch(section.id) }
+                    } message: { Text("This releases the issues without closing them on GitHub.") }
+            }
+            ForEach(section.flags) { flag in
+                Text(verbatim: label(flag.id)).font(.body.monospaced().bold())
+                if !flag.shared.isEmpty {
+                    Text("Also in: \(flag.shared.map(label).joined(separator: ", "))").foregroundStyle(.secondary)
+                }
+                ForEach(flag.reports) { report in
+                    VStack(alignment: .leading) {
+                        link(report.id, pull: true)
+                        ForEach(report.issues, id: \.self) { issue in
+                            HStack { Text("for"); link(issue) }
                         }
                     }
                 }
-                if let status = row.flagStatus { Text(status).foregroundStyle(.secondary) }
-                if !row.verified { Label("Couldn't verify issue", systemImage: "exclamationmark.triangle") }
             }
-            Spacer()
-            Button("Remove from Batch") { state.unbatch(row.id, account: row.account) }
-                .accessibilityLabel("Remove \(Redactor.text(row.id, state.redacted)) from batch")
+            RolloutPullControls(state: state, group: section.group)
+            if section.rows.isEmpty { Text("No issues batched").foregroundStyle(.secondary) }
+            ForEach(section.rows) { row in
+                Divider()
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        link(row.id)
+                        if !row.title.isEmpty { Text(verbatim: Redactor.title(row.title, state.redacted)) }
+                        if row.reports.isEmpty { Text("No verified merges") }
+                        ForEach(row.exceptions) { report in
+                            HStack {
+                                link(report.id, pull: true)
+                                Text(report.flags == nil ? "Flags not reported" : "No flags needed")
+                            }
+                        }
+                        if !row.verified { Label("Couldn't verify issue", systemImage: "exclamationmark.triangle") }
+                    }
+                    Spacer()
+                    Menu("Manage") {
+                        ForEach(choices.filter { $0.id != section.id }) { other in
+                            Button("Move to \(label(other.name))") { state.assign(row.id, to: other.id) }
+                        }
+                        Button("Remove from Batch") { state.assign(row.id, to: nil) }
+                    }
+                    .fixedSize().accessibilityLabel("Manage \(label(row.id))")
+                }
+            }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
     }
 }
 
