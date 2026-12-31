@@ -384,7 +384,7 @@ enum GitHubClient {
         guard personal.isSubset(of: requested) else { throw incomplete }
         var closed = Set<String>()
         for key in manual.subtracting(requested) {
-            let node = try await reviewNode(account: id, variables: ["id": key], request: request)
+            guard let node = try await reviewNode(account: id, variables: ["id": key], request: request) else { continue }
             guard node.id == key else { throw incomplete }
             if node.state == "CLOSED" || node.state == "MERGED" { closed.insert(key) }
             else { nodes[key] = node }
@@ -400,7 +400,7 @@ enum GitHubClient {
         return ReviewSnapshot(account: id, items: items, requested: requested, direct: personal, closed: closed)
     }
 
-    private static func reviewNode(account: String, variables: [String: Any], request: SearchRequest) async throws -> Response.Node {
+    private static func reviewNode(account: String, variables: [String: Any], request: SearchRequest) async throws -> Response.Node? {
         struct Result: Decodable {
             struct Payload: Decodable {
                 struct Repo: Decodable { let pullRequest: Response.Node? }
@@ -409,6 +409,7 @@ enum GitHubClient {
                 let node: Response.Node?
             }
             let data: Payload
+            let errors: [Response.FieldError]?
         }
         let query = variables["id"] != nil
             ? "query($id: ID!) { viewer { id login } node(id: $id) { ...prFields } }"
@@ -419,12 +420,20 @@ enum GitHubClient {
               }
               """
         let response = try await request(query + pullFragment, variables)
-        if let warning = response.warnings.first { throw GitHubError(message: warning) }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let data = try decoder.decode(Result.self, from: response.data).data
-        guard data.viewer.id == account, let login = data.viewer.login,
-              var node = data.node ?? data.repository?.pullRequest,
+        let result = try decoder.decode(Result.self, from: response.data)
+        let data = result.data
+        guard data.viewer.id == account, let login = data.viewer.login else {
+            throw GitHubError(message: "Couldn't verify the review account.")
+        }
+        let errors = result.errors ?? []
+        if variables["id"] != nil, data.node == nil, !errors.isEmpty || response.warnings.isEmpty,
+           errors.allSatisfy(\.unavailableNode) {
+            return nil
+        }
+        if let warning = response.warnings.first { throw GitHubError(message: warning) }
+        guard errors.isEmpty, var node = data.node ?? data.repository?.pullRequest,
               node.author?.login?.lowercased() != login.lowercased() else {
             throw GitHubError(message: "Couldn't verify another author's PR for this account.")
         }
@@ -440,9 +449,9 @@ enum GitHubClient {
               let number = Int32(link.number) else {
             throw GitHubError(message: "Enter a GitHub PR URL like https://github.com/owner/repo/pull/123.")
         }
-        let node = try await reviewNode(account: account, variables: [
+        guard let node = try await reviewNode(account: account, variables: [
             "owner": link.owner, "name": link.name, "number": Int(number)
-        ], request: request)
+        ], request: request) else { throw GitHubError(message: "Couldn't load that pull request.") }
         var pulls: [String: Partial] = [:]
         guard node.state == "OPEN", node.number == Int(number), node.id != nil, node.title != nil, node.isDraft != nil,
               let url = node.url, PullLink(url)?.key.lowercased() == link.key.lowercased(),
@@ -1255,6 +1264,11 @@ enum GitHubClient {
     struct Response: Decodable {
         struct FieldError: Decodable {
             let path: [JSONValue]?
+            let type: String?
+
+            var unavailableNode: Bool {
+                path == [.string("node")] && (type == "NOT_FOUND" || type == "FORBIDDEN")
+            }
         }
         let errors: [FieldError]?
 
