@@ -20,6 +20,15 @@ struct CodespacePool: Codable, Identifiable, Equatable, Sendable {
     let tests: Bool
     let agents: Bool
     let reservation: Reservation
+    var neverFallBack: Bool?
+
+    func shouldFallBack(for repo: String, readOnly: [String]) throws -> Bool {
+        guard readOnly.contains(repo) else { return false }
+        if neverFallBack == true {
+            throw CLIRunner.Failure(message: "The Codespace can't push to \(repo). This group doesn't allow fallback to this Mac.")
+        }
+        return true
+    }
 
     static func legacyPool(in list: [CLIRunner.Codespace], reserved: String?, tested: Set<String>) throws -> Self {
         let known = list.filter { $0.name == reserved || tested.contains($0.name) }
@@ -40,6 +49,12 @@ struct CodespacePool: Codable, Identifiable, Equatable, Sendable {
     static func match(_ repo: String, role: Role, in pools: [Self]) -> Self? {
         let enabled = pools.filter { $0.enabled && (role == .tests ? $0.tests : $0.agents) }
         return RepositoryScope.bestMatch(for: repo, in: enabled, scope: \.scope)
+    }
+
+    static func validateAgentGroup(_ expected: Self?, for repo: String, in pools: [Self]) throws(CLIRunner.Failure) {
+        guard let expected, expected == match(repo, role: .agents, in: pools) else {
+            throw CLIRunner.Failure(message: "The group for \(repo) changed. Retry to use its current settings.")
+        }
     }
 
     func conflict(in pools: [Self]) -> String? {

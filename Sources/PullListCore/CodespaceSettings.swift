@@ -119,6 +119,7 @@ struct PoolDraft: Identifiable, Equatable {
     var source = ""
     var tests = true
     var agents = false
+    var neverFallBack = false
     var reservation = Reservation.automatic
     var dedicated = ""
 
@@ -129,6 +130,7 @@ struct PoolDraft: Identifiable, Equatable {
         scope = pool.scope.rawValue
         tests = pool.tests
         agents = pool.agents
+        neverFallBack = pool.neverFallBack == true
         switch pool.source {
         case .repository(let repo): source = repo
         case .names(let names):
@@ -172,11 +174,12 @@ struct PoolDraft: Identifiable, Equatable {
             }
             choice = .dedicated(name)
         }
-        return CodespacePool(id: id, enabled: enabled, scope: scope, source: selected, tests: tests, agents: agents, reservation: choice)
+        return CodespacePool(id: id, enabled: enabled, scope: scope, source: selected, tests: tests, agents: agents,
+                             reservation: choice, neverFallBack: agents && neverFallBack ? true : nil)
     }
 }
 
-private struct PoolEditor: View {
+struct PoolEditor: View {
     @State var draft: PoolDraft
     let pools: [CodespacePool]
     let save: (CodespacePool) -> Void
@@ -210,6 +213,9 @@ private struct PoolEditor: View {
                     }
                     if draft.reservation == .dedicated { TextField("Dedicated name", text: $draft.dedicated) }
                     Text("Agents always need a reserved Codespace. Choose Automatic to let Pull List pick one, or Dedicated to specify its name. Tests need a separate Codespace, even in other groups.")
+                        .font(.caption)
+                    Toggle("Never fall back to this Mac", isOn: $draft.neverFallBack)
+                    Text("Allows typed web instructions for Autofix and Fixhelp in this group. Write jobs fail if the Codespace can't push to the primary repository.")
                         .font(.caption)
                 }
                 Toggle("Enable this group when saved", isOn: $draft.enabled)

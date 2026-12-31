@@ -3,14 +3,50 @@ import Testing
 @testable import PullListCore
 
 struct AgentPromptTests {
-    private func pullRequest(_ repo: String, base: String, head: String, checks: CheckState = .none, sha: String? = nil) -> WorkItem {
+    private func pullRequest(_ repo: String, base: String, head: String, draft: Bool = true,
+                             checks: CheckState = .none, sha: String? = nil) -> WorkItem {
         WorkItem(
             id: repo, kind: .pullRequest, number: 7, title: "Example", repo: repo,
-            url: "https://github.com/\(repo)/pull/7", isDraft: true, updatedAt: .distantPast,
+            url: "https://github.com/\(repo)/pull/7", isDraft: draft, updatedAt: .distantPast,
             checks: checks, review: .none, copilot: .absent, lastFeedbackAt: nil, mergeable: nil,
             lanes: [:], queueState: nil, queuePosition: nil, headOid: sha, checksDeferred: false,
             headCommittedAt: nil, copilotReviewedAt: nil, relations: [], baseRef: base, headRef: head
         )
+    }
+
+    @Test @MainActor func webTextFollowsTheNextRoundRatherThanTheLastRun() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("codespace", forKey: AgentDispatch.environmentKey(.autofix))
+        defaults.set("cli", forKey: AgentDispatch.environmentKey(.fixhelp))
+        var pr = pullRequest("team/tool", base: "main", head: "feature")
+        pr.isCrossRepository = false
+        let state = AppState(previewItems: [pr], previewDefaults: defaults)
+        var draft = PoolDraft()
+        draft.scope = "team"
+        draft.source = "team/dev"
+        draft.agents = true
+        draft.neverFallBack = true
+        state.codespaces.save([try draft.pool()])
+        state.agentRuns[pr.key] = AgentRun(phase: .done, kind: .autofix, repo: pr.repo, headRef: "feature",
+            baseRef: "main", prompt: "", startedAt: .now, updatedAt: .now,
+            issues: [AgentIssue(id: 1, title: "Fixed", description: "", status: .complete)])
+        let item = try #require(state.webItem(key: pr.key))
+        #expect(WebPages.detail(item).contains("name=\"t_1\""))
+        #expect(!item.notesEditable)
+        var ready = pullRequest(pr.repo, base: "main", head: "feature", draft: false)
+        ready.isCrossRepository = false
+        state.pullRequests = [ready]
+        let changed = try #require(state.webItem(key: pr.key))
+        #expect(changed.askAutofix)
+        #expect(!WebPages.detail(changed).contains("name=\"t_1\""))
+        #expect(state.panelFromWeb(key: pr.key, fields: ["cmd": "nextRound", "t_1": "Revise"]) == "/?refused=text")
+        #expect(state.panelFromWeb(key: pr.key, fields: ["cmd": "approve:1"]) != nil)
+        #expect(state.agentRuns[pr.key]?.approvedIssues == [1])
+        state.agentRuns[pr.key] = blockedRun(ready, kind: .fixhelp)
+        state.pullRequests = [pr]
+        #expect(state.panelFromWeb(key: pr.key, fields: ["cmd": "nextRound", "notes": "Revise"]) == "/?refused=text")
     }
 
     @Test func failingChecksReachFixRoundsEvenWithCustomPromptsAndPartialLogs() throws {

@@ -31,7 +31,7 @@ extension AppState {
             pane: pane ?? (agentRuns[pr.key] != nil ? .agent : codespaceTests[pr.key] != nil ? .test : .chat),
             canChat: canChat(pr)
         )
-        item.agentText = !agentOnMac(agentRuns[pr.key]?.kind ?? (pr.isIssue ? .plan : .autofix), pr)
+        item.agentText = !panelTextOnMac(pr, command: "nextRound")
         item.chatText = !chatOnMac(pr)
         item.notesEditable = !notesOnMac(pr)
         item.askAutofix = !agentOnMac(.autofix, pr)

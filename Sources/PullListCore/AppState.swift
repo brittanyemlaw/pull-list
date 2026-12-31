@@ -22,7 +22,7 @@ public final class AppState {
     // Keep unverified reports across relaunches, but never carry them into another sign-in.
     private var pendingAccount = "pending:\(UUID())"
     private let rolloutDefaults: UserDefaults?
-    private let boardDefaults: UserDefaults?
+    let boardDefaults: UserDefaults?
     private var boardUnreadOnly: Bool {
         didSet { boardDefaults?.set(boardUnreadOnly, forKey: "boardUnreadOnly") }
     }
@@ -1183,6 +1183,12 @@ public final class AppState {
         )
     }
 
+    func roundAgent(for pr: WorkItem, continuing: Bool) -> AgentKind {
+        if pr.isIssue { return .plan }
+        if continuing, agentRuns[pr.key]?.kind == .fixhelp { return .fixhelp }
+        return pr.isDraft ? .autofix : .fixhelp
+    }
+
     func itemForAgent(_ item: WorkItem) -> WorkItem {
         item.isIssue ? item : pullRequests.first { $0.id == item.id } ?? item
     }
@@ -1191,8 +1197,7 @@ public final class AppState {
         let pr = itemForAgent(item)
         guard canRunAgent(pr), let base = pr.baseRef else { return }
         if agentRuns[pr.key]?.isActive == true { return }
-        let continuing = lastRound != nil ? agentRuns[pr.key]?.kind : nil
-        let kind: AgentKind = forced ?? (pr.isIssue ? .plan : continuing == .fixhelp ? .fixhelp : pr.isDraft ? .autofix : .fixhelp)
+        let kind = forced ?? roundAgent(for: pr, continuing: lastRound != nil)
         let head = pr.originHead
         let flags = rolloutAccount.flatMap { annotation(for: pr).rollouts[$0]?.flags }
         let blockers = lastRound == nil ? agentRuns[pr.key]?.issues?.filter { $0.status == .blocked } : nil
@@ -1252,6 +1257,7 @@ public final class AppState {
         agentRuns[pr.key] = run
         agentStore.save(agentRuns)
         let key = pr.key
+        let pool = job.environment == .codespace ? CodespacePool.match(pr.repo, role: .agents, in: codespaces.pools) : nil
         Task {
             // Send excerpts to the agent without saving CI logs in the run history.
             var request = prompt
@@ -1266,6 +1272,12 @@ public final class AppState {
                 request = render(logs)
             }
             if kind.isFix, job.environment == .codespace, let head {
+                do throws(CLIRunner.Failure) {
+                    try CodespacePool.validateAgentGroup(pool, for: pr.repo, in: codespaces.pools)
+                } catch {
+                    failCLI(key, error.message)
+                    return
+                }
                 launchCodespaceAutofix(pr, prompt: request, head: head, reviewOnly: run.isFixhelpReview, job: job)
                 return
             }
@@ -1296,7 +1308,7 @@ public final class AppState {
         let model = job.model
         updateRun(key) { $0.progress = Self.preparingCodespace }
         let scope = CLIRunner.scope(pr) + "-" + UUID().uuidString
-        runInCodespace(for: pr.repo) { codespace in
+        runInCodespace(for: pr.repo) { codespace, _ in
             let checkouts = try CodespaceRunner.planCheckouts(codespace: codespace, repos: repos, baseHint: hint, scope: scope)
             let home = checkouts.first { $0.repo == pr.repo } ?? checkouts[0]
             let missing = repos.filter { repo in !checkouts.contains { $0.repo == repo } }
@@ -1389,7 +1401,7 @@ public final class AppState {
         let key = pr.key
         let pinned = resume == nil ? nil : chats[key]?.codespace
         let scope = scope + "-" + UUID().uuidString
-        runInCodespace(for: pr.repo, pinned: pinned) { codespace in
+        runInCodespace(for: pr.repo, pinned: pinned) { codespace, _ in
             let existing = pr.readOnlyChat ? nil : existing
             let spec = try CodespaceRunner.chatSpec(pr, scope: scope, existing: existing)
             let folder = try CodespaceRunner.prepare(codespace: codespace, [spec]).checkouts.first?.path
@@ -1782,10 +1794,10 @@ public final class AppState {
         updateRun(key) { $0.progress = Self.preparingCodespace }
         let model = job.model
         let path = CodespaceRunner.worktree("autofix", CLIRunner.scope(pr) + "-" + UUID().uuidString)
-        runInCodespace(for: pr.repo) { codespace in
+        runInCodespace(for: pr.repo) { codespace, pool in
             let setup = try CodespaceRunner.prepare(codespace: codespace, [.init(repo: pr.repo, path: path, mode: .branch(head: head), needsWrite: !reviewOnly)])
             guard let checkout = setup.checkouts.first else { throw CLIRunner.Failure(message: "couldn't check out \(head) of \(pr.repo) in the codespace") }
-            if setup.readOnly.contains(pr.repo) {
+            if try pool.shouldFallBack(for: pr.repo, readOnly: setup.readOnly) {
                 await MainActor.run {
                     self.updateRun(key) { $0.locationNote = "Ran on this Mac: the codespace can't push to \(pr.repo)." }
                     self.launchCLIAutofix(pr, prompt: prompt, head: head, reviewOnly: reviewOnly, job: job)
@@ -1812,10 +1824,10 @@ public final class AppState {
         let branch = CLIRunner.buildBranch(for: pr, kind: job.kind)
         let folder = branch.replacingOccurrences(of: "/", with: "-")
         let specs = repos.map { CodespaceRunner.Spec(repo: $0, path: CodespaceRunner.worktree("build", folder, repo: $0), mode: .newBranch(hint: $0 == pr.repo ? pr.baseRef ?? "" : "", branch: branch), needsWrite: true) }
-        runInCodespace(for: pr.repo) { codespace in
+        runInCodespace(for: pr.repo) { codespace, pool in
             let setup = try CodespaceRunner.prepare(codespace: codespace, specs)
             guard let home = setup.checkouts.first(where: { $0.repo == pr.repo }) else { throw CLIRunner.Failure(message: "couldn't check out \(pr.repo) in the codespace") }
-            if setup.readOnly.contains(pr.repo) {
+            if try pool.shouldFallBack(for: pr.repo, readOnly: setup.readOnly) {
                 await MainActor.run {
                     self.updateRun(key) { $0.locationNote = "Built on this Mac: the codespace can't push to \(pr.repo)." }
                     self.launchCLIBuild(pr, prompt: prompt, job: job)

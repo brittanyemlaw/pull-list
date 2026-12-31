@@ -438,6 +438,7 @@ struct MacInterfaceTests {
         }
     }
     try captureCodespaceSettings(in: directory)
+    try await capturePairedInstructions(in: directory)
 
     let pool = CodespacePool(id: UUID(), enabled: true, scope: try #require(RepositoryScope(rawValue: "*")),
                              source: .repository("sample/dev"), tests: true, agents: true, reservation: .automatic)
@@ -901,6 +902,56 @@ struct MacInterfaceTests {
 
             try await waitForRows(expected, in: host, window: window)
             try capture(host, in: window, to: directory.appendingPathComponent("\(name)-\(size)-\(theme).png"))
+        }
+    }
+}
+
+@MainActor private func capturePairedInstructions(in directory: URL) async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    for kind in [AgentKind.autofix, .fixhelp] {
+        defaults.set("codespace", forKey: AgentDispatch.environmentKey(kind))
+    }
+    let pr = BlockedFindingTests().pull(repo: "sample/atlas")
+    let state = AppState(previewItems: [pr], previewDefaults: defaults)
+    var run = blockedRun(pr, kind: .autofix)
+    run.issues = [AgentIssue(id: 0, title: "Offline maps", description: "Which regions should we keep?", status: .humanInput)]
+    state.agentRuns[pr.key] = run
+    var draft = PoolDraft()
+    draft.scope = pr.repo
+    draft.source = "sample/dev"
+    draft.agents = true
+    draft.tests = false
+    for neverFallBack in [true, false] {
+        draft.neverFallBack = neverFallBack
+        state.codespaces.save([try draft.pool()])
+        let policy = neverFallBack ? "codespace-only" : "fallback"
+        let pools = state.codespaces.pools
+        let editor = PoolEditor(draft: PoolDraft(try #require(pools.first)), pools: pools, save: { _ in })
+        let host = NSHostingView(rootView: editor.background(Color(nsColor: .windowBackgroundColor)))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        try capture(host, in: window, to: directory.appendingPathComponent("codespaces-editor-\(policy).png"))
+        let lines = try visibleText(in: host)
+        #expect(lines.contains { $0.contains("Never fall back to this Mac") })
+
+        let item = try #require(state.webItem(key: pr.key))
+        for (page, html, fields) in [("results", WebPages.detail(item), ["t_0", "notes"]),
+                                     ("actions", WebPages.actions(item), ["askAutofix", "notes"])] {
+            try await withWebPage(html, appearance: .aqua) { web, width in
+                let inputs = try await web.evaluateJavaScript("""
+                window.scrollTo(0, document.body.scrollHeight);
+                Array.from(document.querySelectorAll('form[action="/menu"] textarea, form.panel textarea'), box => {
+                  const rect = box.getBoundingClientRect();
+                  if (box.disabled || box.readOnly || !rect.width || rect.top < 0 || rect.bottom > innerHeight) return "unavailable";
+                  return box.form.querySelector('input[name="cmd"]')?.value ?? box.name;
+                })
+                """)
+                #expect(inputs as? [String] == (neverFallBack ? fields : []))
+                try await capture(web, to: directory.appendingPathComponent("web-\(page)-\(policy)-\(width).png"))
+            }
         }
     }
 }

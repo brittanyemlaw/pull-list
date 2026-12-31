@@ -7,13 +7,15 @@ extension AppState {
 
     /// A past successful push doesn't guarantee the next Codespace can push. Treat any possible Mac fallback as local.
     func agentOnMac(_ kind: AgentKind, _ pr: WorkItem) -> Bool {
-        switch AgentDispatch.environment(for: kind, repo: pr.repo, pools: codespaces.pools) {
+        switch AgentDispatch.environment(for: kind, repo: pr.repo, pools: codespaces.pools,
+                                         defaults: boardDefaults ?? .standard) {
         case .cli, .app:
             return true
         case .cloud:
             return false
         case .codespace:
-            return kind.isFix || kind == .build || kind == .adr
+            guard kind.isFix || kind == .build || kind == .adr else { return false }
+            return CodespacePool.match(pr.repo, role: .agents, in: codespaces.pools)?.neverFallBack != true
         }
     }
 
@@ -26,7 +28,7 @@ extension AppState {
     /// The agent free text from a results panel would reach.
     func panelTextOnMac(_ pr: WorkItem, command: String) -> Bool {
         if ["send", "stopChat", "newChat", "doneChat"].contains(command) { return chatOnMac(pr) }
-        return agentOnMac(agentRuns[pr.key]?.kind ?? (pr.isIssue ? .plan : .autofix), pr)
+        return agentOnMac(roundAgent(for: pr, continuing: true), pr)
     }
 
     /// Autofix notes feed every later autofix and fixhelp run on the pull request.
@@ -37,7 +39,7 @@ extension AppState {
     /// Auto may start any agent, so it can be turned on from the web only when none of them could run on this Mac.
     var webCanTurnAutoOn: Bool {
         AgentKind.allCases.filter { $0 != .focus }.allSatisfy {
-            AgentDispatch.environment(for: $0) == .cloud
+            AgentDispatch.environment(for: $0, defaults: boardDefaults ?? .standard) == .cloud
         }
     }
 

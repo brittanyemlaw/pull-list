@@ -245,7 +245,7 @@ extension AppState {
     }
 
     func runInCodespace(for repo: String, pinned: String? = nil,
-                        operation: @escaping @Sendable (String) async throws -> Void,
+                        operation: @escaping @Sendable (String, CodespacePool) async throws -> Void,
                         onFailure: @escaping @MainActor (String) -> Void) {
         guard let pool = CodespacePool.match(repo, role: .agents, in: codespaces.pools) else {
             onFailure("Enable a group for agents covering \(repo) in Settings > Codespaces.")
@@ -254,11 +254,11 @@ extension AppState {
         Task {
             do {
                 try await codespaces.discover()
-                guard pool == CodespacePool.match(repo, role: .agents, in: codespaces.pools) else {
-                    throw CLIRunner.Failure(message: "The group for \(repo) changed. Retry to use its current settings.")
-                }
+                try CodespacePool.validateAgentGroup(pool, for: repo, in: codespaces.pools)
                 let selected = try codespaceRouting.agent(in: pool, pinned: pinned)
-                try await codespaces.launch(selected, busy: { self.codespaceRouting.busy }, operation: operation)
+                try await codespaces.launch(selected, busy: { self.codespaceRouting.busy }) {
+                    try await operation($0, pool)
+                }
             } catch {
                 onFailure((error as? CLIRunner.Failure)?.message ?? error.localizedDescription)
             }
