@@ -974,7 +974,11 @@ enum WebPages {
           pull = 0;
         });
 
+        document.addEventListener('input', e => {
+          if (e.target.matches('.rollout-pulls input')) e.target.dataset.dirty = 'true';
+        });
         const busy = () => document.hidden || opening || start !== null ||
+          document.querySelector('.rollout-pulls input[data-dirty]') ||
           document.activeElement !== document.body || document.querySelector('dialog[open], .tabs details[open], .repos[open]');
         setInterval(async () => {
           if (busy()) return;
