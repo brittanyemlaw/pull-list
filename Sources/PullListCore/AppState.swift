@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import AppKit
+import SwiftUI
 
 struct CodespaceSnapshot: Sendable {
     let probedAt: Date
@@ -303,6 +304,17 @@ public final class AppState {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, let index = boardTabs.firstIndex(where: { $0.id == id }) else { return false }
         boardTabs[index].name = name
+        return true
+    }
+
+    @discardableResult
+    func moveTab(_ id: UUID, _ side: BoardTab.Side, _ neighbor: UUID) -> Bool {
+        guard let source = boardTabs.firstIndex(where: { $0.id == id }),
+              let target = boardTabs.firstIndex(where: { $0.id == neighbor }) else { return false }
+        let destination = target + (side == .after ? 1 : 0)
+        if destination != source && destination != source + 1 {
+            boardTabs.move(fromOffsets: IndexSet(integer: source), toOffset: destination)
+        }
         return true
     }
 

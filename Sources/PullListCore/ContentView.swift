@@ -77,40 +77,9 @@ struct ContentView: View {
         }
     }
 
-    private func tabButton(_ title: String, id: UUID? = nil, rollout: Bool = false) -> some View {
-        let active = showingRollout == rollout && (rollout || selectedTab == id)
-        return Button {
-            showingRollout = rollout
-            if !rollout { selectedTab = id }
-        } label: {
-            Text(verbatim: title).fontWeight(active ? .semibold : .regular).lineLimit(1).frame(maxWidth: 190)
-        }
-        .buttonStyle(.bordered)
-        .overlay(alignment: .bottom) {
-            if active { Capsule().fill(Color.accentColor).frame(height: 3).offset(y: 4) }
-        }
-        .accessibilityAddTraits(active ? .isSelected : [])
-        .id(rollout ? "rollout" : id?.uuidString ?? "board")
-    }
-
     private var tabs: some View {
         HStack {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    HStack {
-                        tabButton("Board")
-                        ForEach(state.boardTabs) { tab in
-                            tabButton(Redactor.text(tab.name, state.redacted), id: tab.id)
-                        }
-                        if state.workflow.rolloutBatching { tabButton("Rollout", rollout: true) }
-                    }
-                    .padding(4)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .onChange(of: showingRollout ? "rollout" : selectedTab?.uuidString ?? "board") { _, id in
-                    proxy.scrollTo(id, anchor: .center)
-                }
-            }
+            BoardTabStrip(state: state, selectedTab: $selectedTab, showingRollout: $showingRollout)
             Button {
                 renaming = false
                 tabName = ""
@@ -373,6 +342,14 @@ extension ContentView {
         let filtered = repositories.contains { !$0.visible }
         return Menu {
             if let tab = state.boardTab(id) {
+                let left = state.boardTabs.neighbor(of: tab.id, on: .before)
+                let right = state.boardTabs.neighbor(of: tab.id, on: .after)
+                Button("Move Left") {
+                    if let left { state.moveTab(tab.id, .before, left) }
+                }.disabled(left == nil)
+                Button("Move Right") {
+                    if let right { state.moveTab(tab.id, .after, right) }
+                }.disabled(right == nil)
                 Button("Rename Tab…") {
                     renaming = true
                     tabName = state.redacted ? "" : tab.name

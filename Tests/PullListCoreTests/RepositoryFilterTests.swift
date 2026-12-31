@@ -205,6 +205,56 @@ import Testing
     #expect(next.boardRows().count == 1)
 }
 
+@MainActor @Test func savedTabMovesKeepFiltersAndOrderAcrossRelaunch() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let pr = item(1, "Map", .success, .none)
+    let mac = AppState(previewItems: [pr], previewDefaults: defaults)
+    let a = try #require(mac.createTab("Maps", copying: nil, includeNew: true))
+    let b = try #require(mac.createTab("Maps", copying: nil, includeNew: false))
+    let c = try #require(mac.createTab("Trails", copying: nil, includeNew: true))
+    mac.setRepository(pr.repo, visible: false, in: b)
+    #expect(mac.moveTab(b, .after, c))
+    #expect(mac.boardTabs.map(\.id) == [a, c, b])
+    #expect(mac.moveTab(b, .before, a))
+    #expect(mac.moveTab(b, .before, a))
+    #expect(mac.moveTab(a, .after, a))
+    let reopened = AppState(previewItems: [pr], previewDefaults: defaults)
+    #expect(reopened.boardTabs.map(\.id) == [b, a, c])
+    #expect(reopened.boardTab(b)?.includeNew == false)
+    #expect(reopened.boardRows(in: b).isEmpty)
+    #expect(reopened.boardRows(in: a).count == 1)
+}
+
+@MainActor @Test func browserMovesKeepTheCurrentViewAndRejectStaleTabs() throws {
+    let mac = AppState(previewItems: [item(1, "Map", .success, .none)])
+    let a = try #require(mac.createTab("A", copying: nil, includeNew: true))
+    let b = try #require(mac.createTab("B", copying: nil, includeNew: true))
+    let c = try #require(mac.createTab("C", copying: nil, includeNew: true))
+    var move = ["op": "move", "moved": a.uuidString, "neighbor": c.uuidString, "side": "after"]
+    #expect(mac.editTabFromWeb(move, target: b.uuidString, rollout: true) == "/?rollout=1&tab=\(b)")
+    #expect(mac.boardTabs.map(\.id) == [b, c, a])
+    move["side"] = "before"
+    #expect(mac.editTabFromWeb(move, target: b.uuidString) == "/?tab=\(b)")
+    #expect(mac.boardTabs.map(\.id) == [b, a, c])
+    move["side"] = "after"
+    #expect(mac.editTabFromWeb(move, target: nil) == "/")
+    mac.removeTab(b)
+    move["side"] = "before"
+    #expect(mac.editTabFromWeb(move, target: b.uuidString) == "/?stale=1")
+    move["side"] = "left"
+    #expect(mac.editTabFromWeb(move, target: nil) == "/?stale=1")
+    #expect(mac.boardTabs.map(\.id) == [c, a])
+    move["side"] = "before"
+    mac.removeTab(c)
+    #expect(mac.editTabFromWeb(move, target: nil) == "/?stale=1")
+    move["neighbor"] = a.uuidString
+    move["moved"] = c.uuidString
+    #expect(mac.editTabFromWeb(move, target: nil) == "/?stale=1")
+    #expect(mac.boardTabs.map(\.id) == [a])
+}
+
 @MainActor @Test func repositorySelectionSurvivesRefreshAndRelaunchUntilSignOut() throws {
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -289,6 +339,13 @@ import Testing
     let page = WebPages.list(mac.webRows(in: tab.id), repositories: mac.repositories(in: tab.id),
                              boardTabs: mac.boardTabs, tabID: tab.id)
     #expect(page.contains("aria-current=\"page\">Maps &amp; trails"))
+    #expect(page.contains("<button disabled>Move Left</button>"))
+    #expect(page.contains("<button>Move Right</button>"))
+    let last = WebPages.list([], repositories: [], boardTabs: mac.boardTabs, tabID: other)
+    #expect(last.contains("<button>Move Left</button>"))
+    #expect(last.contains("<button disabled>Move Right</button>"))
+    let rollout = WebPages.list([], repositories: [], rollout: [], showingRollout: true, boardTabs: mac.boardTabs, tabID: other)
+    #expect(rollout.contains("action=\"/tabs?rollout=1&amp;tab=\(other)\""))
     #expect(page.contains("action=\"/repositories?tab=\(id)\""))
     #expect(page.contains("action=\"/auto?tab=\(id)\""))
     #expect(page.contains("href=\"/actions?tab=\(id)&amp;key="))
