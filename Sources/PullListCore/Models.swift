@@ -460,6 +460,7 @@ public struct WorkItem: Identifiable, Hashable, Codable, Sendable {
     let headCommittedAt: Date?
     let copilotReviewedAt: Date?
     var relations: Set<Relation>
+    var reviewAccount: String?
     var parentID: String?
     var hasMergedPullRequest: Bool?
     var hasOpenPullRequest: Bool?

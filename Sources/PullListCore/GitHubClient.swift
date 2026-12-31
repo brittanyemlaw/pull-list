@@ -89,6 +89,7 @@ enum GitHubClient {
     private static let pullFragment = """
     fragment prFields on PullRequest {
       id
+      author { login }
       state
       number
       title
@@ -178,13 +179,13 @@ enum GitHubClient {
         let warnings: [String]
     }
 
-    private static func absorb(_ nodes: [Response.Node?], as relation: Relation, viewer: String?, lanes: [LaneSpec],
+    private static func absorb(_ nodes: [Response.Node?], as relation: Relation?, viewer: String?, lanes: [LaneSpec],
                                into byID: inout [String: Partial], completeAt: (Int) -> Bool) {
         for (index, result) in nodes.enumerated() {
             guard let node = result else { continue }
             guard let id = node.id, let number = node.number else { continue }
             if byID[id] != nil {
-                byID[id]?.relations.insert(relation)
+                if let relation { byID[id]?.relations.insert(relation) }
                 continue
             }
             let rollup = node.commits?.nodes.first?.commit.statusCheckRollup
@@ -255,7 +256,7 @@ enum GitHubClient {
                 branch: node.baseRef?.name,
                 headRef: node.headRefName,
                 isCrossRepository: node.isCrossRepository,
-                relations: [relation]
+                relations: relation.map { [$0] } ?? []
             )
         }
     }
@@ -343,6 +344,117 @@ enum GitHubClient {
     }
 
     typealias SearchRequest = (String, [String: Any]) async throws -> (data: Data, warnings: [String])
+
+    private static let directQuery = """
+    query($q: String!, $first: Int!, $after: String) {
+      viewer { id login }
+      results: search(query: $q, type: ISSUE, first: $first, after: $after) {
+        issueCount
+        pageInfo { hasNextPage endCursor }
+        nodes { ... on PullRequest { id } }
+      }
+    }
+    """
+
+    static func incomingReviews(account: String?, manual: Set<String>, lanes: [LaneSpec],
+                                request: SearchRequest = { try await graphqlWithRetry($0, variables: $1) }) async throws -> ReviewSnapshot {
+        let filter = "is:open is:pr archived:false -author:@me "
+        let incoming = try await search(filter: filter + "review-requested:@me", request: request)
+        let direct = try await search(filter: filter + "user-review-requested:@me", query: directQuery,
+                                      pageSize: 100, results: \Response.data.results, request: request)
+        if let warning = (incoming.warnings + direct.warnings).first { throw GitHubError(message: warning) }
+        let incomplete = GitHubError(message: "GitHub returned an incomplete review list. Try refreshing again.")
+        guard let viewer = incoming.pages.first?.data.viewer, let id = viewer.id, let login = viewer.login,
+              account == nil || account == id else { throw incomplete }
+        func verified(_ pages: [Response]) throws -> [String: Response.Node] {
+            var nodes: [String: Response.Node] = [:]
+            for page in pages {
+                guard page.data.viewer?.id == id, page.errors?.isEmpty != false else { throw incomplete }
+                for node in page.data.results.nodes {
+                    guard let node, let key = node.id else { throw incomplete }
+                    nodes[key] = node
+                }
+            }
+            guard pages.allSatisfy({ $0.data.results.issueCount == nodes.count }) else { throw incomplete }
+            return nodes
+        }
+        var nodes = try verified(incoming.pages)
+        let requested = Set(nodes.keys)
+        let personal = Set(try verified(direct.pages).keys)
+        guard personal.isSubset(of: requested) else { throw incomplete }
+        var closed = Set<String>()
+        for key in manual.subtracting(requested) {
+            let node = try await reviewNode(account: id, variables: ["id": key], request: request)
+            guard node.id == key else { throw incomplete }
+            if node.state == "CLOSED" || node.state == "MERGED" { closed.insert(key) }
+            else { nodes[key] = node }
+        }
+        var pulls: [String: Partial] = [:]
+        for node in nodes.values {
+            guard node.state == "OPEN", node.number != nil, node.repository != nil, node.url != nil,
+                  node.isDraft != nil, node.title != nil else { throw incomplete }
+            if node.author?.login?.lowercased() == login.lowercased() { continue }
+            absorb([node], as: nil, viewer: login, lanes: lanes, into: &pulls) { _ in true }
+        }
+        let items = await resolve(pulls, lanes: lanes, parents: [:], reviewAccount: id)
+        return ReviewSnapshot(account: id, items: items, requested: requested, direct: personal, closed: closed)
+    }
+
+    private static func reviewNode(account: String, variables: [String: Any], request: SearchRequest) async throws -> Response.Node {
+        struct Result: Decodable {
+            struct Payload: Decodable {
+                struct Repo: Decodable { let pullRequest: Response.Node? }
+                let viewer: Response.Viewer
+                let repository: Repo?
+                let node: Response.Node?
+            }
+            let data: Payload
+        }
+        let query = variables["id"] != nil
+            ? "query($id: ID!) { viewer { id login } node(id: $id) { ...prFields } }"
+            : """
+              query($owner: String!, $name: String!, $number: Int!) {
+                viewer { id login }
+                repository(owner: $owner, name: $name) { pullRequest(number: $number) { ...prFields } }
+              }
+              """
+        let response = try await request(query + pullFragment, variables)
+        if let warning = response.warnings.first { throw GitHubError(message: warning) }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let data = try decoder.decode(Result.self, from: response.data).data
+        guard data.viewer.id == account, let login = data.viewer.login,
+              var node = data.node ?? data.repository?.pullRequest,
+              node.author?.login?.lowercased() != login.lowercased() else {
+            throw GitHubError(message: "Couldn't verify another author's PR for this account.")
+        }
+        if node.state == "OPEN", let warning = try await node.loadReviewThreads(request: request).first {
+            throw GitHubError(message: warning)
+        }
+        return node
+    }
+
+    static func reviewByURL(_ url: String, account: String, lanes: [LaneSpec],
+                            request: SearchRequest = { try await graphqlWithRetry($0, variables: $1) }) async throws -> WorkItem {
+        guard let link = PullLink(url.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let number = Int32(link.number) else {
+            throw GitHubError(message: "Enter a GitHub PR URL like https://github.com/owner/repo/pull/123.")
+        }
+        let node = try await reviewNode(account: account, variables: [
+            "owner": link.owner, "name": link.name, "number": Int(number)
+        ], request: request)
+        var pulls: [String: Partial] = [:]
+        guard node.state == "OPEN", node.number == Int(number), node.id != nil, node.title != nil, node.isDraft != nil,
+              let url = node.url, PullLink(url)?.key.lowercased() == link.key.lowercased(),
+              node.repository?.nameWithOwner.lowercased() == "\(link.owner)/\(link.name)".lowercased() else {
+            throw GitHubError(message: "Couldn't verify an open pull request at that URL.")
+        }
+        absorb([node], as: nil, viewer: nil, lanes: lanes, into: &pulls) { _ in true }
+        guard let item = await resolve(pulls, lanes: lanes, parents: [:], reviewAccount: account).first else {
+            throw GitHubError(message: "Couldn't load that pull request.")
+        }
+        return item
+    }
 
     static func fetch(
         lanes: [LaneSpec] = [], hiddenIssueTypes: Set<String> = [],
@@ -439,7 +551,8 @@ enum GitHubClient {
         return Fetched(account: account, items: pulls + issues, details: details, warnings: warnings)
     }
 
-    private static func resolve(_ byID: [String: Partial], lanes: [LaneSpec], parents: [String: String]) async -> [WorkItem] {
+    private static func resolve(_ byID: [String: Partial], lanes: [LaneSpec], parents: [String: String],
+                                reviewAccount: String? = nil) async -> [WorkItem] {
         let ruleset = await rulesetChecks(for: Set(byID.values.compactMap(\.rulesetKey)))
         var requiredByID: [String: Set<String>] = [:]
         var wanted: [CheckRunKey] = []
@@ -507,6 +620,15 @@ enum GitHubClient {
             return item
         }
 
+        if let reviewAccount {
+            return pulls.map { pull in
+                var item = pull
+                item.reviewAccount = reviewAccount
+                item.mergeOptions = nil
+                item.rerunTargets = nil
+                return item
+            }
+        }
         let waiting = await workflowsAwaitingApproval(repos: Set(pulls.map(\.repo)).subtracting([""]))
         return pulls.map { pull -> WorkItem in
             var item = pull
@@ -1273,6 +1395,7 @@ enum GitHubClient {
             var nodes: [Item?]
         }
         struct Node: Decodable {
+            let author: Author?
             struct Repo: Decodable {
                 let nameWithOwner: String
                 let viewerPermission: String?
