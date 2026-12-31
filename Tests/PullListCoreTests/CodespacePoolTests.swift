@@ -76,55 +76,57 @@ private func space(_ name: String, repo: String = "team/dev", state: String = "A
     }
 }
 
-@Test @MainActor func rotationCountsTheWholeAccountAndWaitsForAnIdleSpaceInAnotherGroup() async throws {
-    let rotation = CodespaceRotation()
-    let tests = try pool("team", agents: false, source: .names(["busy", "old", "newer"]))
-    let agents = try pool("other", tests: false, source: .names(["agent"]))
-    let newer = CLIRunner.Codespace(name: "newer", displayName: "newer", repository: "team/dev",
-                                   state: "Available", lastUsedAt: Date())
-    var stops: [String] = []
-    var shutdownChecks = 0
-    let started = try await rotation.prepare("agent", groups: { [tests, agents] }, busy: { ["busy"] },
-                                             isCurrent: { true }, inventory: {
-        if !stops.isEmpty { shutdownChecks += 1 }
-        return [space("outside"), space("busy"), newer, space("launching", state: "Starting"),
-                space("old", state: shutdownChecks == 0 ? "Available" : shutdownChecks == 1 ? "ShuttingDown" : "Shutdown"),
-                space("agent", state: "Shutdown")]
-    }, stop: { stops.append($0) }, start: { target, _ in
-        #expect(target.name == "agent")
-        #expect(shutdownChecks == 2)
-        return true
-    }, pollInterval: .zero)
-    #expect(started)
-    #expect(stops == ["old"])
-}
-
-@Test @MainActor func concurrentGroupsCannotBothClaimTheLastAccountSlot() async throws {
-    let rotation = CodespaceRotation()
-    let tests = try pool("team", agents: false, source: .names(["tester"]))
-    let agents = try pool("other", tests: false, source: .names(["agent"]))
-    let outside = (1...4).map { space("outside-\($0)") }
-    var started: Set<String> = []
-    let attempt: @MainActor (String, Bool) async throws -> Bool = { name, forTests in
-        do {
-            return try await rotation.prepare(name, forTests: forTests, groups: { [tests, agents] },
-                                              busy: { ["tester", "agent"] }, isCurrent: { true }, inventory: {
-                outside + ["tester", "agent"].map { space($0, state: started.contains($0) ? "Available" : "Shutdown") }
-            }, stop: { Issue.record("Stopped a busy or unmanaged Codespace: \($0)") }, start: { target, isTest in
-                #expect(isTest == forTests)
-                await Task.yield()
-                started.insert(target.name)
-                return true
-            }, pollInterval: .zero)
-        } catch is CodespaceRotation.Full {
-            return false
-        }
+struct CodespaceRotationTests {
+    @Test @MainActor func rotationCountsTheWholeAccountAndWaitsForAnIdleSpaceInAnotherGroup() async throws {
+        let rotation = CodespaceRotation()
+        let tests = try pool("team", agents: false, source: .names(["busy", "old", "newer"]))
+        let agents = try pool("other", tests: false, source: .names(["agent"]))
+        let newer = CLIRunner.Codespace(name: "newer", displayName: "newer", repository: "team/dev",
+                                       state: "Available", lastUsedAt: Date())
+        var stops: [String] = []
+        var shutdownChecks = 0
+        let started = try await rotation.prepare("agent", groups: { [tests, agents] }, busy: { ["busy"] },
+                                                 isCurrent: { true }, inventory: {
+            if !stops.isEmpty { shutdownChecks += 1 }
+            return [space("outside"), space("busy"), newer, space("launching", state: "Starting"),
+                    space("old", state: shutdownChecks == 0 ? "Available" : shutdownChecks == 1 ? "ShuttingDown" : "Shutdown"),
+                    space("agent", state: "Shutdown")]
+        }, stop: { stops.append($0) }, start: { target, _ in
+            #expect(target.name == "agent")
+            #expect(shutdownChecks == 2)
+            return true
+        }, pollInterval: .zero)
+        #expect(started)
+        #expect(stops == ["old"])
     }
-    async let test = attempt("tester", true)
-    async let agent = attempt("agent", false)
-    let results = try await [test, agent]
-    #expect(results.filter { $0 }.count == 1)
-    #expect(started.count == 1)
+
+    @Test @MainActor func concurrentGroupsCannotBothClaimTheLastAccountSlot() async throws {
+        let rotation = CodespaceRotation()
+        let tests = try pool("team", agents: false, source: .names(["tester"]))
+        let agents = try pool("other", tests: false, source: .names(["agent"]))
+        let outside = (1...4).map { space("outside-\($0)") }
+        var started: Set<String> = []
+        @MainActor func attempt(_ name: String, forTests: Bool) async throws -> Bool {
+            do {
+                return try await rotation.prepare(name, forTests: forTests, groups: { [tests, agents] },
+                                                  busy: { ["tester", "agent"] }, isCurrent: { true }, inventory: {
+                    outside + ["tester", "agent"].map { space($0, state: started.contains($0) ? "Available" : "Shutdown") }
+                }, stop: { Issue.record("Stopped a busy or unmanaged Codespace: \($0)") }, start: { target, isTest in
+                    #expect(isTest == forTests)
+                    await Task.yield()
+                    started.insert(target.name)
+                    return true
+                }, pollInterval: .zero)
+            } catch is CodespaceRotation.Full {
+                return false
+            }
+        }
+        let test = Task { @MainActor in try await attempt("tester", forTests: true) }
+        let agent = Task { @MainActor in try await attempt("agent", forTests: false) }
+        let results = try await [test.value, agent.value]
+        #expect(results.filter { $0 }.count == 1)
+        #expect(started.count == 1)
+    }
 }
 
 @Test @MainActor func agentDiskRefreshChecksDistinctRunningReservations() async throws {

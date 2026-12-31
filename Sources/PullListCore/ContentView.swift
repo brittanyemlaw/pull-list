@@ -1054,6 +1054,10 @@ struct WorkItemRow: View {
             }
             HStack(spacing: 6) {
                 Text(Redactor.text(pr.repo, state.redacted))
+                if let notice = state.ciSummary(for: pr) {
+                    Text(verbatim: state.redacted ? "Unrelated CI" : notice)
+                        .help(state.redacted ? "" : pr.ciDetails.joined(separator: "\n"))
+                }
                 if pr.isIssue { Text("issue") }
                 if childCount > 0 {
                     Text("\(childCount) \(childCount == 1 ? "item" : "items")")
@@ -1159,7 +1163,7 @@ struct WorkItemRow: View {
     }
 
     private var checksText: String {
-        pr.checks == .success && pr.optionalChecksFailing == true ? ChipMetrics.allRequiredLabel : pr.checks.label
+        pr.checks == .success && pr.optionalChecksFailing == true ? ChipMetrics.allRequiredLabel : pr.ciLabel
     }
 
     @ViewBuilder
@@ -1810,6 +1814,11 @@ struct AgentResults: View {
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
+                        if !state.redacted {
+                            ForEach(pr.ciDetails, id: \.self) { detail in
+                                Text(verbatim: detail).textSelection(.enabled)
+                            }
+                        }
                         ForEach(sorted) { issue in
                             AgentIssueRow(
                                 issue: issue,
