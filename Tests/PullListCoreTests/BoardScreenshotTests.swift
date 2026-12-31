@@ -403,7 +403,19 @@ struct MacInterfaceTests {
         var run = AgentRun(phase: .done, kind: row.isIssue ? .plan : .fixhelp, repo: row.repo,
                            headRef: "", baseRef: "main", prompt: "", startedAt: .now, updatedAt: .now)
         switch row.number {
-        case 47: run.planStatus = .completeWithQuestions
+        case 47:
+            run.planStatus = .completeWithQuestions
+            run.planState = #"""
+            {"summary":"Start at the last zoom level when reopening a map.",
+             "path":"build","pathReason":"The map already tracks zoom changes.",
+             "goal":"Keep the same view between visits.","assessment":"Zoom resets on launch.",
+             "questions":[{"id":"default","question":"Which zoom level should new maps use?"},
+                          {"id":"scope","question":"Save zoom per map?","answer":"Yes, per map."}],
+             "plan":["Read the saved zoom level.","Apply it when opening the map.",
+                     "Save changes when leaving the map.","Test switching between maps.",
+                     "Check the default for a new map.","Verify the saved zoom after relaunch."]}
+            """#
+            try await capturePlanReview(row, run: run, state: agents, in: directory)
         case 48:
             run.planStatus = .complete
             agents.annotations[row.key] = Annotation(priority: .blocked)
@@ -454,8 +466,7 @@ struct MacInterfaceTests {
     try await captureMacBoard(batch, in: directory, name: "rollout", rollout: true)
 }
 
-@MainActor private func tooltipText(in view: NSView) throws -> [String] {
-    // AppKit draws the tooltip directly rather than exposing text fields.
+@MainActor private func visibleText(in view: NSView) throws -> [String] {
     let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 3,
                                               pixelsHigh: Int(view.bounds.height) * 3, bitsPerSample: 8,
                                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -539,7 +550,7 @@ struct MacInterfaceTests {
             CGWarpMouseCursorPosition(original)
             do {
                 let panel = try #require(NSApp.windows.first { $0 !== window && $0.isVisible }?.contentView)
-                let lines = try tooltipText(in: panel)
+                let lines = try visibleText(in: panel)
                 let expected = ["alpha: 8 GiB free", "beta: 18 GiB free", "failed: Check failed", "offline: Stopped"]
                 if expected.allSatisfy(lines.contains) { exit(42) }
                 Issue.record("Unexpected disk tooltip: \(lines)")
@@ -704,14 +715,40 @@ struct MacInterfaceTests {
     }
 }
 
-@MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
-                                        appearance: NSAppearance.Name = .aqua) async throws {
+@MainActor private func capturePlanReview(_ issue: WorkItem, run: AgentRun, state: AppState, in directory: URL) async throws {
+    for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+        let frame = NSRect(x: 0, y: 0, width: 820, height: 740)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.appearance = try #require(NSAppearance(named: appearance))
+        let host = NSHostingView(rootView: AgentResults(pr: issue, run: run, state: state)
+            .background(Color(nsColor: .windowBackgroundColor)))
+        window.contentView = host
+        window.setContentSize(frame.size)
+        try capture(host, in: window, to: directory.appendingPathComponent("plan-\(theme).png"))
+        let lines = try visibleText(in: host)
+        #expect(lines.contains { $0.contains("Save zoom per map") })
+    }
+
+    let item = WebItem(row: state.webRow(issue), menu: [], notes: "", run: run, test: nil, chat: nil,
+                       canRunAgent: true, buildDisabled: false, pane: .agent, canChat: false)
+    try await withWebPage(WebPages.detail(item), appearance: .aqua) { web, width in
+        try await capture(web, to: directory.appendingPathComponent("plan-web-\(width).png"))
+        let visible = try await web.evaluateJavaScript("""
+        document.querySelector('textarea[name="a_default"]').getBoundingClientRect().top < innerHeight &&
+        document.querySelector('textarea[name="a_scope"]').getBoundingClientRect().bottom <
+          document.querySelector('ol').getBoundingClientRect().top
+        """)
+        #expect(visible as? Bool == true)
+    }
+}
+
+@MainActor private func withWebPage(_ source: String, appearance: NSAppearance.Name,
+                                    check: @MainActor (WKWebView, Int) async throws -> Void) async throws {
     // Serve the same assets from disk without starting a listener or pairing a device.
     let assets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: assets) }
-    let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
-                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
+    let html = source
         .replacingOccurrences(of: "\"/logo.svg\"", with: "\"logo.svg\"")
         .replacingOccurrences(of: "\"/app.js\"", with: "\"app.js\"")
     let page = assets.appendingPathComponent("web.html")
@@ -731,6 +768,22 @@ struct MacInterfaceTests {
         try #require(!web.isLoading)
         let dark = try await web.evaluateJavaScript("matchMedia('(prefers-color-scheme: dark)').matches")
         #expect(dark as? Bool == (appearance == .darkAqua))
+        try await check(web, width)
+    }
+}
+
+@MainActor private func capture(_ web: WKWebView, to url: URL) async throws {
+    let image = try await web.takeSnapshot(configuration: nil)
+    let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+    let png = try #require(bitmap.representation(using: .png, properties: [:]))
+    try png.write(to: url)
+}
+
+@MainActor private func captureWebBoard(_ state: AppState, in directory: URL, prefix: String = "", rollout: Bool = false,
+                                        appearance: NSAppearance.Name = .aqua) async throws {
+    let html = WebPages.list(state.webRows(), repositories: state.boardRepositories, autoOnAllowed: false,
+                             rollout: state.rolloutRows, showingRollout: rollout, boardTabs: state.boardTabs)
+    try await withWebPage(html, appearance: appearance) { web, width in
         let rows = try await web.evaluateJavaScript("document.querySelectorAll('.\(rollout ? "rollout" : "board") > li').length")
         try #require(rows as? Int == (rollout ? 4 : state.pullRequests.count))
         let ordered = try await web.evaluateJavaScript("""
@@ -756,11 +809,8 @@ struct MacInterfaceTests {
             let expected = [0.55, state.boardColorScheme == .classic ? 0.55 : 1.0, 0.33]
             #expect(opacity as? [Double] == expected)
         }
-        let image = try await web.takeSnapshot(configuration: nil)
-        let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
-        let png = try #require(bitmap.representation(using: .png, properties: [:]))
-        try png.write(to: directory.appendingPathComponent("\(prefix)\(rollout ? "rollout-" : "")web-\(width).png"))
-        if rollout { continue }
+        try await capture(web, to: directory.appendingPathComponent("\(prefix)\(rollout ? "rollout-" : "")web-\(width).png"))
+        if rollout { return }
         let creation = try await web.evaluateJavaScript("""
         (() => {
           const plus = document.querySelector('.tabs summary');
